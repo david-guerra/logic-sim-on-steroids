@@ -1,0 +1,5 @@
+# Draw circuits through a replaceable renderer and simulate in a worker
+
+The editor is meant to grow to CPU-scale circuits. Rendering each gate as a React component and simulating on the page's main thread would both stall long before that. A renderer therefore draws the circuit canvas from the layout, wires, and signal levels, and React draws only the panels and menus around it. The first renderer uses SVG, which stays crisp, accessible, and testable through the page's elements. A Canvas 2D or WebGL renderer replaces it when a sheet outgrows SVG, skipping off-screen parts and simplifying detail when zoomed out. That renderer will need an accessible layer or test hooks, because screen readers and the Firefox tests rely on the SVG elements.
+
+The Rust engine runs in a Web Worker behind an asynchronous interface that validates edits and runs the simulation, and the page reads signal values once per frame. GitHub Pages cannot send the cross-origin isolation headers that enable shared memory, so values travel between the worker and the page as transferred buffers.

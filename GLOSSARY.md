@@ -16,6 +16,11 @@ The arrangement of components on the circuit canvas.
 
 A circuit persisted with its layout and a stable identity that the browser editor and MCP can use to refer to it.
 
+**Subcircuit**
+
+A placement of a saved circuit inside another circuit, where it acts as one component whose pins are the saved circuit's INPUT and OUTPUT components. It always reflects that circuit's latest saved revision.
+_Avoid_: reusable component, chip, module, instance
+
 **Circuit workspace**
 
 A local folder of saved circuits shared by the browser editor and MCP.

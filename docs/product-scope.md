@@ -6,19 +6,25 @@ LogicSimOnSteroids is an open-source logic circuit editor that runs locally in t
 
 V1 provides three-state simulation, a validated JSON netlist, a local stdio MCP server, and an interactive in-chat viewer. `simulate` runs a netlist through an input sequence, and `show_circuit` opens a circuit where users can toggle inputs and step clocks. These remain supported as the editor grows.
 
+The standalone browser editor on GitHub Pages places, names, wires, and removes components on the canvas and simulates the circuit as it changes.
+
 ## Roadmap
 
 1. **Browser editing and simulation.** Place components, connect pins, and change wiring. Toggle inputs and step clocks to see wire and output values update immediately.
 2. **Local saved circuits.** Save and reopen a circuit with its layout. Give each saved circuit a stable identity so the browser and MCP can refer to the same circuit. Preserve unsaved browser edits when an MCP change conflicts with them.
 3. **MCP editing and testing.** Create, inspect, and make targeted changes to saved circuits. Test a circuit against input sequences and expected outputs, with a trace that shows which expectations failed.
+4. **Subcircuits and buses.** Reuse a circuit inside another one, with its inputs and outputs as pins, and carry multi-bit values on buses. This is how larger designs such as an ALU or a register file stay buildable. Subcircuits stay linked to their saved circuit, so a fix reaches every placement. See [the subcircuit decision](adr/0006-link-subcircuits-to-their-saved-circuit.md).
+5. **CPU-scale circuits.** Raise the netlist limits, keep the editor responsive while a large circuit runs, and draw dense sheets smoothly, so a user can build and run a simple CPU.
 
 The first end-to-end milestone is a half adder a user can build in the browser, save and reopen, then edit and test through MCP against the same saved circuit.
 
-See the [first browser editor milestone](superpowers/specs/2026-12-06-browser-editor-milestone-design.md) for the agreed workflow and acceptance criteria.
+See the [first browser editor milestone](superpowers/specs/2026-12-06-browser-editor-milestone-design.md) for the agreed workflow and acceptance criteria. The editor interface moves to React first. See [the interface decision](adr/0004-build-the-editor-interface-with-react.md) and [the renderer decision](adr/0005-draw-circuits-through-a-replaceable-renderer.md).
 
 ## Design and contributor priorities
 
 - Keep the simulation engine independent of storage and UI. Use the same validation rules at browser and MCP entry points.
 - Give modules and functions names that describe what they do. Keep the path from an editor action or tool call to the circuit change easy to follow.
+- Keep the editor's circuit model independent of the UI framework and the renderer, so a faster renderer can replace the SVG one without rewriting the editor.
+- Keep the editor restrained and mostly monochrome. Signals and interaction states must read through line weight, dashes, and labels, not color alone.
 - Document changes to the netlist format, saved circuit format, and MCP tools so contributors can see what callers and existing circuits rely on.
 - Add focused tests that show expected behavior using recognizable circuits and input sequences. Keep the README’s local setup and test commands current.

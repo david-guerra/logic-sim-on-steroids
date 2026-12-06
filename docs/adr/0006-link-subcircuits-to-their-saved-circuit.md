@@ -1,0 +1,15 @@
+# Link subcircuits to their saved circuit
+
+A subcircuit refers to its saved circuit by circuit ID and always uses that circuit's latest saved revision, so a fix to an ALU reaches every placement of it. Opening a subcircuit to edit it says how many placements the change affects and offers to edit only this one. That makes a separate copy: a new saved circuit with its own ID that only this placement uses. Edits never ask, change by change, whether to apply everywhere.
+
+A circuit cannot contain itself directly or through other subcircuits. The component picker hides saved circuits that would create such a loop, and validation rejects one that arrives another way. Removing or renaming a saved circuit's INPUT or OUTPUT component would disconnect wires in circuits that place it, so the editor lists those wires and removes them only after the user confirms.
+
+## Considered options
+
+- **Copy on placement.** Each placement freezes its own copy. It is simpler, but every fix must be repeated by hand, which does not scale to CPU-sized designs.
+- **Ask on every edit.** A prompt to apply a change everywhere or only here interrupts mouse-first editing. A placement that differs is a different circuit, so it gets its own identity instead.
+- **Pinned revisions.** Placements that keep the revision they were placed with are safer against surprise changes, but every parent then needs a manual update to pick up a fix.
+
+## Consequences
+
+A circuit's behavior can change while its own revision stays the same. A test trace therefore identifies the revisions of the subcircuits it used as well as the revision of the circuit it tested.
