@@ -15,4 +15,5 @@ await Promise.all([
   rename(join(site, filename), join(site, "logic-sim-on-steroids.tgz")),
   copyFile(join(root, "dist/logic-sim-on-steroids.mcpb"), join(site, "logic-sim-on-steroids.mcpb")),
   copyFile(join(root, "docs/index.html"), join(site, "index.html")),
+  copyFile(join(root, "dist/editor.html"), join(site, "editor.html")),
 ]);

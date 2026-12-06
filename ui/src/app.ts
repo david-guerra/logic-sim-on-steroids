@@ -1,7 +1,6 @@
 import { App } from "@modelcontextprotocol/ext-apps";
-import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
-import wasmUrl from "../../engine/pkg/engine_bg.wasm?inline";
 import type { Circuit, Signal, Signals, Snapshot } from "../../engine/types";
+import { createSimulator } from "./simulator";
 import { mountDiagram } from "./circuit-svg";
 import "./styles.css";
 
@@ -13,9 +12,8 @@ const outputs = document.querySelector<HTMLDivElement>("#outputs")!;
 const step = document.querySelector<HTMLButtonElement>("#step")!;
 const circuitSvg = document.querySelector<SVGSVGElement>("#circuit")!;
 
-let simulator: CircuitSimulator | undefined;
+let simulator: ReturnType<typeof createSimulator> | undefined;
 let lastCircuitInput: Circuit | undefined;
-let initialized = false;
 
 function report(message: string) {
   status.textContent = message;
@@ -23,16 +21,9 @@ function report(message: string) {
 }
 
 function openCircuit(circuit: Circuit) {
-  if (!initialized) {
-    // Decode the bundled bytes directly. The sandbox needs no fetch permissions.
-    const encoded = wasmUrl.slice(wasmUrl.indexOf(",") + 1);
-    const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
-    initSync({ module: bytes });
-    initialized = true;
-  }
   simulator?.free();
   simulator = undefined;
-  const engine = new CircuitSimulator(JSON.stringify(circuit));
+  const engine = createSimulator(circuit);
   simulator = engine;
   let snapshot = JSON.parse(engine.snapshot()) as Snapshot;
   const drawSignals = mountDiagram(circuitSvg, circuit);

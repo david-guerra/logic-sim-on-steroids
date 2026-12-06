@@ -4,7 +4,7 @@
 
 A three-state logic circuit simulator that runs as a local MCP server. Ask your MCP client to build a half adder and show it. In a client that supports MCP Apps, click the inputs to see the schematic and outputs update in place. The server and iframe use the same Rust engine compiled to WebAssembly.
 
-The [product scope and roadmap](docs/product-scope.md) cover the planned local browser editor and MCP workflows for saved circuits.
+The standalone browser editor draws and simulates circuits with the same engine. The [product scope and roadmap](docs/product-scope.md) cover the browser editor and the planned MCP workflows for saved circuits.
 
 ## Build and test
 
@@ -18,7 +18,13 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm test` builds the project and starts the stdio server from a separate working directory to call both tools and read the view.
+`cargo test` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm test` builds the project and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, wire and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+
+## Browser editor
+
+Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Choose a component from the palette, give it an ID, and click the canvas. Drag a component to move it. To connect a wire, click the source's output pin and then the destination's input pin. Select a component or wire to remove it. Select an INPUT and use **Toggle** to change its value. New inputs start at 0.
+
+For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
 
 ## Install
 
@@ -32,7 +38,7 @@ The interactive view requires a client that mounts MCP Apps and permits WebAssem
 
 ### npx, editor setup, and GitHub Pages
 
-Build the setup site and its downloads with `npm run build:site`. Open `dist/site/index.html` for Cursor and VS Code configurations and the Claude Code command. Use `dist/site/` as the GitHub Pages publish directory or upload its contents as a Pages deployment artifact.
+Build the setup site, browser editor, and downloads with `npm run build:site`. Open `dist/site/index.html` for Cursor and VS Code configurations and the Claude Code command. To publish from this repository, select **GitHub Actions** as the source in **Settings → Pages**. The Pages workflow builds and publishes `dist/site/` from `main`.
 
 The npx entry point can run from the built tarball without a registry publish.
 
@@ -84,7 +90,7 @@ The trace reports `Y` as `1`, `0`, then `"X"`.
 
 - `engine/` contains the Rust simulator, WASM interface, tests, and netlist schema.
 - `server/` registers MCP tools and resources independently of the stdio entry point.
-- `ui/` builds the self-contained HTML and SVG view.
+- `ui/` builds the standalone browser editor and the self-contained MCP view.
 - `docs/` contains the static setup page.
 
 Licensed under the [MIT License](LICENSE).

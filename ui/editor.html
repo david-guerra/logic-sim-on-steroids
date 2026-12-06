@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Circuit editor · LogicSimOnSteroids</title>
+  </head>
+  <body>
+    <main class="editor">
+      <header class="editor-header">
+        <h1>Circuit editor</h1>
+        <a href="./index.html">MCP setup</a>
+      </header>
+      <div class="editor-tools">
+        <div class="palette" role="group" aria-label="Place component">
+          <button type="button" data-place="INPUT" aria-pressed="false">INPUT</button>
+          <button type="button" data-place="XOR" aria-pressed="false">XOR</button>
+          <button type="button" data-place="AND" aria-pressed="false">AND</button>
+          <button type="button" data-place="OUTPUT" aria-pressed="false">OUTPUT</button>
+        </div>
+        <label id="placement-name" hidden>Component ID <input id="component-id" type="text" spellcheck="false" autocomplete="off"></label>
+        <div class="selection-actions" role="group" aria-label="Selection actions">
+          <button type="button" id="toggle-input" hidden>Toggle input</button>
+          <button type="button" id="remove-selection" disabled>Delete selection</button>
+        </div>
+      </div>
+      <div class="board editor-board">
+        <div class="editor-scroll">
+          <div class="editor-surface">
+            <p class="empty-board" id="empty-board">Choose a component, then click the canvas to place it.</p>
+            <svg id="circuit" viewBox="0 0 960 480" tabindex="0" aria-label="Circuit canvas" aria-describedby="instructions"></svg>
+          </div>
+        </div>
+        <footer class="editor-footer">
+          <p id="status" role="status">Choose a component to get started.</p>
+          <div class="legend" aria-label="Signal legend">
+            <span data-level="0">0 Low</span>
+            <span data-level="1">1 High</span>
+            <span data-level="X">X Unknown</span>
+          </div>
+        </footer>
+      </div>
+      <p class="editor-instructions" id="instructions">Drag components to move them. Click an output pin, then an input pin, to wire them. Select components or wires to edit them.</p>
+    </main>
+    <script type="module" src="/src/editor.ts"></script>
+  </body>
+</html>

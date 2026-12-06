@@ -1,21 +1,21 @@
-import type { Circuit, Component, Kind, Signals } from "../../engine/types";
+import type { Circuit, Component, Kind, Signal, Signals, Wire } from "../../engine/types";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COLUMN = 192;
 const ROW = 92;
 const BODY_WIDTH = 92;
 const PORT_IN = 0;
-const PORT_OUT = 108;
-const PINS: Record<Kind, readonly string[]> = {
+export const PORT_OUT = 108;
+export const PINS = {
   INPUT: [], OUTPUT: ["in"], CLOCK: [],
   AND: ["a", "b"], OR: ["a", "b"], NOT: ["in"],
   XOR: ["a", "b"], NAND: ["a", "b"], NOR: ["a", "b"],
   DFF: ["d", "clk"],
-};
+} as const satisfies Record<Kind, readonly Wire["to"]["pin"][]>;
 
-interface Point { x: number; y: number }
+export interface Point { x: number; y: number }
 
-function svg<K extends keyof SVGElementTagNameMap>(
+export function svg<K extends keyof SVGElementTagNameMap>(
   tag: K,
   attributes: Record<string, string | number>,
   text?: string,
@@ -52,12 +52,12 @@ function columns(circuit: Circuit): Component[][] {
   return result.filter((column) => column.length > 0);
 }
 
-function pinY(part: Component, pin: string): number {
-  const pins = PINS[part.type];
+export function pinY(part: Component, pin: string): number {
+  const pins: readonly string[] = PINS[part.type];
   return pins.length < 2 ? 0 : pins.indexOf(pin) === 0 ? -9 : 9;
 }
 
-function drawPart(parent: SVGGElement, part: Component, point: Point) {
+export function drawPart(parent: SVGGElement, part: Component, point: Point) {
   const group = svg("g", { transform: `translate(${point.x},${point.y})`, "data-component": part.id });
   const { type, id } = part;
   group.append(svg("title", {}, `${id} (${type === "DFF" ? "D flip-flop" : type})`));
@@ -103,7 +103,12 @@ function drawPart(parent: SVGGElement, part: Component, point: Point) {
   });
   group.append(value);
   parent.append(group);
-  return value;
+  return { group, value };
+}
+
+export function paintSignal(element: SVGTextElement, signal: Signal) {
+  element.setAttribute("data-level", String(signal));
+  element.textContent = String(signal);
 }
 
 export function mountDiagram(root: SVGSVGElement, circuit: Circuit) {
@@ -146,7 +151,7 @@ export function mountDiagram(root: SVGSVGElement, circuit: Circuit) {
         y: trackSpace + (height - lane.length * ROW) / 2 + (row + 0.5) * ROW + 4,
       };
       points.set(part.id, point);
-      labels.set(part.id, drawPart(symbols, part, point));
+      labels.set(part.id, drawPart(symbols, part, point).value);
     });
   });
   root.setAttribute("viewBox", `0 0 ${width} ${height + trackSpace + 8}`);
@@ -178,9 +183,6 @@ export function mountDiagram(root: SVGSVGElement, circuit: Circuit) {
 
   return (signals: Signals) => {
     for (const { path, source } of paths) path.setAttribute("data-level", String(signals[source]));
-    for (const [id, label] of labels) {
-      label.setAttribute("data-level", String(signals[id]));
-      label.textContent = String(signals[id]);
-    }
+    for (const [id, label] of labels) paintSignal(label, signals[id]);
   };
 }

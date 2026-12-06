@@ -1,0 +1,62 @@
+body { background: var(--surface); }
+.editor { width: min(100% - 2rem, 1240px); margin: 0 auto; padding: 1.6rem 0 2rem; }
+.editor-header, .editor-tools, .editor-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .75rem 1rem;
+}
+.editor-header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
+.editor-header h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.2rem); letter-spacing: -.035em; }
+.editor-header a { color: var(--high); text-underline-offset: .2em; }
+.editor-tools { padding-block: .85rem; }
+.palette, .selection-actions, #placement-name { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.selection-actions { margin-inline-start: auto; }
+.palette button { min-width: 4.7rem; justify-content: center; }
+.editor-tools button[aria-pressed="true"] { background: var(--high); color: var(--surface); border-color: var(--high); }
+.editor-tools button:disabled { opacity: .58; cursor: default; }
+#component-id {
+  width: 10rem;
+  min-height: 34px;
+  padding: .2rem .55rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--surface);
+  font: inherit;
+  font-family: var(--mono);
+}
+.editor-scroll { overflow: auto; }
+.editor-surface {
+  position: relative;
+  min-width: 720px;
+  background-image: radial-gradient(var(--grid) 1px, transparent 1px);
+  background-size: 15px 15px;
+}
+.empty-board {
+  position: absolute;
+  left: 1.5rem;
+  top: 1.35rem;
+  margin: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+.editor-board svg { user-select: none; touch-action: none; }
+.editor-board svg:focus-visible { outline: 2px solid var(--high); outline-offset: -2px; }
+.editor-board svg[data-placing] { cursor: crosshair; }
+.editor-board svg[data-placing] g { pointer-events: none; }
+.editor-footer { padding: .55rem .85rem; border-top: 1px solid var(--line); background: var(--surface); }
+.editor-footer p { margin: 0; overflow-wrap: anywhere; }
+.editor-footer .legend { border: 0; padding: 0; }
+.editor-instructions { color: var(--muted); margin: .65rem 0 0; }
+.component-handle { fill: transparent; cursor: grab; }
+.component-handle:active { cursor: grabbing; }
+.component-handle:is(:hover, :focus-visible, [aria-pressed="true"]) { stroke: var(--high); }
+.editor-pin { fill: var(--surface); stroke: var(--muted); stroke-width: 2; cursor: crosshair; }
+.editor-pin:is(:hover, :focus-visible, [aria-pressed="true"]) { fill: var(--high); stroke: var(--high); }
+.editor-pin:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--high); outline-offset: 2px; }
+.wire-line { stroke: var(--signal); stroke-width: 2.5; fill: none; pointer-events: none; }
+[data-level="X"] .wire-line { stroke-dasharray: 4 3; }
+.wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+.editor-wires g:is(:hover, :focus-visible, [aria-pressed="true"]) .wire-line { stroke-width: 4.5; }
