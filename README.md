@@ -4,7 +4,7 @@
 
 A three-state logic circuit simulator that runs as a local MCP server. Ask your MCP client to build a half adder and show it. In a client that supports MCP Apps, click the inputs to see the schematic and outputs update in place. The server and iframe use the same Rust engine compiled to WebAssembly.
 
-The standalone browser editor draws and simulates circuits with the same engine. The [product scope and roadmap](docs/product-scope.md) cover the browser editor and the planned MCP workflows for saved circuits.
+The standalone browser editor draws and simulates circuits with the same engine. MCP can inspect and test circuits saved in the browser through the local companion. See the [product scope and roadmap](docs/product-scope.md).
 
 ## Build and test
 
@@ -19,7 +19,7 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API and checks the stdio MCP tools and view with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, exercise the editor, save and reopen a half adder through the companion, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, save and reopen a half adder through the companion, inspect and test the same saved circuit through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
@@ -66,6 +66,10 @@ npx --yes "--package=$PWD/dist/site/logic-sim-on-steroids.tgz" logic-sim-on-ster
 
 Configure that command as a stdio server in your MCP client. The terminal version of Claude Code displays the text result.
 
+### Use the browser's circuit workspace from MCP
+
+Start the companion as described above. In your MCP client's stdio server configuration, set `LOGIC_SIM_PAIRING_CODE` to the pairing code printed by that companion. Start or restart the stdio server with this environment variable to enable the saved-circuit tools. When the companion restarts, update the code and restart the MCP server so it can reconnect.
+
 ## Netlist and tools
 
 A circuit is an object with `components` and `wires` arrays. See the [JSON schema](engine/circuit.schema.json). Each component has a unique, case-sensitive `id` and a `type`. A wire connects `from` and `to` endpoints, each with a `component` ID and a `pin`.
@@ -103,6 +107,12 @@ For example, pass this payload to `simulate` to invert a signal across three ste
 ```
 
 The trace reports `Y` as `1`, `0`, then `"X"`.
+
+### Saved-circuit tools
+
+- `list_circuits()` returns `circuits`, a list of names, stable IDs, and current saved revisions in the paired circuit workspace.
+- `inspect_circuit(id)` returns the file's display name and the saved circuit, including its revision, netlist, and layout. The ID still resolves after a file rename within the workspace.
+- `test_circuit(id, input_sequence, expected_outputs)` reads the current saved revision and starts a fresh simulation with the same stepping rules as `simulate`. Provide one map of expected OUTPUT values for each input step. Omit an OUTPUT from the map to skip checking it in that step. The result gives the evaluated `id` and `revision`, an overall `passed` flag, zero-based `failed_steps`, and a `trace` with the actual outputs, expected outputs, and pass status for each step. Testing leaves the saved revision unchanged.
 
 ## Repository
 

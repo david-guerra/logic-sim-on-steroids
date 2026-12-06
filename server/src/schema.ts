@@ -17,23 +17,53 @@ export const showSchema = fromJsonSchema<{ circuit: Circuit }>({
   properties: { circuit },
 });
 
+const circuitId = {
+  type: "string",
+  format: "uuid",
+  description: "Stable circuit ID from list_circuits.",
+};
+
+export const inspectCircuitSchema = fromJsonSchema<{ id: string }>({
+  type: "object",
+  additionalProperties: false,
+  required: ["id"],
+  properties: { id: circuitId },
+});
+
+const signalSequence = {
+  type: "array",
+  minItems: 1,
+  maxItems: 512,
+  items: {
+    type: "object",
+    maxProperties: 128,
+    propertyNames: { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" },
+    additionalProperties: { enum: [0, 1, "X"] },
+  },
+};
+
+const inputSequence = {
+  ...signalSequence,
+  description: "One INPUT ID to signal map per simulation step. Use {} to advance the clocks without changing inputs.",
+};
+
 export const simulateSchema = fromJsonSchema<{ circuit: Circuit; input_sequence: Signals[] }>({
   type: "object",
   additionalProperties: false,
   required: ["circuit", "input_sequence"],
+  properties: { circuit, input_sequence: inputSequence },
+});
+
+export const testCircuitSchema = fromJsonSchema<{ id: string; input_sequence: Signals[]; expected_outputs: Signals[] }>({
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "input_sequence", "expected_outputs"],
   properties: {
-    circuit,
-    input_sequence: {
-      type: "array",
-      minItems: 1,
-      maxItems: 512,
-      description: "One INPUT ID to signal map per simulation step. Use {} to advance the clocks without changing inputs.",
-      items: {
-        type: "object",
-        maxProperties: 128,
-        propertyNames: { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" },
-        additionalProperties: { enum: [0, 1, "X"] },
-      },
+    id: circuitId,
+    input_sequence: inputSequence,
+    expected_outputs: {
+      ...signalSequence,
+      description: "One OUTPUT ID to expected signal map per input step. Omit an OUTPUT to skip checking it in that step.",
     },
   },
 });

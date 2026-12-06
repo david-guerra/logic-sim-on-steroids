@@ -453,7 +453,7 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   await driver.findElement(By.linkText("Open circuit editor"));
 });
 
-test("Firefox saves a half adder and reopens its renamed file with a fresh simulation", { timeout: 90_000 }, async (t) => {
+test("Firefox saves and reopens a half adder that stdio MCP can inspect and test", { timeout: 90_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -518,6 +518,28 @@ test("Firefox saves a half adder and reopens its renamed file with a fresh simul
   assert.deepEqual(await Promise.all([value("A"), value("B"), value("Sum"), value("Carry")]), ["0", "0", "0", "0"]);
   assert.equal(await find('[data-component="and"]').then((gate) => gate.getAttribute("transform")), moved);
   assert.equal((await findAll("[data-wire-to]")).length, 6);
+
+  const client = new Client({ name: "logic-sim-firefox-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const listed = await client.callTool({ name: "list_circuits", arguments: {} });
+  assert.deepEqual(listed.structuredContent, { circuits: [{ id: first.id, name: "renamed", revision: updated.revision }] });
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: first.id } });
+  assert.deepEqual(inspected.structuredContent, { name: "renamed", circuit: updated });
+  const tested = await client.callTool({
+    name: "test_circuit",
+    arguments: {
+      id: first.id,
+      input_sequence: [{}, { B: 1 }, { A: 1, B: 0 }, { B: 1 }],
+      expected_outputs: [{ Sum: 0, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 0, Carry: 1 }],
+    },
+  });
+  assert.ok(!tested.isError, JSON.stringify(tested));
+  assert.equal(tested.structuredContent.revision, updated.revision);
+  assert.equal(tested.structuredContent.passed, true);
 
   // An ID from another folder can disappear between pairings. The open circuit remains available to save as new.
   await mkdir(join(workspace, "archive"));

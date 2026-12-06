@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { startCompanion } from "./companion-process.mjs";
+
+const bundledEntry = fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url));
 
 const halfAdder = {
   components: [
@@ -27,7 +31,7 @@ const halfAdder = {
 test("a stdio client can simulate and show a half adder", { timeout: 15_000 }, async () => {
   const entry = process.env.LOGIC_SIM_ENTRY
     ? resolve(process.env.LOGIC_SIM_ENTRY)
-    : fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url));
+    : bundledEntry;
   const client = new Client({ name: "logic-sim-test", version: "1.0.0" });
   try {
     await client.connect(new StdioClientTransport({
@@ -96,4 +100,65 @@ test("a stdio client can simulate and show a half adder", { timeout: 15_000 }, a
   } finally {
     await client.close();
   }
+});
+
+test("stdio lists, inspects, and tests a saved circuit after its file is renamed", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const positions = Object.fromEntries(halfAdder.components.map(({ id }, index) => [id, { x: index * 100, y: 80 }]));
+  const saved = await fetch("http://127.0.0.1:43167/circuits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "half-adder", netlist: halfAdder, positions }),
+  });
+  assert.equal(saved.status, 201);
+  const { circuit } = await saved.json();
+  const { id, revision } = circuit;
+
+  const client = new Client({ name: "logic-sim-workspace-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+
+  const listed = await client.callTool({ name: "list_circuits", arguments: {} });
+  assert.ok(!listed.isError, JSON.stringify(listed));
+  assert.deepEqual(listed.structuredContent, { circuits: [{ id, revision, name: "half-adder" }] });
+
+  await rename(join(workspace, "half-adder.json"), join(workspace, "renamed.json"));
+  const inspect = () => client.callTool({ name: "inspect_circuit", arguments: { id } });
+  const inspected = await inspect();
+  assert.ok(!inspected.isError, JSON.stringify(inspected));
+  assert.deepEqual(inspected.structuredContent, { name: "renamed", circuit });
+
+  const input_sequence = [{}, { B: 1 }, { A: 1, B: 0 }, { B: 1 }];
+  const expected_outputs = [{ Sum: 0, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 0, Carry: 1 }];
+  const testCircuit = (expectations) => client.callTool({
+    name: "test_circuit", arguments: { id, input_sequence, expected_outputs: expectations },
+  });
+  const passed = await testCircuit(expected_outputs);
+  assert.ok(!passed.isError, JSON.stringify(passed));
+  assert.deepEqual(passed.structuredContent, {
+    id, revision, passed: true, failed_steps: [],
+    trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+
+  const wrong = { Carry: 1 };
+  const failed = await testCircuit([expected_outputs[0], wrong, ...expected_outputs.slice(2)]);
+  assert.ok(!failed.isError, JSON.stringify(failed));
+  assert.deepEqual(failed.structuredContent, {
+    id, revision, passed: false, failed_steps: [1],
+    trace: passed.structuredContent.trace.with(1, { step: 1, actual: { Sum: 1, Carry: 0 }, expected: wrong, passed: false }),
+  });
+  assert.deepEqual(JSON.parse(failed.content[0].text), failed.structuredContent);
+
+  const short = await testCircuit(expected_outputs.slice(0, 3));
+  assert.equal(short.isError, true);
+  assert.match(short.content[0].text, /one.*per input step/i);
+  const unknownOutput = await testCircuit([{ A: 0 }, ...expected_outputs.slice(1)]);
+  assert.equal(unknownOutput.isError, true);
+  assert.match(unknownOutput.content[0].text, /expected_outputs\[0\].*A.*not an OUTPUT/);
+  assert.deepEqual((await inspect()).structuredContent, inspected.structuredContent);
 });

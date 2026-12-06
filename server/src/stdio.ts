@@ -20,5 +20,6 @@ if (mode === "companion") {
     }
   }
 } else {
-  serveStdio(() => createServer(() => readFile(view, "utf8")));
+  const pairingCode = process.env.LOGIC_SIM_PAIRING_CODE?.trim();
+  serveStdio(() => createServer(() => readFile(view, "utf8"), pairingCode));
 }
