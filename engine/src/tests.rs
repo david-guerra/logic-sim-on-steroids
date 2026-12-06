@@ -264,3 +264,73 @@ fn invalid_netlists_and_updates_report_the_problem() {
     assert!(error.contains("not an INPUT"));
     assert_eq!(sim.snapshot().outputs["y"], Signal::Unknown);
 }
+
+#[test]
+fn settles_a_clock_edge_generated_by_another_flip_flop_in_the_same_step() {
+    let mut netlist = circuit(
+        &[
+            ("main", "CLOCK"),
+            ("data", "INPUT"),
+            ("first", "DFF"),
+            ("gate", "AND"),
+            ("second", "DFF"),
+            ("y", "OUTPUT"),
+        ],
+        &[
+            ("main", "out", "first", "clk"),
+            ("data", "out", "first", "d"),
+            ("first", "q", "gate", "a"),
+            ("main", "out", "gate", "b"),
+            ("gate", "out", "second", "clk"),
+            ("data", "out", "second", "d"),
+            ("second", "q", "y", "in"),
+        ],
+    );
+    netlist["components"][1]["initial"] = json!(1);
+    netlist["components"][2]["initial"] = json!(0);
+    netlist["components"][4]["initial"] = json!(0);
+    let mut sim = simulator(netlist);
+    assert_eq!(sim.snapshot().outputs["y"], Signal::Zero);
+    assert_eq!(run(&mut sim, json!({}))["y"], 1);
+    assert_eq!(run(&mut sim, json!({}))["y"], 1);
+}
+
+#[test]
+fn rejects_unstable_sequential_feedback_without_changing_circuit_state() {
+    let mut netlist = circuit(
+        &[
+            ("clock", "CLOCK"),
+            ("first", "DFF"),
+            ("second", "DFF"),
+            ("flip_first", "NOT"),
+            ("flip_second", "NOT"),
+            ("different", "XOR"),
+            ("same", "NOT"),
+            ("enable_first", "AND"),
+            ("enable_second", "AND"),
+        ],
+        &[
+            ("first", "q", "flip_first", "in"),
+            ("flip_first", "out", "first", "d"),
+            ("second", "q", "flip_second", "in"),
+            ("flip_second", "out", "second", "d"),
+            ("first", "q", "different", "a"),
+            ("second", "q", "different", "b"),
+            ("different", "out", "same", "in"),
+            ("clock", "out", "enable_first", "a"),
+            ("same", "out", "enable_first", "b"),
+            ("enable_first", "out", "first", "clk"),
+            ("clock", "out", "enable_second", "a"),
+            ("different", "out", "enable_second", "b"),
+            ("enable_second", "out", "second", "clk"),
+        ],
+    );
+    for index in [1, 2] {
+        netlist["components"][index]["initial"] = json!(0);
+    }
+    let mut sim = simulator(netlist);
+    let initial = sim.snapshot().signals;
+    let error = sim.update(&Default::default(), true).unwrap_err();
+    assert!(error.contains("did not stabilize"));
+    assert_eq!(sim.snapshot().signals, initial);
+}

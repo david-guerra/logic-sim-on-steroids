@@ -2,6 +2,8 @@ use crate::netlist::{Compiled, Kind, Netlist, Signal};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+const MAX_EDGE_ROUNDS: usize = 256;
+
 pub struct Simulator {
     circuit: Compiled,
     signals: Vec<Signal>,
@@ -48,6 +50,8 @@ impl Simulator {
                 return Err(format!("component {id:?} is not an INPUT"));
             }
         }
+        let saved_signals = self.signals.clone();
+        let saved_clocks = self.previous_clocks.clone();
         for (id, value) in updates {
             self.signals[self.circuit.ids[id]] = *value;
         }
@@ -59,20 +63,35 @@ impl Simulator {
             }
         }
 
-        self.settle();
+        for _ in 0..MAX_EDGE_ROUNDS {
+            self.settle();
+            if !self.sample_flip_flops() {
+                return Ok(self.snapshot());
+            }
+        }
+
+        self.signals = saved_signals;
+        self.previous_clocks = saved_clocks;
+        Err("circuit did not stabilize after 256 rounds of flip-flop sampling".into())
+    }
+
+    fn sample_flip_flops(&mut self) -> bool {
         let mut samples = Vec::new();
         for (slot, &index) in self.circuit.flip_flops.iter().enumerate() {
             let clock = self.read(index, 1);
             if self.previous_clocks[slot] == Signal::Zero && clock == Signal::One {
-                samples.push((index, self.read(index, 0)));
+                let value = self.read(index, 0);
+                if self.signals[index] != value {
+                    samples.push((index, value));
+                }
             }
             self.previous_clocks[slot] = clock;
         }
+        let changed = !samples.is_empty();
         for (index, value) in samples {
             self.signals[index] = value;
         }
-        self.settle();
-        Ok(self.snapshot())
+        changed
     }
 
     pub fn snapshot(&self) -> Snapshot {
