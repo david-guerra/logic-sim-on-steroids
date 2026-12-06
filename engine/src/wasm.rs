@@ -1,0 +1,38 @@
+use crate::Simulator;
+use serde::{de::DeserializeOwned, Serialize};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+pub struct CircuitSimulator(Simulator);
+
+#[wasm_bindgen]
+impl CircuitSimulator {
+    #[wasm_bindgen(constructor)]
+    pub fn new(circuit_json: &str) -> Result<CircuitSimulator, JsError> {
+        let netlist = decode(circuit_json, "circuit")?;
+        Simulator::new(netlist)
+            .map(Self)
+            .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn snapshot(&self) -> Result<String, JsError> {
+        encode(&self.0.snapshot())
+    }
+
+    pub fn update(&mut self, input_json: &str, advance_clock: bool) -> Result<String, JsError> {
+        let inputs = decode(input_json, "input updates")?;
+        let snapshot = self
+            .0
+            .update(&inputs, advance_clock)
+            .map_err(|error| JsError::new(&error))?;
+        encode(&snapshot)
+    }
+}
+
+fn decode<T: DeserializeOwned>(json: &str, what: &str) -> Result<T, JsError> {
+    serde_json::from_str(json).map_err(|error| JsError::new(&format!("Invalid {what}: {error}")))
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<String, JsError> {
+    serde_json::to_string(value).map_err(|error| JsError::new(&error.to_string()))
+}
