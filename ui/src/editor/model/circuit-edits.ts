@@ -1,5 +1,5 @@
-import type { Circuit, Component, Kind, Wire } from "../../engine/types";
-import { PINS, type Point } from "./circuit-svg";
+import type { Circuit, Component, Kind, Wire } from "../../../../engine/types";
+import { PINS, type Point } from "../../circuit-pins";
 
 /** The component kinds the browser editor can place. */
 export type EditorKind = "INPUT" | "XOR" | "AND" | "OUTPUT";

@@ -1,19 +1,11 @@
-import type { Circuit, Component, Kind, Signal, Signals, Wire } from "../../engine/types";
+import type { Circuit, Component, Signal, Signals } from "../../engine/types";
+import { PINS, PORT_OUT, pinY, type Point } from "./circuit-pins";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const COLUMN = 192;
 const ROW = 92;
 const BODY_WIDTH = 92;
 const PORT_IN = 0;
-export const PORT_OUT = 108;
-export const PINS = {
-  INPUT: [], OUTPUT: ["in"], CLOCK: [],
-  AND: ["a", "b"], OR: ["a", "b"], NOT: ["in"],
-  XOR: ["a", "b"], NAND: ["a", "b"], NOR: ["a", "b"],
-  DFF: ["d", "clk"],
-} as const satisfies Record<Kind, readonly Wire["to"]["pin"][]>;
-
-export interface Point { x: number; y: number }
 
 export function svg<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -50,11 +42,6 @@ function columns(circuit: Circuit): Component[][] {
     result[part.type === "OUTPUT" ? last : ranks.get(part.id)!].push(part);
   }
   return result.filter((column) => column.length > 0);
-}
-
-export function pinY(part: Component, pin: string): number {
-  const pins: readonly string[] = PINS[part.type];
-  return pins.length < 2 ? 0 : pins.indexOf(pin) === 0 ? -9 : 9;
 }
 
 export function drawPart(parent: SVGGElement, part: Component, point: Point) {

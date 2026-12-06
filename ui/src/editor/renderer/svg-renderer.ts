@@ -1,0 +1,294 @@
+import type { Circuit, Component, Wire } from "../../../../engine/types";
+import { drawPart, paintSignal, svg } from "../../circuit-svg";
+import { signalFromLevel, type Levels } from "../engine/circuit-engine";
+import { isOutputPin, pinKey, pinsOf, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
+import type { EditorState, FocusTarget, Interaction, Selection } from "../model/editor-model";
+import { HANDLE_TOP, pinPoint, wireCurve, type Point, type Size } from "../model/layout";
+import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
+import "./svg-renderer.css";
+
+interface DrawnPart {
+  part: Component;
+  /** The position last drawn, compared by identity to find moved components. */
+  at: Point | undefined;
+  group: SVGGElement;
+  title: SVGTitleElement;
+  label: SVGTextElement;
+  value: SVGTextElement;
+  handle: SVGRectElement;
+  toggle?: SVGGElement;
+  toggleTitle?: SVGTitleElement;
+  pins: { pin: string; port: SVGCircleElement; title: SVGTitleElement }[];
+}
+
+interface DrawnWire {
+  wire: Wire;
+  /** The positions of both ends last drawn, compared by identity to find moved wires. */
+  ends: [Point | undefined, Point | undefined];
+  label: string;
+  group: SVGGElement;
+  title: SVGTitleElement;
+  line: SVGPathElement;
+  hit: SVGPathElement;
+}
+
+const kindName = (part: Component) => (part.type === "DFF" ? "D flip-flop" : part.type);
+const routeKey = (wire: Wire) => `${pinKey(wire.from)}>${wireKey(wire)}`;
+const shortId = (id: string) => (id.length > 17 ? `${id.slice(0, 16)}…` : id);
+
+/** A wire's curve from an output pin to an input pin, as SVG path data. */
+function wirePath(start: Point, end: Point) {
+  const [, first, second] = wireCurve(start, end);
+  return `M ${start.x},${start.y} C ${first.x},${first.y} ${second.x},${second.y} ${end.x},${end.y}`;
+}
+
+/** Draws the circuit as SVG in `root`. Each component and wire is a focusable element the tests and screen readers use. */
+export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
+  const wireLayer = svg("g", { class: "editor-wires" });
+  const symbolLayer = svg("g", { class: "editor-symbols" });
+  const overlay = svg("g", { class: "editor-overlay" });
+  root.replaceChildren(wireLayer, symbolLayer, overlay);
+  const marker = svg("g", { class: "placement-marker" });
+  marker.append(svg("path", { d: "M -7,0 H 7 M 0,-7 V 7" }));
+  marker.style.display = "none";
+  overlay.append(marker);
+  const pending = svg("path", { class: "pending-wire" });
+
+  let netlist: Circuit = { components: [], wires: [] };
+  let parts: DrawnPart[] = [];
+  const partsById = new Map<string, DrawnPart>();
+  let routes = new Map<string, DrawnWire>();
+  let last: EditorState | undefined;
+
+  function createPart(part: Component): DrawnPart {
+    const { group, value } = drawPart(symbolLayer, part, { x: 0, y: 0 });
+    const handle = svg("rect", {
+      class: "component-handle", x: 8, y: HANDLE_TOP, width: 93, height: 88, rx: 6,
+      tabindex: 0, role: "button", "aria-pressed": "false",
+    });
+    group.append(handle);
+    let toggle: SVGGElement | undefined;
+    let toggleTitle: SVGTitleElement | undefined;
+    if (part.type === "INPUT") {
+      // The switch sits above the drag handle. A press that moves still drags the input.
+      toggle = svg("g", {
+        class: "input-switch", role: "switch", tabindex: 0, "aria-checked": "false", "aria-keyshortcuts": "Space T",
+      });
+      toggleTitle = svg("title", {});
+      toggle.append(
+        toggleTitle,
+        svg("rect", { class: "switch-track", x: 46, y: -10, width: 42, height: 20, rx: 10 }),
+        svg("circle", { class: "switch-knob", cx: 67, cy: 0, r: 6 }),
+      );
+      value.setAttribute("x", "27");
+      group.append(toggle);
+    }
+    const pins = pinsOf(part.type).map((pin) => {
+      const { x, y } = pinPoint(part, { x: 0, y: 0 }, pin);
+      const port = svg("circle", {
+        class: "editor-pin", "data-pin": pin, cx: x, cy: y, r: 5, tabindex: 0, role: "button", "aria-pressed": "false",
+      });
+      const title = svg("title", {});
+      port.append(title);
+      group.append(port);
+      return { pin, port, title };
+    });
+    const drawn: DrawnPart = {
+      part, at: undefined, group, value, handle, toggle, toggleTitle, pins,
+      title: group.querySelector<SVGTitleElement>(":scope > title")!,
+      label: group.querySelector<SVGTextElement>(".id-label")!,
+    };
+    writeId(drawn, part);
+    return drawn;
+  }
+
+  /** Writes a component's ID into every label, so a renamed component keeps its elements and any pointer capture. */
+  function writeId(drawn: DrawnPart, part: Component) {
+    const { id } = part;
+    drawn.part = part;
+    drawn.group.dataset.component = id;
+    drawn.title.textContent = `${id} (${kindName(part)})`;
+    drawn.label.textContent = shortId(id);
+    drawn.handle.setAttribute("aria-label", `${id} (${part.type})`);
+    if (drawn.toggle) {
+      drawn.toggle.setAttribute("aria-label", `Toggle ${id}`);
+      drawn.toggleTitle!.textContent = `Toggle ${id}`;
+    }
+    for (const { pin, port, title } of drawn.pins) {
+      port.setAttribute("aria-label", `${id}.${pin} ${isOutputPin(pin) ? "output" : "input"} pin`);
+      title.textContent = `${id}.${pin}`;
+    }
+  }
+
+  function createWire(wire: Wire): DrawnWire {
+    const label = `${pinKey(wire.from)} → ${wireKey(wire)}`;
+    const group = svg("g", { "data-wire-to": wireKey(wire), tabindex: 0, role: "button", "aria-pressed": "false" });
+    const title = svg("title", {}, label);
+    const line = svg("path", { class: "wire-line" });
+    const hit = svg("path", { class: "wire-hit" });
+    group.append(title, line, hit);
+    return { wire, ends: [undefined, undefined], label, group, title, line, hit };
+  }
+
+  /** Matches the drawn components and wires to a new netlist, keeping the elements of unchanged ones. */
+  function reconcile(next: Circuit) {
+    const previous = netlist;
+    const nextIds = new Set(next.components.map(({ id }) => id));
+    const nextParts = next.components.map((part, index) => {
+      let drawn = partsById.get(part.id);
+      if (drawn && drawn.part.type !== part.type) drawn = undefined;
+      if (!drawn) {
+        // A component that left at the same index with the same type was renamed.
+        const before = previous.components[index];
+        const renamed = before && !nextIds.has(before.id) && before.type === part.type && partsById.get(before.id);
+        if (renamed) drawn = renamed;
+      }
+      if (drawn) writeId(drawn, part);
+      return drawn ?? createPart(part);
+    });
+    const kept = new Set(nextParts);
+    for (const drawn of parts) if (!kept.has(drawn)) drawn.group.remove();
+    parts = nextParts;
+    partsById.clear();
+    for (const drawn of parts) partsById.set(drawn.part.id, drawn);
+    // Keep the document order of symbols matching the netlist.
+    symbolLayer.append(...parts.map(({ group }) => group));
+
+    const nextRoutes = new Map<string, DrawnWire>();
+    for (const wire of next.wires) nextRoutes.set(routeKey(wire), routes.get(routeKey(wire)) ?? createWire(wire));
+    for (const [key, route] of routes) if (!nextRoutes.has(key)) route.group.remove();
+    routes = nextRoutes;
+    wireLayer.append(...[...routes.values()].map(({ group }) => group));
+    netlist = next;
+  }
+
+  function locate({ component, pin }: PinRef, positions: Draft["positions"]) {
+    return pinPoint(partsById.get(component)!.part, positions.get(component)!, pin);
+  }
+
+  /** Moves the components whose positions changed, and redraws the wires whose ends moved. */
+  function reposition(positions: Draft["positions"]) {
+    for (const drawn of parts) {
+      const at = positions.get(drawn.part.id)!;
+      if (at === drawn.at) continue;
+      drawn.at = at;
+      drawn.group.setAttribute("transform", `translate(${at.x},${at.y})`);
+    }
+    for (const route of routes.values()) {
+      const { wire, ends, line, hit } = route;
+      const from = positions.get(wire.from.component);
+      const to = positions.get(wire.to.component);
+      if (from === ends[0] && to === ends[1]) continue;
+      route.ends = [from, to];
+      const d = wirePath(locate(wire.from, positions), locate(wire.to, positions));
+      line.setAttribute("d", d);
+      hit.setAttribute("d", d);
+    }
+  }
+
+  function paint(levels: Levels) {
+    const indexes = new Map(parts.map(({ part }, index) => [part.id, index]));
+    parts.forEach(({ value, toggle }, index) => {
+      const signal = signalFromLevel(levels[index]);
+      paintSignal(value, signal);
+      if (!toggle) return;
+      toggle.setAttribute("data-level", String(signal));
+      toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === 1));
+    });
+    for (const { wire, group, title, label } of routes.values()) {
+      const signal = signalFromLevel(levels[indexes.get(wire.from.component)!]);
+      group.setAttribute("data-level", String(signal));
+      group.setAttribute("aria-label", `${label}, signal ${signal}`);
+      title.textContent = `${label}, signal ${signal}`;
+    }
+  }
+
+  /** Draws the placement mark, the wire being connected, and the pins it can reach. */
+  function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
+    marker.style.display = interaction.kind === "picking" ? "" : "none";
+    if (interaction.kind === "picking") marker.setAttribute("transform", `translate(${interaction.at.x},${interaction.at.y})`);
+    const wiring = interaction.kind === "wiring" ? interaction : undefined;
+    for (const { part, pins } of parts) {
+      for (const { pin, port } of pins) {
+        const key = pinKey({ component: part.id, pin });
+        const target = wiring?.targets.get(key);
+        if (target) port.dataset.target = target.reason === null ? "compatible" : "blocked";
+        else port.removeAttribute("data-target");
+        port.toggleAttribute("data-anchor", wiring !== undefined && key === pinKey(wiring.anchor));
+        if (target && wiring?.snapped && pinKey(wiring.snapped.pin) === key) port.dataset.snapped = "true";
+        else port.removeAttribute("data-snapped");
+      }
+    }
+    root.toggleAttribute("data-wiring", wiring !== undefined);
+    if (!wiring) {
+      pending.remove();
+      return;
+    }
+    const { anchor, end, snapped } = wiring;
+    const start = locate(anchor, positions);
+    // A valid target pulls the wire onto its pin. A rejected one leaves the wire on the pointer.
+    const tip = snapped?.reason === null ? locate(snapped.pin, positions) : end;
+    pending.setAttribute("d", isOutputPin(anchor.pin) ? wirePath(start, tip) : wirePath(tip, start));
+    overlay.append(pending);
+  }
+
+  function drawPressed(selection: Selection | undefined, interaction: Interaction) {
+    const anchor = interaction.kind === "wiring" ? pinKey(interaction.anchor) : undefined;
+    const selectedId = selection?.kind === "component" ? selection.id : undefined;
+    const selectedWire = selection?.kind === "wire" ? wireKey(selection.wire) : undefined;
+    for (const { part, handle, pins } of parts) {
+      handle.setAttribute("aria-pressed", String(part.id === selectedId));
+      for (const { pin, port } of pins) port.setAttribute("aria-pressed", String(pinKey({ component: part.id, pin }) === anchor));
+    }
+    for (const { wire, group } of routes.values()) group.setAttribute("aria-pressed", String(wireKey(wire) === selectedWire));
+  }
+
+  function resize({ width, height }: Size) {
+    root.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    root.style.width = `${width}px`;
+    root.style.height = `${height}px`;
+  }
+
+  function hitAtElement(target: EventTarget | null): CanvasHit {
+    const element = target instanceof Element ? target : null;
+    const group = element?.closest<SVGGElement>("[data-component]");
+    const id = group?.dataset.component;
+    if (group && id !== undefined) {
+      const port = element!.closest<SVGElement>("[data-pin]");
+      if (port) return { kind: "pin", pin: { component: id, pin: port.dataset.pin! } };
+      const area = element!.closest(".input-switch") ? "switch" : element!.matches(".component-handle") ? "body" : "other";
+      return { kind: "component", id, area };
+    }
+    const key = element?.closest<SVGGElement>("[data-wire-to]")?.dataset.wireTo;
+    const route = key === undefined ? undefined : [...routes.values()].find(({ wire }) => wireKey(wire) === key);
+    return route ? { kind: "wire", wire: route.wire } : { kind: "canvas" };
+  }
+
+  return {
+    element: root,
+    render(state) {
+      const { draft, levels, interaction, selection, bounds } = state;
+      const structure = draft.netlist !== last?.draft.netlist;
+      if (bounds !== last?.bounds) resize(bounds);
+      if (structure) reconcile(draft.netlist);
+      if (structure || draft.positions !== last?.draft.positions) reposition(draft.positions);
+      if (structure || levels !== last?.levels) paint(levels);
+      if (structure || interaction !== last?.interaction || draft.positions !== last?.draft.positions) {
+        drawInteraction(interaction, draft.positions);
+      }
+      if (structure || selection !== last?.selection || interaction !== last?.interaction) drawPressed(selection, interaction);
+      last = state;
+    },
+    toCanvas(clientX, clientY) {
+      const { x, y } = new DOMPoint(clientX, clientY).matrixTransform(root.getScreenCTM()!.inverse());
+      return { x: Math.round(x), y: Math.round(y) };
+    },
+    hitAt: (event) => hitAtElement(event.target),
+    hitAtPoint: (clientX, clientY) => hitAtElement(document.elementFromPoint(clientX, clientY)),
+    focus(target: FocusTarget) {
+      if (target.kind === "canvas") root.focus();
+      else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
+      else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();
+    },
+  };
+}

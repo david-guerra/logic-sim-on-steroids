@@ -1,0 +1,392 @@
+import { readFileSync } from "node:fs";
+import { beforeEach, describe, expect, test } from "vitest";
+import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
+import { createEngineCore, createLocalEngine } from "../engine/engine-core";
+import type { EditorKind } from "./circuit-edits";
+import { createEditorModel, statusText, type EditorModel } from "./editor-model";
+
+initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
+
+let model: EditorModel;
+
+beforeEach(() => {
+  const engine = createLocalEngine(createEngineCore((netlist) => new CircuitSimulator(JSON.stringify(netlist))));
+  model = createEditorModel(engine);
+});
+
+async function place(kind: EditorKind, id: string | undefined, x: number, y: number) {
+  model.openPicker({ x, y });
+  await model.place(kind);
+  if (id) model.editName(id);
+  await model.commitRename();
+}
+
+/** Drags a wire from a component's output pin to another component's input pin. */
+async function wire(source: string, target: string, input: string) {
+  await model.startWiring({ component: source, pin: "out" }, "pointer");
+  await model.finishWiring({ component: target, pin: input }, { x: 0, y: 0 });
+}
+
+async function buildHalfAdder() {
+  await place("INPUT", undefined, 110, 165);
+  await place("INPUT", undefined, 110, 330);
+  await place("XOR", "xor", 340, 165);
+  await place("AND", "and", 340, 330);
+  await place("OUTPUT", "Sum", 570, 165);
+  await place("OUTPUT", "Carry", 570, 330);
+  await wire("A", "xor", "a");
+  await wire("B", "xor", "b");
+  await wire("A", "and", "a");
+  await wire("B", "and", "b");
+  await wire("xor", "Sum", "in");
+  await wire("and", "Carry", "in");
+}
+
+const outputs = () => [model.signalOf("Sum"), model.signalOf("Carry")];
+
+describe("placing components", () => {
+  test("an input lands where the picker opened and starts low", async () => {
+    model.openPicker({ x: 200, y: 160 });
+    await model.place("INPUT");
+
+    const { draft } = model.getState();
+    expect(draft.netlist.components).toEqual([{ id: "A", type: "INPUT", initial: 0 }]);
+    expect(draft.positions.get("A")).toEqual({ x: 146, y: 160 });
+    expect(model.signalOf("A")).toBe(0);
+  });
+
+  test("a placed component opens for naming and takes the typed ID", async () => {
+    model.openPicker({ x: 400, y: 160 });
+    await model.place("XOR");
+    expect(model.getState().interaction).toMatchObject({ kind: "renaming", id: "XOR1", text: "XOR1" });
+
+    model.editName("xor");
+    await model.commitRename();
+
+    const { draft, interaction, selection } = model.getState();
+    expect(draft.netlist.components.map(({ id }) => id)).toEqual(["xor"]);
+    expect(draft.positions.has("xor")).toBe(true);
+    expect(interaction.kind).toBe("idle");
+    expect(selection).toEqual({ kind: "component", id: "xor" });
+  });
+
+  test("an ID the engine rejects keeps the field open with the reason", async () => {
+    model.openPicker({ x: 400, y: 160 });
+    await model.place("OUTPUT");
+    model.editName("1st");
+
+    expect(await model.commitRename()).toBe(false);
+
+    const { draft, interaction, notice } = model.getState();
+    expect(draft.netlist.components.map(({ id }) => id)).toEqual(["OUT1"]);
+    expect(interaction).toMatchObject({ kind: "renaming", id: "OUT1", text: "1st", rejections: 1 });
+    expect(notice).toMatchObject({ tone: "error", message: expect.stringMatching(/invalid component ID "1st"/) });
+  });
+
+  test("a corrected ID closes the field and hides the reason it was rejected", async () => {
+    model.openPicker({ x: 400, y: 160 });
+    await model.place("OUTPUT");
+    model.editName("1st");
+    await model.commitRename();
+
+    model.editName("Sum");
+    await model.commitRename();
+
+    expect(model.getState().draft.netlist.components.map(({ id }) => id)).toEqual(["Sum"]);
+    expect(model.getState().notice).toBeUndefined();
+  });
+});
+
+describe("placing without a double-click", () => {
+  test("the picker opens beside the selection, or below components under the pointer", async () => {
+    await place("INPUT", undefined, 120, 165);
+
+    model.openPickerNear({ viewCenter: { x: 480, y: 240 } });
+    expect(model.getState().interaction).toEqual({ kind: "picking", at: { x: 310, y: 165 } });
+
+    model.openPickerNear({ pointer: { x: 130, y: 170 }, viewCenter: { x: 480, y: 240 } });
+    expect(model.getState().interaction).toEqual({ kind: "picking", at: { x: 130, y: 280 } });
+  });
+});
+
+describe("wiring and simulating", () => {
+  test("a half adder built on the canvas follows its truth table", async () => {
+    await buildHalfAdder();
+    expect(model.getState().draft.netlist.wires).toHaveLength(6);
+
+    expect(outputs()).toEqual([0, 0]);
+    await model.toggleInput("B");
+    expect(outputs()).toEqual([1, 0]);
+    await model.toggleInput("A");
+    expect(outputs()).toEqual([0, 1]);
+    await model.toggleInput("B");
+    expect(outputs()).toEqual([1, 0]);
+  });
+});
+
+describe("wire targets and rejected wires", () => {
+  beforeEach(async () => {
+    await place("INPUT", undefined, 120, 165);
+    await place("INPUT", undefined, 120, 330);
+    await place("XOR", "xor", 380, 165);
+    await place("OUTPUT", "Sum", 650, 165);
+  });
+
+  const verdict = (id: string, pin: string) => {
+    const { interaction } = model.getState();
+    if (interaction.kind !== "wiring") throw new Error("no wire is being drawn");
+    const target = interaction.targets.get(`${id}.${pin}`);
+    return target && (target.reason === null ? "compatible" : "blocked");
+  };
+
+  test("starting a wire marks which pins could take it", async () => {
+    await model.startWiring({ component: "A", pin: "out" }, "pointer");
+    await model.settled();
+
+    expect([verdict("xor", "a"), verdict("xor", "b"), verdict("Sum", "in")])
+      .toEqual(["compatible", "compatible", "compatible"]);
+    expect(verdict("B", "out")).toBe("blocked");
+    expect(verdict("A", "out")).toBeUndefined();
+  });
+
+  test("a second driver for an input pin is rejected and leaves the circuit as it was", async () => {
+    await wire("A", "xor", "a");
+    const before = model.getState().draft;
+
+    await wire("B", "xor", "a");
+
+    const { draft, notice, interaction } = model.getState();
+    expect(draft).toBe(before);
+    expect(notice).toMatchObject({ tone: "error", message: "multiple drivers for xor.a" });
+    expect(interaction.kind).toBe("idle");
+  });
+
+  test("a wire dropped on empty canvas is canceled", async () => {
+    await model.startWiring({ component: "B", pin: "out" }, "pointer");
+    await model.finishWiring(undefined, { x: 520, y: 420 });
+
+    expect(model.getState().draft.netlist.wires).toEqual([]);
+    expect(model.getState().notice).toMatchObject({ tone: "info", at: { x: 520, y: 420 } });
+  });
+});
+
+describe("removing", () => {
+  test("removing a gate removes its wires and leaves its output unknown", async () => {
+    await buildHalfAdder();
+    await model.toggleInput("A");
+    await model.toggleInput("B");
+
+    model.select({ kind: "component", id: "and" });
+    await model.removeSelection();
+
+    const { draft, selection } = model.getState();
+    expect(draft.netlist.components.map(({ id }) => id)).toEqual(["A", "B", "xor", "Sum", "Carry"]);
+    expect(draft.netlist.wires).toHaveLength(3);
+    expect(draft.positions.has("and")).toBe(false);
+    expect(selection).toBeUndefined();
+    expect(outputs()).toEqual([0, "X"]);
+    expect([model.signalOf("A"), model.signalOf("B")]).toEqual([1, 1]);
+  });
+
+  test("removing a wire leaves the input it drove unknown", async () => {
+    await buildHalfAdder();
+    const sumWire = model.getState().draft.netlist.wires.find(({ to }) => to.component === "Sum")!;
+
+    model.select({ kind: "wire", wire: sumWire });
+    await model.removeSelection();
+
+    expect(model.getState().draft.netlist.wires).toHaveLength(5);
+    expect(outputs()).toEqual(["X", 0]);
+  });
+});
+
+describe("undo and redo", () => {
+  const ids = () => model.getState().draft.netlist.components.map(({ id }) => id);
+  const positionOf = (id: string) => model.getState().draft.positions.get(id);
+
+  test("a drag is one step that undo puts back and redo moves again", async () => {
+    await buildHalfAdder();
+    const placed = positionOf("xor");
+
+    model.dragComponent("xor", { x: 300, y: 200 });
+    model.dragComponent("xor", { x: 320, y: 220 });
+    model.dropComponent();
+    expect(positionOf("xor")).toEqual({ x: 320, y: 220 });
+
+    await model.undo();
+    expect(positionOf("xor")).toEqual(placed);
+    await model.redo();
+    expect(positionOf("xor")).toEqual({ x: 320, y: 220 });
+  });
+
+  test("undo steps back through wiring and placement to an empty canvas, and redo replays it", async () => {
+    await place("INPUT", undefined, 120, 165);
+    await place("OUTPUT", "Y", 420, 165);
+    await wire("A", "Y", "in");
+    await model.toggleInput("A");
+    expect(model.signalOf("Y")).toBe(1);
+
+    await model.undo();
+    expect(model.getState().draft.netlist.wires).toEqual([]);
+    expect(model.signalOf("Y")).toBe("X");
+    expect(model.signalOf("A")).toBe(1);
+    await model.undo();
+    expect(ids()).toEqual(["A"]);
+    await model.undo();
+    expect(ids()).toEqual([]);
+    expect(model.getState().canUndo).toBe(false);
+
+    for (let step = 0; step < 3; step++) await model.redo();
+    expect(ids()).toEqual(["A", "Y"]);
+    expect(model.signalOf("Y")).toBe(0);
+    expect(model.getState().canRedo).toBe(false);
+  });
+
+  test("a move that ends where it started leaves nothing to undo", async () => {
+    // Placed against the top edge of the canvas, so moving it up changes nothing.
+    await place("OUTPUT", "Y", 420, 0);
+    const placed = positionOf("Y")!;
+
+    model.dragComponent("Y", { x: placed.x + 40, y: placed.y });
+    model.dragComponent("Y", placed);
+    model.dropComponent();
+    model.nudgeComponent("Y", { x: 0, y: -1 });
+    expect(positionOf("Y")).toEqual(placed);
+
+    await model.undo();
+    expect(ids()).toEqual([]);
+  });
+
+  test("undoing a rename restores the old ID and keeps the input's value", async () => {
+    await place("INPUT", undefined, 120, 165);
+    await model.toggleInput("A");
+    model.startRename("A");
+    model.editName("In");
+    await model.commitRename();
+    expect([ids(), model.signalOf("In")]).toEqual([["In"], 1]);
+
+    await model.undo();
+    expect([ids(), model.signalOf("A")]).toEqual([["A"], 1]);
+    await model.redo();
+    expect([ids(), model.signalOf("In")]).toEqual([["In"], 1]);
+  });
+
+  test("a new edit after undo discards the steps that were undone", async () => {
+    await place("INPUT", undefined, 120, 165);
+    await place("INPUT", undefined, 120, 330);
+    await model.undo();
+
+    await place("OUTPUT", undefined, 420, 165);
+
+    expect(model.getState().canRedo).toBe(false);
+    expect(ids()).toEqual(["A", "OUT1"]);
+  });
+});
+
+describe("a name still being typed when another action starts", () => {
+  test("is kept, and the action aimed at the component before the rename still reaches it", async () => {
+    model.openPicker({ x: 200, y: 160 });
+    await model.place("INPUT");
+    model.editName("Go");
+
+    // A press on the input's switch settles the name, then toggles the input it pressed, still named A.
+    const settling = model.settleRename();
+    const toggling = model.toggleInput("A");
+    await Promise.all([settling, toggling]);
+
+    expect(model.getState().draft.netlist.components.map(({ id }) => id)).toEqual(["Go"]);
+    expect(model.signalOf("Go")).toBe(1);
+    expect(model.getState().interaction.kind).toBe("idle");
+  });
+
+  test("is discarded when the engine rejects it, leaving the reason visible", async () => {
+    model.openPicker({ x: 200, y: 160 });
+    await model.place("INPUT");
+    model.editName("9lives");
+
+    await model.settleRename();
+
+    const { draft, interaction, notice, selection } = model.getState();
+    expect(draft.netlist.components.map(({ id }) => id)).toEqual(["A"]);
+    expect(interaction.kind).toBe("idle");
+    expect(selection).toEqual({ kind: "component", id: "A" });
+    expect(notice?.message).toMatch(/invalid component ID "9lives"/);
+  });
+});
+
+describe("keyboard editing", () => {
+  beforeEach(async () => {
+    await place("INPUT", undefined, 120, 165);
+    await place("OUTPUT", "Y", 420, 165);
+  });
+
+  test("Enter on one pin starts a wire and Enter on another connects it", async () => {
+    await model.activatePin({ component: "A", pin: "out" });
+    expect(model.getState().interaction).toMatchObject({ kind: "wiring", source: "keyboard" });
+
+    await model.activatePin({ component: "Y", pin: "in" });
+
+    expect(model.getState().draft.netlist.wires).toEqual([
+      { from: { component: "A", pin: "out" }, to: { component: "Y", pin: "in" } },
+    ]);
+    expect(model.signalOf("Y")).toBe(0);
+  });
+
+  test("Enter on the anchor pin again cancels the wire", async () => {
+    await model.activatePin({ component: "A", pin: "out" });
+    await model.activatePin({ component: "A", pin: "out" });
+
+    expect(model.getState().interaction.kind).toBe("idle");
+    expect(model.getState().draft.netlist.wires).toEqual([]);
+    expect(model.getState().notice).toBeUndefined();
+  });
+
+  test("Esc backs out of the picker, then a pending wire, then the selection", async () => {
+    model.select({ kind: "component", id: "Y" });
+    model.openPicker({ x: 300, y: 300 });
+    model.backOut();
+    expect(model.getState().interaction.kind).toBe("idle");
+
+    await model.activatePin({ component: "A", pin: "out" });
+    model.backOut();
+    expect(model.getState().interaction.kind).toBe("idle");
+    expect(model.getState().notice?.message).toBe("Wire canceled.");
+
+    model.select({ kind: "component", id: "Y" });
+    model.backOut();
+    expect(model.getState().selection).toBeUndefined();
+  });
+
+  test("an arrow key moves the component one grid step, and undo moves it back", async () => {
+    const placed = model.getState().draft.positions.get("Y")!;
+
+    model.nudgeComponent("Y", { x: 0, y: 1 });
+    expect(model.getState().draft.positions.get("Y")).toEqual({ x: placed.x, y: placed.y + 12 });
+
+    await model.undo();
+    expect(model.getState().draft.positions.get("Y")).toEqual(placed);
+  });
+});
+
+describe("the status line", () => {
+  const status = () => statusText(model.getState());
+
+  test("guides each step of building a circuit", async () => {
+    expect(status()).toBe("Double-click the canvas or press A to add a component.");
+    model.openPicker({ x: 120, y: 165 });
+    expect(status()).toBe("Choose a component to place it at the pointer.");
+    await model.place("INPUT");
+    expect(status()).toBe("Type an ID, then press Enter. Press Esc to keep the current ID.");
+    await model.commitRename();
+    expect(status()).toBe("A selected.");
+    await place("OUTPUT", "Y", 420, 165);
+    await model.startWiring({ component: "A", pin: "out" }, "pointer");
+    expect(status()).toBe("Connect A.out to a highlighted pin. Press Esc to cancel.");
+    await model.finishWiring({ component: "Y", pin: "in" }, { x: 0, y: 0 });
+    expect(status()).toBe("A.out → Y.in carries 0.");
+    await model.toggleInput("A");
+    expect(status()).toBe("A is 1.");
+    model.select(undefined);
+    expect(status()).toBe("Drag a component to move it. Drag from a pin to wire it.");
+  });
+});

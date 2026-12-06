@@ -1,0 +1,649 @@
+import type { Component, Signal, Signals, Wire } from "../../../../engine/types";
+import { signalFromLevel, type CircuitEngine, type Levels } from "../engine/circuit-engine";
+import {
+  addComponent, connect, defaultId, disconnect, findComponent, pinKey, pinsOf, removeComponent, renameComponent,
+  wireBetween, wireKey, type Draft, type EditorKind, type PinRef,
+} from "./circuit-edits";
+import { createCommandQueue, type Follow } from "./command-queue";
+import { BODY_CENTER, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
+
+/** A pin a pending wire could end on, with the engine's reason for rejecting it, or null when it is valid. */
+export interface WireTarget {
+  pin: PinRef;
+  reason: string | null;
+}
+
+/**
+ * A wire being drawn from its anchor pin. A pointer wire follows the pointer. A keyboard wire follows the focused
+ * pin. `end` is its loose end, `over` the pin under that end, and `targets` the engine's verdict on each other pin,
+ * keyed by pin key. Targets stay empty until the engine answers.
+ */
+export interface Wiring {
+  anchor: PinRef;
+  source: "pointer" | "keyboard";
+  end: Point;
+  over?: PinRef;
+  targets: Map<string, WireTarget>;
+  snapped?: WireTarget;
+}
+
+/** What the user is doing on the canvas right now. */
+export type Interaction =
+  | { kind: "idle" }
+  /** The component picker is open. A choice lands at `at`. */
+  | { kind: "picking"; at: Point }
+  /**
+   * A component's ID is being edited on the canvas. `origin` is the component's position, known before a newly
+   * placed component passes the engine's check. `text` is what has been typed so far. `rejections` counts the typed
+   * IDs the engine has refused, so the field can select the text again for correction.
+   */
+  | { kind: "renaming"; id: string; origin: Point; text: string; rejections: number }
+  | ({ kind: "wiring" } & Wiring)
+  /** A component is being dragged. The drag becomes one step in the edit history when it ends. */
+  | { kind: "moving"; id: string };
+
+export type Selection = { kind: "component"; id: string } | { kind: "wire"; wire: Wire };
+
+/** Feedback shown beside the interaction that caused it. Each notice has a new `id`. */
+export interface Notice {
+  id: number;
+  message: string;
+  at: Point;
+  tone: "error" | "info";
+}
+
+/** Where keyboard focus should go after a command, such as onto the wire just connected. */
+export type FocusTarget = { kind: "canvas" } | { kind: "component"; id: string } | { kind: "wire"; wire: Wire };
+
+export interface EditorState {
+  /** The browser draft. Every netlist in it has passed the engine's validation. */
+  draft: Draft;
+  /** Signal levels for the draft's components, in netlist order. */
+  levels: Levels;
+  interaction: Interaction;
+  selection: Selection | undefined;
+  notice: Notice | undefined;
+  canUndo: boolean;
+  canRedo: boolean;
+  /** A result to report until the selection or interaction changes, such as a toggled input's new value. */
+  announcement: string | undefined;
+  /** The canvas size, which keeps components on the canvas. */
+  bounds: Size;
+  /** The latest request to move keyboard focus. Each request has a new `id`. */
+  focus: { id: number; target: FocusTarget } | undefined;
+}
+
+/** A sentence for the status line describing what the user can do next. */
+export function statusText({ draft, levels, interaction, selection, announcement }: EditorState): string {
+  if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
+  if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
+  if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
+  if (announcement) return announcement;
+  if (selection?.kind === "wire") {
+    const { from } = selection.wire;
+    const level = levels[draft.netlist.components.findIndex(({ id }) => id === from.component)];
+    return `${pinKey(from)} → ${wireKey(selection.wire)} carries ${signalFromLevel(level)}.`;
+  }
+  if (selection?.kind === "component") return `${selection.id} selected.`;
+  if (draft.netlist.components.length === 0) return "Double-click the canvas or press A to add a component.";
+  return "Drag a component to move it. Drag from a pin to wire it.";
+}
+
+/**
+ * The browser editor without its interface: the browser draft, the selection, the current interaction, and the
+ * undo history. Every circuit edit goes through it and passes the engine's validation. It has no React or DOM
+ * dependencies, so the panels and the canvas renderer only read its state and issue its commands.
+ *
+ * Commands run in the order they are issued. Those that need an engine answer return a promise, and later commands
+ * wait for it. The others finish before they return.
+ */
+export interface EditorModel {
+  getState(): EditorState;
+  /** Calls `listener` after every change to the state. Returns a function that stops the calls. */
+  subscribe(listener: () => void): () => void;
+  /** The signal on a component's output, or X when the component is unknown. */
+  signalOf(id: string): Signal;
+  /** Resolves once every command issued so far has finished and the engine has answered every question. */
+  settled(): Promise<void>;
+  /**
+   * Returns a function that gives the current ID of a component named now. A gesture that starts on a component
+   * uses it to reach that component after a rename that was still being checked when the gesture began.
+   */
+  followRenames(): Follow;
+
+  /** Opens the component picker at a canvas point, ending any rename or wire first. */
+  openPicker(at: Point): void;
+  /**
+   * Opens the picker without a double-click: at the pointer when it is over the canvas, otherwise beside the
+   * selected component or at the center of the visible canvas. The spot moves down past components it would cover.
+   */
+  openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
+  /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
+  closePicker(returnFocus?: boolean): void;
+  /** Places a component of `kind` where the picker opened, then opens its ID for editing. */
+  place(kind: EditorKind): Promise<void>;
+
+  startRename(id: string): void;
+  /** Records the ID typed so far. It applies at once, so a text field can show it as typed. */
+  editName(text: string): void;
+  /** Applies the typed ID. Resolves false and keeps the field open when the engine rejects it. */
+  commitRename(): Promise<boolean>;
+  /** Closes the field and keeps the current ID. */
+  cancelRename(): void;
+  /**
+   * Ends a pending rename before another action starts. A valid ID is kept. An invalid one is discarded and its
+   * reason stays visible.
+   */
+  settleRename(): Promise<void>;
+
+  /** Starts a wire from a pin and asks the engine which other pins could take it. */
+  startWiring(anchor: PinRef, source: Wiring["source"]): Promise<void>;
+  /** Moves the loose end of the pending wire, over a pin or empty canvas. */
+  aimWiring(end: Point, over?: PinRef): void;
+  /** Connects the pending wire to a pin. Without a pin, or on a pin the engine rejects, the circuit stays as it was. */
+  finishWiring(target: PinRef | undefined, at: Point): Promise<void>;
+  /** Starts a keyboard wire from a pin, finishes the pending wire there, or cancels it on its own anchor. */
+  activatePin(pin: PinRef): Promise<void>;
+
+  /** Moves a component during a drag. The layout needs no engine check, so the move shows at once. */
+  dragComponent(id: string, to: Point): void;
+  /** Ends a drag. */
+  dropComponent(): void;
+  /** Moves a component by whole grid steps, as one step in the edit history. */
+  nudgeComponent(id: string, steps: Point): void;
+
+  undo(): Promise<void>;
+  redo(): Promise<void>;
+
+  select(selection: Selection | undefined): void;
+  /** Removes the selected component with its wires, or the selected wire. */
+  removeSelection(): Promise<void>;
+
+  /** Flips an INPUT between 0 and 1. An unknown input becomes 1. */
+  toggleInput(id: string): Promise<void>;
+
+  /** Backs out of one thing at a time: the picker, a rename, a pending wire, then the selection. */
+  backOut(): void;
+  /** Hides a notice once it has been shown long enough. A newer notice stays. */
+  dismissNotice(id: number): void;
+  /** Sets the canvas size that keeps components on the canvas. */
+  setBounds(size: Size): void;
+}
+
+/** The distance one arrow key moves a component. */
+export const GRID_STEP = 12;
+
+const EMPTY: Draft = { netlist: { components: [], wires: [] }, positions: new Map() };
+
+/** A change of component ID. */
+interface Rename { from: string; to: string }
+
+/** One circuit edit in the history. `renamed` records a component whose ID the edit changed. */
+interface Step {
+  before: Draft;
+  after: Draft;
+  renamed?: Rename;
+}
+
+const followPin = (follow: Follow, pin: PinRef): PinRef => ({ ...pin, component: follow(pin.component) });
+const samePoint = (a: Point | undefined, b: Point | undefined) => a?.x === b?.x && a?.y === b?.y;
+
+/** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
+export function createEditorModel(engine: CircuitEngine): EditorModel {
+  let state: EditorState = {
+    draft: EMPTY, levels: new Uint8Array(), interaction: { kind: "idle" }, selection: undefined, notice: undefined,
+    canUndo: false, canRedo: false, announcement: undefined, bounds: MIN_CANVAS, focus: undefined,
+  };
+  const listeners = new Set<() => void>();
+  const queue = createCommandQueue();
+  const run = queue.run;
+  const undoSteps: Step[] = [];
+  const redoSteps: Step[] = [];
+  /** The draft before the current drag. */
+  let dragStart: Draft | undefined;
+  /** A component placed by the picker whose first naming is still open. Its ID joins the placement's step. */
+  let naming: { id: string; step: Step } | undefined;
+  /** Engine questions that only decorate the canvas, which commands need not wait for. */
+  let lookups: Promise<unknown> = Promise.resolve();
+  let notices = 0;
+  let focusRequests = 0;
+
+  function update(changes: Partial<EditorState>) {
+    // An announcement lasts until the user selects or starts something else. The steps of a drag do not end it.
+    const moveOn = "selection" in changes || ("interaction" in changes && changes.interaction?.kind !== "moving");
+    state = { ...state, ...(moveOn && !("announcement" in changes) ? { announcement: undefined } : {}), ...changes };
+    for (const listener of listeners) listener();
+  }
+
+  function inputValues(): Signals {
+    const values: Signals = {};
+    state.draft.netlist.components.forEach(({ id, type }, index) => {
+      if (type === "INPUT") values[id] = signalFromLevel(state.levels[index]);
+    });
+    return values;
+  }
+
+  /**
+   * Makes `next` the draft. A changed netlist must first pass the engine's validation, which also restarts the
+   * simulation with the current input values, following a renamed input. Returns the engine's reason on rejection.
+   */
+  async function applyDraft(next: Draft, renamed?: Rename): Promise<string | null> {
+    if (next.netlist === state.draft.netlist) {
+      update({ draft: next });
+      return null;
+    }
+    const inputs = inputValues();
+    if (renamed && Object.hasOwn(inputs, renamed.from)) inputs[renamed.to] = inputs[renamed.from];
+    let levels: Levels;
+    try {
+      levels = await engine.load(next.netlist, inputs);
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+    if (renamed) queue.renamed(renamed.from, renamed.to);
+    update({ draft: next, levels });
+    return null;
+  }
+
+  function showHistory() {
+    update({ canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0 });
+  }
+
+  function record(step: Step) {
+    undoSteps.push(step);
+    redoSteps.length = 0;
+    naming = undefined;
+    showHistory();
+  }
+
+  /** Validates a circuit edit with the engine and adds it to the history. Returns the engine's reason on rejection. */
+  async function commit(next: Draft, renamed?: Rename): Promise<string | null> {
+    const before = state.draft;
+    const reason = await applyDraft(next, renamed);
+    if (reason === null) record({ before, after: next, renamed });
+    return reason;
+  }
+
+  /** Ends a drag, recording it when the component ended up somewhere new. */
+  function drop() {
+    if (state.interaction.kind !== "moving") return;
+    const { id } = state.interaction;
+    update({ interaction: { kind: "idle" } });
+    const before = dragStart!;
+    dragStart = undefined;
+    if (samePoint(before.positions.get(id), state.draft.positions.get(id))) update({ draft: before });
+    else record({ before, after: state.draft });
+  }
+
+  /** The selection after the draft changes, or undefined when its component or wire is gone. */
+  function keptSelection(renamed?: Rename): Selection | undefined {
+    const { selection, draft } = state;
+    const rename = (id: string) => (id === renamed?.from ? renamed.to : id);
+    if (selection?.kind === "component") {
+      const id = rename(selection.id);
+      return findComponent(draft, id) ? { kind: "component", id } : undefined;
+    }
+    if (selection?.kind === "wire") {
+      const from = rename(selection.wire.from.component);
+      const key = pinKey({ ...selection.wire.to, component: rename(selection.wire.to.component) });
+      const wire = draft.netlist.wires.find((candidate) => candidate.from.component === from && wireKey(candidate) === key);
+      return wire && { kind: "wire", wire };
+    }
+    return undefined;
+  }
+
+  /**
+   * Puts back the draft from one side of a step, then moves the step to the other stack. The history stays as it
+   * was if the engine refuses, which only happens when the engine itself fails.
+   */
+  async function travel(from: Step[], to: Step[], side: "before" | "after") {
+    drop();
+    const step = from.at(-1);
+    if (!step) return;
+    update({ interaction: { kind: "idle" } });
+    const renamed = step.renamed && (side === "after" ? step.renamed : { from: step.renamed.to, to: step.renamed.from });
+    const reason = await applyDraft(step[side], renamed);
+    if (reason !== null) {
+      notify(`The editor could not ${side === "before" ? "undo" : "redo"} the last change: ${reason}`, { x: 24, y: 24 });
+      return;
+    }
+    to.push(from.pop()!);
+    naming = undefined;
+    update({ selection: keptSelection(renamed) });
+    showHistory();
+  }
+
+  function focus(target: FocusTarget) {
+    update({ focus: { id: ++focusRequests, target } });
+  }
+
+  function notify(message: string, at: Point, tone: Notice["tone"] = "error") {
+    const { notice } = state;
+    // A pointer hovering one pin keeps its notice rather than raising the same one again.
+    if (notice?.message === message && notice.tone === tone && samePoint(notice.at, at)) return;
+    update({ notice: { id: ++notices, message, at, tone } });
+  }
+
+  /** Just below the field that edits a component's ID. */
+  function belowNameField(id: string): Point {
+    const { x, y } = state.draft.positions.get(id)!;
+    return { x: x + BODY_CENTER.x, y: y + HANDLE_TOP + 21 };
+  }
+
+  const locate = (pin: PinRef) => pinLocation(state.draft, pin);
+
+  function hasPin({ component, pin }: PinRef) {
+    const part = findComponent(state.draft, component);
+    return part !== undefined && pinsOf(part.type).includes(pin);
+  }
+
+  function wiring() {
+    return state.interaction.kind === "wiring" ? state.interaction : undefined;
+  }
+
+  function renaming() {
+    return state.interaction.kind === "renaming" ? state.interaction : undefined;
+  }
+
+  /** Moves the loose end of the pending wire and previews the pin under it. */
+  function aim(end: Point, over: PinRef | undefined) {
+    const current = wiring();
+    if (!current) return;
+    const snapped = over && current.targets.get(pinKey(over));
+    update({ interaction: { ...current, end, over, snapped } });
+    if (!snapped) {
+      update({ notice: undefined });
+      return;
+    }
+    const { pin, reason } = snapped;
+    const { from, to } = wireBetween(current.anchor, pin);
+    notify(reason ?? `Connect ${pinKey(from)} to ${pinKey(to)}`, locate(pin), reason ? "error" : "info");
+  }
+
+  /** Starts a wire from a pin. */
+  function startWiring(anchor: PinRef, source: Wiring["source"]) {
+    if (!hasPin(anchor)) return;
+    const { draft } = state;
+    const pins = draft.netlist.components.flatMap((part) => pinsOf(part.type)
+      .map((pin) => ({ component: part.id, pin }))
+      .filter((pin) => pinKey(pin) !== pinKey(anchor)));
+    const started: Interaction = { kind: "wiring", anchor, source, end: locate(anchor), targets: new Map() };
+    update({ interaction: started, selection: undefined, notice: undefined });
+    // The verdicts only decorate the pins, so other commands need not wait for them.
+    const lookup = engine.checkWires(draft.netlist, pins.map((pin) => wireBetween(anchor, pin))).then((reasons) => {
+      const current = wiring();
+      if (current?.anchor !== anchor || state.draft.netlist !== draft.netlist) return;
+      const targets = new Map(pins.map((pin, index) => [pinKey(pin), { pin, reason: reasons[index] }]));
+      update({ interaction: { ...current, targets } });
+      aim(current.end, current.over);
+    }, () => undefined);
+    lookups = Promise.all([lookups, lookup]);
+  }
+
+  /** Ends the pending wire on a pin. Without a valid pin the wire is canceled and the circuit stays as it was. */
+  async function finishWiring(end: PinRef | undefined, at: Point) {
+    const current = wiring();
+    if (!current) return;
+    const { anchor } = current;
+    update({ interaction: { kind: "idle" } });
+    if (!end || !hasPin(end) || pinKey(end) === pinKey(anchor)) {
+      notify("Wire canceled. Release on a highlighted pin to connect.", at, "info");
+      return;
+    }
+    const wire = wireBetween(anchor, end);
+    const reason = await commit(connect(state.draft, wire));
+    if (reason !== null) {
+      notify(reason, locate(end));
+      return;
+    }
+    update({ selection: { kind: "wire", wire }, notice: undefined });
+    focus({ kind: "wire", wire });
+  }
+
+  function startRename(id: string, origin = state.draft.positions.get(id)!) {
+    update({
+      interaction: { kind: "renaming", id, origin, text: id, rejections: 0 }, selection: { kind: "component", id },
+    });
+  }
+
+  /** Closes the name field on a component, hiding any reason an earlier ID was rejected. */
+  function closeRename(id: string) {
+    naming = undefined;
+    update({ interaction: { kind: "idle" }, selection: { kind: "component", id }, notice: undefined });
+    focus({ kind: "component", id });
+  }
+
+  /** Applies the typed ID. Returns false and keeps the field open when the engine rejects it. */
+  async function commitRename() {
+    const current = renaming();
+    if (!current) return true;
+    const { id, text } = current;
+    const to = text.trim();
+    if (to !== id) {
+      const next = renameComponent(state.draft, id, to);
+      // The first ID typed for a placed component belongs to its placement, so one undo removes both.
+      const placement = naming?.id === id && undoSteps.at(-1) === naming.step ? naming.step : undefined;
+      const reason = placement ? await applyDraft(next, { from: id, to }) : await commit(next, { from: id, to });
+      if (reason !== null) {
+        const latest = renaming();
+        if (latest?.id === id) update({ interaction: { ...latest, rejections: latest.rejections + 1 } });
+        notify(reason, belowNameField(id));
+        return false;
+      }
+      if (placement) undoSteps[undoSteps.length - 1] = { ...placement, after: next };
+    }
+    closeRename(to);
+    return true;
+  }
+
+  async function settleRename() {
+    const current = renaming();
+    if (!current || await commitRename()) return;
+    naming = undefined;
+    update({ interaction: { kind: "idle" }, selection: { kind: "component", id: current.id } });
+  }
+
+  /**
+   * Runs `then` after keeping or discarding a name still being typed. Without one, `then` runs now, so a command
+   * that does not need the engine stays synchronous.
+   */
+  function afterRename(then: () => void | Promise<void>): void | Promise<void> {
+    return renaming() ? settleRename().then(then) : then();
+  }
+
+  function openPicker(at: Point) {
+    return afterRename(() => update({ interaction: { kind: "picking", at }, selection: undefined }));
+  }
+
+  return {
+    getState: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    signalOf(id) {
+      const index = state.draft.netlist.components.findIndex((part) => part.id === id);
+      return signalFromLevel(index === -1 ? undefined : state.levels[index]);
+    },
+    settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
+    followRenames: () => queue.follower(),
+
+    openPicker(at) {
+      void run(() => openPicker(at));
+    },
+    openPickerNear({ pointer, viewCenter }) {
+      void run(() => {
+        const { selection, draft } = state;
+        let at = pointer ?? viewCenter;
+        if (!pointer && selection?.kind === "component") {
+          const { x, y } = draft.positions.get(selection.id)!;
+          at = { x: x + BODY_CENTER.x + 190, y };
+        }
+        const centers = [...draft.positions.values()].map(({ x, y }) => ({ x: x + BODY_CENTER.x, y }));
+        while (centers.some(({ x, y }) => Math.abs(x - at.x) < 120 && Math.abs(y - at.y) < 90)) {
+          at = { x: at.x, y: at.y + 110 };
+        }
+        return openPicker({ x: Math.round(at.x), y: Math.round(at.y) });
+      });
+    },
+    closePicker(returnFocus = false) {
+      void run(() => {
+        if (state.interaction.kind !== "picking") return;
+        update({ interaction: { kind: "idle" } });
+        if (returnFocus) focus({ kind: "canvas" });
+      });
+    },
+    place(kind) {
+      return run(async () => {
+        if (state.interaction.kind !== "picking") return;
+        const { at } = state.interaction;
+        const part: Component = { id: defaultId(state.draft, kind), type: kind };
+        if (kind === "INPUT") part.initial = 0;
+        const origin = clampPosition({ x: at.x - BODY_CENTER.x, y: at.y - BODY_CENTER.y }, state.bounds);
+        // Naming opens before the engine answers, so typing can start at once.
+        startRename(part.id, origin);
+        const reason = await commit(addComponent(state.draft, part, origin));
+        if (reason === null) {
+          if (renaming()?.id === part.id) naming = { id: part.id, step: undoSteps.at(-1)! };
+          return;
+        }
+        if (renaming()?.id === part.id) update({ interaction: { kind: "idle" }, selection: undefined });
+        notify(reason, at);
+        focus({ kind: "canvas" });
+      });
+    },
+
+    startRename(id) {
+      void run((follow) => {
+        if (findComponent(state.draft, follow(id))) startRename(follow(id));
+      });
+    },
+    editName(text) {
+      const current = renaming();
+      if (current) update({ interaction: { ...current, text } });
+    },
+    commitRename: () => run(commitRename),
+    cancelRename() {
+      void run(() => {
+        const current = renaming();
+        if (current) closeRename(current.id);
+      });
+    },
+    settleRename: () => run(settleRename),
+
+    startWiring(anchor, source) {
+      return run((follow) => afterRename(() => startWiring(followPin(follow, anchor), source)));
+    },
+    aimWiring(end, over) {
+      void run((follow) => aim(end, over && followPin(follow, over)));
+    },
+    finishWiring(target, at) {
+      return run((follow) => finishWiring(target && followPin(follow, target), at));
+    },
+    activatePin(pin) {
+      return run((follow) => {
+        const target = followPin(follow, pin);
+        const current = wiring();
+        if (!current) return afterRename(() => startWiring(target, "keyboard"));
+        if (pinKey(target) === pinKey(current.anchor)) update({ interaction: { kind: "idle" } });
+        else if (hasPin(target)) return finishWiring(target, locate(target));
+      });
+    },
+
+    dragComponent(id, to) {
+      void run((follow) => {
+        const current = follow(id);
+        if (!findComponent(state.draft, current)) return;
+        if (state.interaction.kind !== "moving" || state.interaction.id !== current) {
+          drop();
+          dragStart = state.draft;
+          update({ interaction: { kind: "moving", id: current } });
+        }
+        const { draft } = state;
+        update({ draft: { ...draft, positions: new Map(draft.positions).set(current, clampPosition(to, state.bounds)) } });
+      });
+    },
+    dropComponent() {
+      void run(drop);
+    },
+    nudgeComponent(id, steps) {
+      void run((follow) => {
+        const current = follow(id);
+        const from = state.draft.positions.get(current);
+        if (!from) return;
+        drop();
+        const to = clampPosition({ x: from.x + steps.x * GRID_STEP, y: from.y + steps.y * GRID_STEP }, state.bounds);
+        if (samePoint(from, to)) return;
+        const before = state.draft;
+        update({ draft: { ...before, positions: new Map(before.positions).set(current, to) } });
+        record({ before, after: state.draft });
+      });
+    },
+
+    undo: () => run(() => travel(undoSteps, redoSteps, "before")),
+    redo: () => run(() => travel(redoSteps, undoSteps, "after")),
+
+    select(selection) {
+      void run((follow) => {
+        if (selection?.kind === "component") {
+          update({ selection: { kind: "component", id: follow(selection.id) } });
+          return;
+        }
+        if (selection?.kind === "wire") {
+          const key = pinKey(followPin(follow, selection.wire.to));
+          const wire = state.draft.netlist.wires.find((candidate) => wireKey(candidate) === key);
+          update({ selection: wire && { kind: "wire", wire } });
+          return;
+        }
+        update({ selection: undefined });
+      });
+    },
+    removeSelection() {
+      return run(async () => {
+        const { selection } = state;
+        if (!selection) return;
+        const next = selection.kind === "component"
+          ? removeComponent(state.draft, selection.id)
+          : disconnect(state.draft, selection.wire);
+        if (await commit(next) !== null) return;
+        update({ selection: undefined });
+        focus({ kind: "canvas" });
+      });
+    },
+
+    toggleInput(id) {
+      return run(async (follow) => {
+        const current = follow(id);
+        const index = state.draft.netlist.components.findIndex((part) => part.id === current);
+        if (state.draft.netlist.components[index]?.type !== "INPUT") return;
+        const next = state.levels[index] === 1 ? 0 : 1;
+        const { netlist } = state.draft;
+        const levels = await engine.setInputs({ [current]: next });
+        if (state.draft.netlist === netlist) update({ levels, announcement: `${current} is ${next}.` });
+      });
+    },
+
+    backOut() {
+      void run(() => {
+        const { interaction } = state;
+        if (interaction.kind === "picking") {
+          update({ interaction: { kind: "idle" } });
+          focus({ kind: "canvas" });
+        } else if (interaction.kind === "renaming") {
+          closeRename(interaction.id);
+        } else if (interaction.kind === "wiring") {
+          update({ interaction: { kind: "idle" } });
+          notify("Wire canceled.", locate(interaction.anchor), "info");
+        } else {
+          update({ selection: undefined, notice: undefined });
+        }
+      });
+    },
+    dismissNotice(id) {
+      if (state.notice?.id === id) update({ notice: undefined });
+    },
+    setBounds(bounds) {
+      if (bounds.width !== state.bounds.width || bounds.height !== state.bounds.height) update({ bounds });
+    },
+  };
+}

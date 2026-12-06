@@ -1,0 +1,37 @@
+import type { Circuit, Signal, Signals, Wire } from "../../../../engine/types";
+
+/**
+ * Signal levels for a netlist's components, in the order the netlist lists them: 0, 1, or {@link UNKNOWN} for X.
+ * A component's level is the value on its output pin.
+ */
+export type Levels = Uint8Array;
+
+/** The level that stands for an unknown signal, X. */
+export const UNKNOWN = 2;
+
+/** The signal a level stands for. A missing level reads as X, like an undriven pin. */
+export function signalFromLevel(level: number | undefined): Signal {
+  return level === 0 ? 0 : level === 1 ? 1 : "X";
+}
+
+/** The level that stands for a signal. */
+export function levelFromSignal(signal: Signal | undefined) {
+  return signal === 0 ? 0 : signal === 1 ? 1 : UNKNOWN;
+}
+
+/**
+ * The Rust engine as the editor uses it. Every call is answered in the order it was made. Rejections carry the
+ * engine's reason as the error message, the same rule MCP callers see.
+ */
+export interface CircuitEngine {
+  /**
+   * Validates a netlist and replaces the running simulation with a fresh one, then applies `inputs` to its INPUT
+   * components. An empty netlist stops the simulation. Rejects and keeps the running simulation when invalid.
+   */
+  load(netlist: Circuit, inputs: Signals): Promise<Levels>;
+  /** For each candidate wire, the engine's reason for rejecting `netlist` with that wire added, or null when valid. */
+  checkWires(netlist: Circuit, wires: Wire[]): Promise<(string | null)[]>;
+  /** Sets INPUT values on the running simulation and settles it. */
+  setInputs(changes: Signals): Promise<Levels>;
+  dispose(): void;
+}

@@ -1,0 +1,51 @@
+import { Button } from "@/components/ui/button";
+import { Kbd } from "@/components/ui/kbd";
+import { openPickerHere, useEditor, useEditorView } from "./editor-context";
+import { MOD_KEY } from "./keys";
+
+const barButton = "h-7 gap-2 rounded-md border-border px-2.5 pr-1.5 text-xs font-medium shadow-none "
+  + "hover:border-border-strong aria-expanded:border-border-strong aria-expanded:bg-accent";
+
+/** Global controls stay compact so the canvas keeps the focus. */
+export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: boolean; onToggleShortcuts(): void }) {
+  const view = useEditorView();
+  const canUndo = useEditor((state) => state.canUndo);
+  const canRedo = useEditor((state) => state.canRedo);
+  return (
+    <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
+      <h1 className="m-0 text-[13px] font-semibold tracking-[-.01em]">Circuit editor</h1>
+      <nav className="flex items-center gap-1.5" aria-label="Editor">
+        <Button
+          variant="outline" className={barButton} id="add-component" aria-haspopup="menu"
+          aria-controls="component-picker" aria-keyshortcuts="A" onClick={() => openPickerHere(view)}
+        >
+          Add component <Kbd className="max-sm:hidden">A</Kbd>
+        </Button>
+        <Button
+          variant="outline" className={barButton} disabled={!canUndo} aria-keyshortcuts="Control+Z Meta+Z"
+          title={`Undo (${MOD_KEY}+Z)`} onClick={() => void view.model.undo()}
+        >
+          Undo
+        </Button>
+        <Button
+          variant="outline" className={barButton} disabled={!canRedo} aria-keyshortcuts="Shift+Control+Z Shift+Meta+Z"
+          title={`Redo (Shift+${MOD_KEY}+Z)`} onClick={() => void view.model.redo()}
+        >
+          Redo
+        </Button>
+        <Button
+          variant="outline" className={barButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
+          aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}
+        >
+          Shortcuts <Kbd className="max-sm:hidden">?</Kbd>
+        </Button>
+        <a
+          href="./index.html"
+          className="px-1.5 text-xs text-muted-foreground no-underline hover:text-foreground hover:underline hover:underline-offset-[.2em]"
+        >
+          MCP setup
+        </a>
+      </nav>
+    </header>
+  );
+}

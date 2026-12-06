@@ -1,0 +1,14 @@
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import { EditorApp } from "./components/editor-app";
+import { createWorkerEngine } from "./engine/worker-engine";
+import { createEditorModel } from "./model/editor-model";
+import "./editor.css";
+
+const model = createEditorModel(createWorkerEngine());
+
+createRoot(document.getElementById("root")!).render(
+  <StrictMode>
+    <EditorApp model={model} />
+  </StrictMode>,
+);

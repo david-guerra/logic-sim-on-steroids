@@ -1,0 +1,41 @@
+import type { CircuitEngine } from "./circuit-engine";
+import type { EngineMethod, EngineRequest, EngineResponse } from "./engine-protocol";
+import EngineWorker from "./engine.worker?worker&inline";
+
+/**
+ * Runs the Rust engine in a Web Worker. The worker is inlined into the page, so the editor stays a single static
+ * file and needs no cross-origin isolation headers. Signal levels come back as transferred buffers.
+ */
+export function createWorkerEngine(): CircuitEngine {
+  const worker = new EngineWorker({ name: "circuit-engine" });
+  const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+  let calls = 0;
+
+  worker.addEventListener("message", ({ data }: MessageEvent<EngineResponse>) => {
+    const call = pending.get(data.id);
+    if (!call) return;
+    pending.delete(data.id);
+    if ("error" in data) call.reject(new Error(data.error));
+    else call.resolve(data.result);
+  });
+  worker.addEventListener("error", (event) => {
+    const error = new Error(`The circuit engine stopped: ${event.message}`);
+    for (const call of pending.values()) call.reject(error);
+    pending.clear();
+  });
+
+  function call<T>(method: EngineMethod, params: EngineRequest["params"]): Promise<T> {
+    const id = ++calls;
+    return new Promise<T>((resolve, reject) => {
+      pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
+      worker.postMessage({ id, method, params } as EngineRequest);
+    });
+  }
+
+  return {
+    load: (netlist, inputs) => call("load", [netlist, inputs]),
+    checkWires: (netlist, wires) => call("checkWires", [netlist, wires]),
+    setInputs: (changes) => call("setInputs", [changes]),
+    dispose: () => worker.terminate(),
+  };
+}

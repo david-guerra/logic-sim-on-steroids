@@ -13,12 +13,13 @@ Install Node.js 20.19+ and stable Rust with rustup. The npm lockfile includes th
 ```sh
 rustup target add wasm32-unknown-unknown
 npm ci
-cargo test
+cargo test --locked
+npm run test:unit
 npm test
 npm run build:mcpb
 ```
 
-`cargo test` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm test` builds the project and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, exercise the canvas controls and keyboard shortcuts, build and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests, which build a half adder through the model with the Rust engine as the validator. `npm test` builds the project, runs the same unit tests, and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, exercise the canvas controls, keyboard shortcuts, and undo, build and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
@@ -26,7 +27,7 @@ Select **Open circuit editor** on the Pages site, or build it with `npm run buil
 
 To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle it. New inputs start at 0. Select a component or wire to see its actions beside it, including **Delete**.
 
-Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `?` to list the shortcuts.
+Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo any change to the circuit, including a move, and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Toggling an input changes the simulation, not the circuit, so undo leaves it alone. Press `?` to list the shortcuts.
 
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
 
@@ -94,7 +95,7 @@ The trace reports `Y` as `1`, `0`, then `"X"`.
 
 - `engine/` contains the Rust simulator, WASM interface, tests, and netlist schema.
 - `server/` registers MCP tools and resources independently of the stdio entry point.
-- `ui/` builds the standalone browser editor and the self-contained MCP view.
+- `ui/` builds the standalone browser editor and the self-contained MCP view. The viewer in `ui/src/app.ts` has no dependencies. The editor in `ui/src/editor/` uses React, Tailwind CSS, and shadcn/ui. Its `model/` holds the browser draft, selection, interaction, and undo history without React or DOM code. `engine/` runs the Rust engine in a Web Worker, `renderer/` draws the canvas as SVG behind a replaceable interface, `canvas/` turns pointer and keyboard gestures into model commands, and `components/` holds the panels.
 - `docs/` contains the static setup page.
 
 Licensed under the [MIT License](LICENSE).

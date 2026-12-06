@@ -1,0 +1,61 @@
+/* Canvas symbols, pins, and wires drawn by the SVG renderer. Colors come from the editor's tokens. */
+#circuit { display: block; margin: 0; font-family: var(--mono); user-select: none; touch-action: none; }
+#circuit:focus-visible { outline: 2px solid var(--ink-strong); outline-offset: -2px; }
+
+#circuit .body, #circuit .marks { stroke: var(--muted); stroke-width: 1.3; }
+#circuit .body { fill: var(--surface); }
+#circuit .marks { fill: none; }
+#circuit .id-label, #circuit .kind-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
+#circuit .kind-label { fill: var(--muted); font-size: 11px; }
+#circuit .pin-label { fill: var(--muted); font-size: 8px; }
+#circuit .node-value { fill: var(--signal); font-size: 14px; }
+#circuit .node-value[data-level="1"] { font-weight: 800; }
+#circuit .node-value[data-level="0"] { font-weight: 500; }
+#circuit .node-value[data-level="X"] { font-weight: 500; font-style: italic; }
+
+.component-handle { fill: transparent; stroke: transparent; stroke-width: 1.25; cursor: grab; }
+.component-handle:active { cursor: grabbing; }
+.component-handle:hover { fill: rgb(128 128 128 / .06); }
+.component-handle[aria-pressed="true"] { fill: rgb(128 128 128 / .08); stroke: var(--ink-strong); }
+.component-handle:focus-visible { stroke: var(--ink-strong); outline: 2px solid var(--ink-strong); outline-offset: 3px; }
+[data-component]:has(.component-handle:is(:hover, [aria-pressed="true"])) .body { stroke: var(--ink); }
+
+.editor-pin { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; cursor: crosshair; }
+.editor-pin:hover { r: 6px; stroke: var(--ink-strong); stroke-width: 2; }
+.editor-pin[aria-pressed="true"] { fill: var(--ink-strong); stroke: var(--ink-strong); }
+.editor-pin:focus-visible { stroke: var(--ink-strong); outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+
+.wire-line { stroke: var(--signal); stroke-width: 1.5; fill: none; pointer-events: none; }
+[data-level="1"] > .wire-line { stroke-width: 3; }
+[data-level="X"] > .wire-line { stroke-dasharray: 5 4; }
+.wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+/* Hover and selection add a halo so a wire's weight keeps meaning its signal. */
+.editor-wires g:hover > .wire-hit { stroke: rgb(128 128 128 / .1); }
+.editor-wires g[aria-pressed="true"] > .wire-hit { stroke: rgb(128 128 128 / .2); }
+.editor-wires g:focus-visible { outline: none; }
+.editor-wires g:focus-visible > .wire-hit { stroke: rgb(128 128 128 / .24); }
+
+/* Input switch: the knob sits left for 0, right for 1, and centered on a dashed track for X. */
+.input-switch { cursor: pointer; }
+.switch-track { fill: var(--surface); stroke: var(--muted); stroke-width: 1.25; }
+.switch-knob { fill: var(--muted); pointer-events: none; transform-box: fill-box; transform-origin: center; transition: transform .12s ease-out; }
+.input-switch[data-level="0"] .switch-knob { transform: translateX(-10px); }
+.input-switch[data-level="1"] .switch-knob { fill: var(--surface); transform: translateX(10px); }
+.input-switch[data-level="1"] .switch-track { fill: var(--ink-strong); stroke: var(--ink-strong); }
+.input-switch[data-level="X"] .switch-track { stroke-dasharray: 3 2; }
+.input-switch[data-level="X"] .switch-knob { fill: var(--faint); }
+.input-switch:hover .switch-track { stroke: var(--ink-strong); }
+.input-switch:focus-visible { outline: none; }
+.input-switch:focus-visible .switch-track { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .switch-knob { transition: none; } }
+
+.editor-overlay { pointer-events: none; }
+.placement-marker path { stroke: var(--ink-strong); stroke-width: 1.5; }
+
+/* Wiring: dots for the pending wire (dashes mean X), rings for valid targets, dimmed pins that would be rejected. */
+.pending-wire { fill: none; stroke: var(--ink-strong); stroke-width: 2; stroke-linecap: round; stroke-dasharray: .1 5; }
+#circuit[data-wiring], #circuit[data-wiring] .component-handle { cursor: crosshair; }
+#circuit[data-wiring] .editor-pin[data-target="compatible"] { r: 7px; stroke: var(--ink-strong); stroke-width: 2; }
+#circuit[data-wiring] .editor-pin[data-target="blocked"] { opacity: .28; fill: var(--surface); }
+#circuit[data-wiring] .editor-pin[data-target="blocked"][data-snapped] { opacity: 1; stroke: var(--ink-strong); stroke-dasharray: 2 2; }
+#circuit[data-wiring] .editor-pin:is([data-anchor], [data-target="compatible"][data-snapped]) { r: 7px; fill: var(--ink-strong); stroke: var(--ink-strong); }

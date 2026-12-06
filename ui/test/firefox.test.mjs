@@ -346,6 +346,43 @@ test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_
   assert.equal(await (await find("#shortcuts")).isDisplayed(), false);
 });
 
+test("undo and redo reverse circuit edits from the keyboard and the top bar", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, place, drawWire, value } = await openEditor(t);
+  // Engine answers arrive from a worker, so checks of simulated results wait for them.
+  const eventually = (check, message) => driver.wait(check, 2_000, message);
+  const chord = (...modifiers) => {
+    const actions = driver.actions();
+    for (const key of modifiers) actions.keyDown(key);
+    actions.sendKeys("z");
+    for (const key of modifiers.reverse()) actions.keyUp(key);
+    return actions.perform();
+  };
+  const position = () => find('[data-component="Y"]').then((group) => group.getAttribute("transform"));
+  await place("INPUT", "", 120, 165);
+  await place("OUTPUT", "Y", 420, 165);
+  await drawWire("A", "Y", "in");
+  const placed = await position();
+  await driver.actions().dragAndDrop(await find('[data-component="Y"] .component-handle'), { x: 0, y: 90 }).perform();
+  const moved = await position();
+  assert.notEqual(moved, placed);
+
+  await chord(Key.CONTROL);
+  assert.equal(await position(), placed, "undo puts a dragged component back");
+  await chord(Key.CONTROL);
+  await eventually(async () => (await findAll("[data-wire-to]")).length === 0, "undo removes the wire");
+  assert.equal(await value("Y"), "X");
+
+  await chord(Key.SHIFT, Key.CONTROL);
+  await eventually(async () => (await findAll(wireElement("Y", "in"))).length === 1, "redo restores the wire");
+  assert.equal(await value("Y"), "0");
+  await (await find('button[title^="Redo"]')).click();
+  assert.equal(await position(), moved, "the Redo button moves the component again");
+  assert.equal(await (await find('button[title^="Redo"]')).isEnabled(), false, "nothing is left to redo");
+
+  await driver.actions().sendKeys("?").perform();
+  assert.match(await (await find("#shortcuts")).getText(), /Undo the last change[\s\S]*Redo the change/);
+});
+
 test("Firefox builds, corrects, and simulates a half adder on the canvas", { timeout: 90_000 }, async (t) => {
   const { driver, find, findAll, click, point, place, drawWire, value, type, centerOf, distance } =
     await openEditor(t, { fromSetupPage: true });

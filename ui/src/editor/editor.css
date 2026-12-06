@@ -1,0 +1,96 @@
+@import "tailwindcss";
+
+/*
+ * The editor's monochrome tokens. Signals read through line weight, dashes, and 0/1/X labels as well as tone.
+ * The Tailwind theme and the circuit renderer both read these properties.
+ */
+:root {
+  color-scheme: light dark;
+  --ink: #171717;
+  --ink-strong: #000;
+  --muted: #6e6e6e;
+  --faint: #a3a3a3;
+  --line: #e7e7e7;
+  --line-strong: #cfcfcf;
+  --surface: #fff;
+  --chrome: #fafafa;
+  --hover: #f2f2f2;
+  --grid: #e4e4e4;
+  --high: var(--ink-strong);
+  --low: var(--muted);
+  --unknown: var(--faint);
+  --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 8px 24px rgb(0 0 0 / .08);
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #ececec;
+    --ink-strong: #fff;
+    --muted: #9b9b9b;
+    --faint: #5f5f5f;
+    --line: #262626;
+    --line-strong: #3b3b3b;
+    --surface: #0d0d0d;
+    --chrome: #141414;
+    --hover: #1f1f1f;
+    --grid: #232323;
+    --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 8px 24px rgb(0 0 0 / .45);
+  }
+}
+
+/* shadcn/ui's semantic colors, mapped onto the monochrome tokens. Destructive actions stay monochrome too. */
+@theme inline {
+  --color-background: var(--surface);
+  --color-foreground: var(--ink);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--ink);
+  --color-popover: var(--surface);
+  --color-popover-foreground: var(--ink);
+  --color-primary: var(--ink-strong);
+  --color-primary-foreground: var(--surface);
+  --color-secondary: var(--hover);
+  --color-secondary-foreground: var(--ink);
+  --color-muted: var(--hover);
+  --color-muted-foreground: var(--muted);
+  --color-accent: var(--hover);
+  --color-accent-foreground: var(--ink);
+  --color-destructive: var(--ink-strong);
+  --color-border: var(--line);
+  --color-border-strong: var(--line-strong);
+  --color-input: var(--line-strong);
+  --color-ring: var(--ink-strong);
+  --color-chrome: var(--chrome);
+  --color-grid: var(--grid);
+  --font-sans: var(--sans);
+  --font-mono: var(--mono);
+  --shadow-float: var(--shadow);
+}
+
+@layer base {
+  * { border-color: var(--color-border); }
+  html, body, #root { height: 100%; }
+  body {
+    background: var(--surface);
+    color: var(--ink);
+    font: 13px/1.5 var(--sans);
+  }
+  :focus-visible { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+}
+
+/* The dotted grid behind the circuit. */
+.canvas-surface {
+  background-image: radial-gradient(var(--grid) 1px, transparent 1.2px);
+  background-size: 24px 24px;
+}
+
+/* Each signal level's tone, for the canvas and the legend alike. Line weight and dashes carry the level too. */
+[data-level="0"] { --signal: var(--low); }
+[data-level="1"] { --signal: var(--high); }
+[data-level="X"] { --signal: var(--unknown); }
+
+/* Signal legend strokes, drawn the same way as wires. */
+.legend path { stroke: var(--signal); stroke-width: 1.5; }
+.legend [data-level="1"] path { stroke-width: 3; }
+.legend [data-level="X"] path { stroke-dasharray: 4 3; }
