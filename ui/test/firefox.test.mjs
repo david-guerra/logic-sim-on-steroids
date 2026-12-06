@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
 import firefox from "selenium-webdriver/firefox.js";
+import { startCompanion } from "../../server/test/companion-process.mjs";
 
 const site = new URL("../../dist/site/", import.meta.url);
 const prefix = "/logic-sim-on-steroids/";
@@ -329,7 +330,7 @@ test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_
   await type("In", Key.ENTER);
   assert.equal((await findAll(wireElement("Y", "in"))).length, 1);
   assert.equal(await value("In"), "1", "renaming keeps the wire and the input value");
-  await driver.findElement(By.linkText("MCP setup")).then((link) => driver.executeScript("arguments[0].focus()", link));
+  await driver.findElement(By.linkText("Setup")).then((link) => driver.executeScript("arguments[0].focus()", link));
   await type(Key.BACK_SPACE, Key.DELETE);
   assert.equal((await findAll('[data-component="In"]')).length, 1, "editing keys outside the canvas leave the circuit alone");
 
@@ -448,8 +449,94 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   assert.equal(await value("Carry"), "X");
   assert.equal((await findAll("[data-wire-to]")).length, 3);
   assert.equal(await value("A"), "1");
-  await driver.findElement(By.linkText("MCP setup")).click();
+  await driver.findElement(By.linkText("Setup")).click();
   await driver.findElement(By.linkText("Open circuit editor"));
+});
+
+test("Firefox saves a half adder and reopens its renamed file with a fresh simulation", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-firefox-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, place, drawWire, value, point } = await openEditor(t);
+  await place("INPUT", "A", 120, 160);
+  await place("INPUT", "B", 120, 330);
+  await place("XOR", "xor", 380, 160);
+  await place("AND", "and", 380, 330);
+  await place("OUTPUT", "Sum", 680, 160);
+  await place("OUTPUT", "Carry", 680, 330);
+  for (const [source, target, input] of [
+    ["A", "xor", "a"], ["B", "xor", "b"], ["A", "and", "a"], ["B", "and", "b"], ["xor", "Sum", "in"], ["and", "Carry", "in"],
+  ]) await drawWire(source, target, input);
+  await click('[data-component="B"] .switch-track');
+  assert.deepEqual(await Promise.all([value("B"), value("Sum"), value("Carry")]), ["1", "1", "0"]);
+
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys("wrong-code");
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css("#workspace-error")), 5000);
+  const pairing = await find("#pairing-code");
+  await pairing.clear();
+  await pairing.sendKeys(code);
+  await click("#workspace-connect");
+  const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await name.sendKeys("half-adder");
+  await click("#workspace-save");
+  const status = await driver.wait(until.elementLocated(By.css("#workspace-status")), 5000);
+  await driver.wait(until.elementTextContains(status, "Saved half-adder"), 5000);
+  const originalPath = join(workspace, "half-adder.json");
+  const first = JSON.parse(await readFile(originalPath, "utf8"));
+  assert.equal(first.netlist.components.find(({ id }) => id === "B").initial, 0);
+  assert.equal(first.netlist.wires.length, 6);
+  await click("#workspace-close");
+  assert.equal(await value("B"), "1", "connecting and saving keep the running simulation");
+
+  const before = await find('[data-component="and"]').then((gate) => gate.getAttribute("transform"));
+  await driver.actions().move(await point(336, 330)).press().move(await point(376, 390)).release().perform();
+  const moved = await find('[data-component="and"]').then((gate) => gate.getAttribute("transform"));
+  assert.notEqual(moved, before);
+  await rename(originalPath, join(workspace, "renamed.json"));
+  await click("#workspace-toggle");
+  const saveChanges = await find("#workspace-save");
+  await driver.wait(until.elementIsEnabled(saveChanges), 5000);
+  await saveChanges.click();
+  const renamedStatus = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  await driver.wait(until.elementTextContains(renamedStatus, "Saved renamed"), 5000);
+  const updated = JSON.parse(await readFile(join(workspace, "renamed.json"), "utf8"));
+  assert.equal(updated.id, first.id);
+  assert.notEqual(updated.revision, first.revision);
+  assert.notDeepEqual(updated.positions.and, first.positions.and);
+
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  const reopen = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${first.id}"]`)), 5000);
+  assert.match(await reopen.getText(), /renamed/);
+  await reopen.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.deepEqual(await Promise.all([value("A"), value("B"), value("Sum"), value("Carry")]), ["0", "0", "0", "0"]);
+  assert.equal(await find('[data-component="and"]').then((gate) => gate.getAttribute("transform")), moved);
+  assert.equal((await findAll("[data-wire-to]")).length, 6);
+
+  // An ID from another folder can disappear between pairings. The open circuit remains available to save as new.
+  await mkdir(join(workspace, "archive"));
+  await rename(join(workspace, "renamed.json"), join(workspace, "archive", "renamed.json"));
+  await click("#workspace-toggle");
+  const disconnect = await find("#workspace-disconnect");
+  await driver.wait(until.elementIsEnabled(disconnect), 5000);
+  await disconnect.click();
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  const newName = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await newName.clear();
+  await newName.sendKeys("half-adder-copy");
+  await click("#workspace-save");
+  const copiedStatus = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  await driver.wait(until.elementTextContains(copiedStatus, "Saved half-adder-copy"), 5000);
+  const copy = JSON.parse(await readFile(join(workspace, "half-adder-copy.json"), "utf8"));
+  assert.notEqual(copy.id, first.id);
+  assert.deepEqual(copy.netlist, updated.netlist);
 });
 
 test("the bundled MCP viewer toggles inputs and steps the clock in Firefox", { timeout: 90_000 }, async (t) => {

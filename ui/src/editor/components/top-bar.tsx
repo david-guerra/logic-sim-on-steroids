@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
+import { WorkspaceDialog } from "./workspace-dialog";
 
 const barButton = "h-7 gap-2 rounded-md border-border px-2.5 pr-1.5 text-xs font-medium shadow-none "
   + "hover:border-border-strong aria-expanded:border-border-strong aria-expanded:bg-accent";
@@ -14,7 +15,7 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
   return (
     <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
       <h1 className="m-0 text-[13px] font-semibold tracking-[-.01em]">Circuit editor</h1>
-      <nav className="flex items-center gap-1.5" aria-label="Editor">
+      <nav className="flex flex-wrap items-center justify-end gap-1.5" aria-label="Editor">
         <Button
           variant="outline" className={barButton} id="add-component" aria-haspopup="menu"
           aria-controls="component-picker" aria-keyshortcuts="A" onClick={() => openPickerHere(view)}
@@ -39,11 +40,12 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
         >
           Shortcuts <Kbd className="max-sm:hidden">?</Kbd>
         </Button>
+        <WorkspaceDialog buttonClassName={barButton} />
         <a
           href="./index.html"
           className="px-1.5 text-xs text-muted-foreground no-underline hover:text-foreground hover:underline hover:underline-offset-[.2em]"
         >
-          MCP setup
+          Setup
         </a>
       </nav>
     </header>

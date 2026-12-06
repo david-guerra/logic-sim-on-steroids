@@ -78,6 +78,12 @@
       <blockquote>Build me a half adder and show it. Start both inputs at 0.</blockquote>
     </aside>
     <section>
+      <h2>Save circuits from Firefox</h2>
+      <p><a href="./logic-sim-on-steroids.tgz" download>Download the npm package (.tgz)</a> and choose an existing folder for your circuits. With Node.js 20.19 or later, run this command with the paths to the download and your folder.</p>
+      <pre><code>npx --yes "--package=/absolute/path/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "/absolute/path/to/circuits"</code></pre>
+      <p>In the <a href="./editor.html">circuit editor</a>, open <strong>Circuits</strong>, paste the pairing code from your terminal, and select <strong>Connect</strong>. Allow access to device apps and services if Firefox prompts you. If you block access, you can <a href="https://support.mozilla.org/en-US/kb/control-personal-device-local-network-permissions-firefox">change the site’s permission</a> and try again.</p>
+    </section>
+    <section>
       <h2>Claude Desktop</h2>
       <p><a href="./logic-sim-on-steroids.mcpb" download>Download the desktop extension (.mcpb)</a>.</p>
       <p>Open <strong>Settings → Desktop app → Extensions → Manage</strong>. In <strong>Advanced settings</strong>, choose <strong>Install Extension…</strong> and select the downloaded file. Start a new chat and try the prompt above.</p>

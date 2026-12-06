@@ -20,6 +20,7 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
 
     function onKeyDown(event: KeyboardEvent) {
       const { key, target } = event;
+      if (document.querySelector("dialog[open]")) return;
       // Esc backs out of one thing at a time: the shortcuts, then whatever the model has open.
       if (key === "Escape") {
         if (shortcutsOpen) setShortcutsOpen(false);

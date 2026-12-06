@@ -105,6 +105,8 @@ export interface EditorModel {
   signalOf(id: string): Signal;
   /** Resolves once every command issued so far has finished and the engine has answered every question. */
   settled(): Promise<void>;
+  /** Opens a saved draft in a fresh simulation and starts a new edit history. */
+  openDraft(draft: Draft): Promise<void>;
   /**
    * Returns a function that gives the current ID of a component named now. A gesture that starts on a component
    * uses it to reach that component after a rename that was still being checked when the gesture began.
@@ -466,6 +468,19 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return signalFromLevel(index === -1 ? undefined : state.levels[index]);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
+    openDraft(draft) {
+      return run(async () => {
+        const levels = await engine.load(draft.netlist, {});
+        undoSteps.length = 0;
+        redoSteps.length = 0;
+        dragStart = undefined;
+        naming = undefined;
+        update({
+          draft, levels, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
+          canUndo: false, canRedo: false, focus: undefined,
+        });
+      });
+    },
     followRenames: () => queue.follower(),
 
     openPicker(at) {

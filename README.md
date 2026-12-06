@@ -19,7 +19,7 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests, which build a half adder through the model with the Rust engine as the validator. `npm test` builds the project, runs the same unit tests, and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, exercise the canvas controls, keyboard shortcuts, and undo, build and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API and checks the stdio MCP tools and view with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, exercise the editor, save and reopen a half adder through the companion, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
@@ -30,6 +30,19 @@ To connect a wire, drag from one pin to another. Pins that can take the wire are
 Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo any change to the circuit, including a move, and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Toggling an input changes the simulation, not the circuit, so undo leaves it alone. Press `?` to list the shortcuts.
 
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
+
+### Save and reopen a circuit
+
+1. Download the npm package from the [editor setup page](https://david-guerra.github.io/logic-sim-on-steroids/) or build it with `npm run build:site`. Choose an existing folder for the circuit workspace and start the companion.
+
+   ```sh
+   npx --yes "--package=/absolute/path/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "/absolute/path/to/circuits"
+   ```
+
+2. With the companion running, open the [hosted editor](https://david-guerra.github.io/logic-sim-on-steroids/editor.html) in desktop Firefox. Select **Circuits**, paste the pairing code from the terminal, and select **Connect**. Allow **Device apps and services** access when Firefox prompts. If you decline, the draft stays on the canvas. You can change the site's permission and retry from **Circuits**. [Firefox permission settings](https://support.mozilla.org/en-US/kb/control-personal-device-local-network-permissions-firefox)
+3. Enter a circuit name and select **Save circuit**. Use **Saved circuits** to open it again, and **Save changes** to update it. Keep the companion running while you open and save files. It listens only on `127.0.0.1:43167` and prints a fresh pairing code each time it starts.
+
+Each saved circuit is one UTF-8 JSON file in the circuit workspace. Format version `1` has the fields `version`, `id`, `revision`, `netlist`, and `positions`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `netlist` uses the existing netlist format, including any declared initial signals. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals. Live inputs and test runs stay in memory.
 
 ## Install
 
