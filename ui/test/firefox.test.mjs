@@ -39,64 +39,355 @@ async function servePages(t) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-test("Firefox builds and simulates a half adder from the static Pages site", { timeout: 90_000 }, async (t) => {
+async function openEditor(t, { fromSetupPage = false } = {}) {
   const url = await servePages(t);
   const driver = await openFirefox(t);
-  await driver.get(url);
-  await driver.findElement(By.linkText("Open circuit editor")).click();
-
+  if (fromSetupPage) {
+    await driver.get(url);
+    await driver.findElement(By.linkText("Open circuit editor")).click();
+  } else {
+    await driver.get(`${url}editor.html`);
+  }
   const find = (selector) => driver.findElement(By.css(selector));
+  const findAll = (selector) => driver.findElements(By.css(selector));
   const click = async (selector) => (await find(selector)).click();
   const board = await find("#circuit");
+  // Converts canvas coordinates to viewport coordinates for pointer actions.
   const point = (x, y) => driver.executeScript(`
     const svg = arguments[0];
     return new DOMPoint(arguments[1], arguments[2]).matrixTransform(svg.getScreenCTM()).toJSON();
   `, board, x, y).then(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }));
+  const centerOf = async (element) => {
+    const { x, y, width, height } = await element.getRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const type = (...keys) => driver.actions().sendKeys(...keys).perform();
+  // Places a component through the picker. Without an ID it keeps the default.
   async function place(kind, id, x, y) {
-    await click(`[data-place="${kind}"]`);
-    const name = await find("#component-id");
-    await name.clear();
-    await name.sendKeys(id);
-    await driver.actions().move(await point(x, y)).click().perform();
+    await driver.actions().move(await point(x, y)).doubleClick().perform();
+    await click(`#component-picker [data-place="${kind}"]`);
+    await type(...(id ? [id] : []), Key.ENTER);
   }
-  const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
-  async function wire(source, target, input) {
-    await click(pin(source, "out"));
-    await click(pin(target, input));
-  }
+  const pinCenter = async (id, name) => centerOf(await find(pin(id, name)));
+  const drawWire = async (source, target, input) => driver.actions()
+    .move(await pinCenter(source, "out")).press().move(await pinCenter(target, input)).release().perform();
   const value = async (id) => (await find(`[data-component="${id}"] .node-value`)).getText();
+  return { driver, find, findAll, click, board, point, centerOf, distance, type, place, pinCenter, drawWire, value };
+}
+
+const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
+const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
+
+test("the picker places components near the pointer and names them on the canvas", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, point, centerOf, distance, type } = await openEditor(t);
+  const component = (id) => find(`[data-component="${id}"] .component-handle`);
+
+  const gateSpot = await point(380, 165);
+  await driver.actions().move(gateSpot).doubleClick().perform();
+  const picker = await find("#component-picker");
+  assert.ok(await picker.isDisplayed());
+  assert.ok(distance(await centerOf(picker), gateSpot) < 160, "picker opens near the pointer");
+  await click('#component-picker [data-place="XOR"]');
+  assert.equal(await picker.isDisplayed(), false);
+  const name = await find("#component-id");
+  assert.ok(await name.isDisplayed());
+  assert.equal(await name.getAttribute("value"), "XOR1");
+  assert.ok(distance(await centerOf(name), gateSpot) < 80, "the name field opens on the new component");
+  assert.ok(distance(await centerOf(await component("XOR1")), gateSpot) < 30, "XOR lands where intended");
+  await type("xor", Key.ENTER);
+  assert.equal(await name.isDisplayed(), false);
+  assert.ok(distance(await centerOf(await component("xor")), gateSpot) < 30);
+
+  await driver.actions().move(await point(120, 165)).doubleClick().perform();
+  await click('#component-picker [data-place="INPUT"]');
+  assert.equal(await name.getAttribute("value"), "A");
+  await type(Key.ENTER);
+  assert.equal(await find('[data-component="A"] .node-value').then((value) => value.getText()), "0");
+
+  await driver.actions().move(await point(650, 165)).contextClick().perform();
+  await click('#component-picker [data-place="OUTPUT"]');
+  await type("1st", Key.ENTER);
+  const hint = await find("#canvas-hint");
+  assert.match(await hint.getText(), /invalid component ID "1st"/);
+  assert.ok(distance(await centerOf(hint), await centerOf(name)) < 120, "the error appears beside the name field");
+  assert.ok(await name.isDisplayed(), "the name field stays open with the ID selected to fix it");
+  await type("Sum", Key.ENTER);
+  assert.equal((await findAll('[data-component="Sum"]')).length, 1);
+  assert.equal((await findAll('[data-component="OUT1"]')).length, 0);
+
+  await driver.actions().doubleClick(await component("xor")).perform();
+  assert.equal(await name.getAttribute("value"), "xor");
+  await type("parity", Key.ESCAPE);
+  assert.equal(await name.isDisplayed(), false);
+  assert.equal((await findAll('[data-component="xor"]')).length, 1, "Escape keeps the current ID");
+});
+
+test("a name still being typed is kept when the next press starts another action", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, point, type, drawWire, value } = await openEditor(t);
+  const exists = async (id) => (await findAll(`[data-component="${id}"]`)).length === 1;
+  await driver.actions().move(await point(120, 165)).doubleClick().perform();
+  await click('#component-picker [data-place="INPUT"]');
+  await type("Go");
+  // Until the name is committed, the component still has its default ID.
+  await click('[data-component="A"] .switch-track');
+  assert.ok(await exists("Go"), "pressing the switch keeps the typed name");
+  assert.equal(await value("Go"), "1", "the same press toggles the input");
+
+  await driver.actions().move(await point(420, 165)).doubleClick().perform();
+  await click('#component-picker [data-place="OUTPUT"]');
+  await type("Lamp");
+  await drawWire("Go", "OUT1", "in");
+  assert.ok(await exists("Lamp"), "starting a wire keeps the typed name");
+  assert.equal(await value("Lamp"), "1", "the same drag connects the wire");
+
+  await driver.actions().move(await point(420, 330)).doubleClick().perform();
+  await click('#component-picker [data-place="XOR"]');
+  await type("gate");
+  const before = await find('[data-component="Go"]').then((group) => group.getAttribute("transform"));
+  await driver.actions().dragAndDrop(await find('[data-component="Go"] .component-handle'), { x: 0, y: 60 }).perform();
+  assert.ok(await exists("gate"), "dragging another component keeps the typed name");
+  assert.notEqual(await find('[data-component="Go"]').then((group) => group.getAttribute("transform")), before,
+    "the same drag moves the component");
+});
+
+test("wiring from a pin previews the connection and keeps the circuit intact when it fails", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, centerOf, distance, place, pinCenter, point } = await openEditor(t);
+  await place("INPUT", "", 120, 165);
+  await place("INPUT", "", 120, 330);
+  await place("XOR", "xor", 380, 165);
+  await place("OUTPUT", "Sum", 650, 165);
+  const target = async (id, name) => (await find(pin(id, name))).getAttribute("data-target");
+  const wires = async () => (await findAll("[data-wire-to]")).length;
+
+  const start = await pinCenter("A", "out");
+  await driver.actions().move(start).press().move({ x: start.x + 90, y: start.y + 40 }).perform();
+  const pending = await find(".pending-wire");
+  const loose = await pending.getAttribute("d");
+  assert.deepEqual(await Promise.all([target("xor", "a"), target("xor", "b"), target("Sum", "in")]),
+    ["compatible", "compatible", "compatible"]);
+  assert.equal(await target("B", "out"), "blocked", "an output pin cannot take a wire from an output");
+  await driver.actions().move(await pinCenter("xor", "a")).perform();
+  assert.equal(await (await find(pin("xor", "a"))).getAttribute("data-snapped"), "true");
+  assert.notEqual(await pending.getAttribute("d"), loose, "the pending wire snaps to the target pin");
+  assert.match(await (await find("#canvas-hint")).getText(), /A\.out to xor\.a/);
+  await driver.actions().release().perform();
+  assert.equal((await findAll(".pending-wire")).length, 0);
+  assert.equal((await findAll(wireElement("xor", "a"))).length, 1);
+
+  const xorA = await pinCenter("xor", "a");
+  const bOut = await pinCenter("B", "out");
+  await driver.actions().move(bOut).press().move(xorA).perform();
+  assert.equal(await target("xor", "a"), "blocked", "a driven input pin is not a valid target");
+  assert.equal(await target("xor", "b"), "compatible");
+  const hint = await find("#canvas-hint");
+  assert.match(await hint.getText(), /multiple drivers for xor\.a/, "the reason shows before release");
+  await driver.actions().release().perform();
+  assert.equal(await wires(), 1);
+  assert.match(await hint.getText(), /multiple drivers for xor\.a/);
+  assert.ok(distance(await centerOf(hint), xorA) < 120, "the error appears beside the pin");
+
+  const empty = await point(520, 420);
+  await driver.actions().move(bOut).press().move(empty).release().perform();
+  assert.equal(await wires(), 1);
+  assert.match(await hint.getText(), /Wire canceled/);
+  assert.ok(distance(await centerOf(hint), empty) < 120, "the cancel notice appears where the wire was dropped");
+
+  await driver.actions().move(await pinCenter("Sum", "in")).press().move(await pinCenter("xor", "out")).release().perform();
+  assert.equal((await findAll(wireElement("Sum", "in"))).length, 1, "a wire can start from an input pin");
+
+  await (await find(pin("B", "out"))).click();
+  await driver.actions().move({ x: bOut.x + 60, y: bOut.y - 80 }).perform();
+  assert.ok(await (await find(".pending-wire")).isDisplayed(), "a clicked pin keeps a wire on the pointer");
+  await (await find(pin("xor", "b"))).click();
+  assert.equal(await wires(), 3);
+});
+
+test("inputs toggle on the canvas without moving or starting a wire", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, place, drawWire, value } = await openEditor(t);
+  await place("INPUT", "", 120, 165);
+  await place("OUTPUT", "Y", 420, 165);
+  await drawWire("A", "Y", "in");
+  const toggle = await find('[data-component="A"] .input-switch');
+  const track = await find('[data-component="A"] .switch-track');
+  const position = () => find('[data-component="A"]').then((group) => group.getAttribute("transform"));
+  const placed = await position();
+  assert.equal(await toggle.getAttribute("role"), "switch");
+  assert.equal(await toggle.getAttribute("aria-checked"), "false");
+
+  await track.click();
+  assert.deepEqual(await Promise.all([value("A"), value("Y")]), ["1", "1"]);
+  assert.equal(await toggle.getAttribute("aria-checked"), "true");
+  assert.equal(await position(), placed, "toggling does not move the input");
+  assert.equal((await findAll(".pending-wire")).length, 0, "toggling does not start a wire");
+  assert.equal(await (await find(wireElement("Y", "in"))).getAttribute("data-level"), "1");
+
+  const { x, y, height } = await toggle.getRect();
+  await driver.actions().move({ x: Math.round(x + 4), y: Math.round(y + height / 2) }).press()
+    .move({ x: Math.round(x + 4), y: Math.round(y + height / 2 + 70) }).release().perform();
+  assert.notEqual(await position(), placed, "dragging from the switch moves the input");
+  assert.equal(await value("A"), "1", "dragging does not toggle");
+  const moved = await position();
+  const body = await find('[data-component="A"] .component-handle');
+  await driver.actions().dragAndDrop(body, { x: 40, y: 0 }).perform();
+  assert.notEqual(await position(), moved, "dragging the body moves the input");
+  assert.equal(await value("A"), "1");
+
+  await track.click();
+  assert.deepEqual(await Promise.all([value("A"), value("Y")]), ["0", "0"]);
+});
+
+test("actions beside the selection toggle, rename, and remove", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, place, drawWire, value, point, centerOf, distance } = await openEditor(t);
+  await place("INPUT", "", 120, 165);
+  await place("OUTPUT", "Y", 420, 165);
+  await place("OUTPUT", "Z", 420, 330);
+  await drawWire("A", "Y", "in");
+  await drawWire("A", "Z", "in");
+  const actions = await find("#selection-actions");
+  const action = (name) => find(`#selection-actions [data-action="${name}"]`);
+  const shown = async (name) => (await action(name)).isDisplayed();
+
+  const wireMiddle = await point(Math.round((174 + 366) / 2), 165);
+  await driver.actions().move(wireMiddle).click().perform();
+  assert.ok(await actions.isDisplayed());
+  assert.ok(distance(await centerOf(actions), wireMiddle) < 80, "wire actions appear beside the wire");
+  assert.deepEqual(await Promise.all([shown("toggle"), shown("rename"), shown("delete")]), [false, false, true]);
+  await click('#selection-actions [data-action="delete"]');
+  assert.equal((await findAll(wireElement("Y", "in"))).length, 0);
+  assert.equal(await value("Y"), "X");
+  assert.equal(await actions.isDisplayed(), false);
+
+  const inputBody = await find('[data-component="A"] .component-handle');
+  await driver.actions().move({ origin: inputBody, x: -30, y: -30 }).click().perform();
+  assert.ok(distance(await centerOf(actions), await centerOf(inputBody)) < 110, "component actions appear beside it");
+  assert.deepEqual(await Promise.all([shown("toggle"), shown("rename"), shown("delete")]), [true, true, true]);
+  await click('#selection-actions [data-action="toggle"]');
+  assert.deepEqual(await Promise.all([value("A"), value("Z")]), ["1", "1"]);
+  await click('#selection-actions [data-action="rename"]');
+  const name = await find("#component-id");
+  assert.equal(await name.getAttribute("value"), "A");
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+
+  await click('[data-component="Z"] .component-handle');
+  assert.equal(await shown("toggle"), false, "outputs have no toggle");
+  await click('#selection-actions [data-action="delete"]');
+  assert.equal((await findAll('[data-component="Z"]')).length, 0);
+  assert.equal((await findAll("[data-wire-to]")).length, 0, "removing a component removes its wires");
+
+  await click('[data-component="Y"] .component-handle');
+  await driver.actions().sendKeys(Key.DELETE).perform();
+  assert.equal((await findAll('[data-component="Y"]')).length, 0, "Delete removes the selection");
+  assert.equal((await findAll('[data-component="A"]')).length, 1);
+});
+
+test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, board, value, type, point } = await openEditor(t);
+  const focus = async (selector) => driver.executeScript("arguments[0].focus()", await find(selector));
+  const position = (id) => find(`[data-component="${id}"]`).then((group) => group.getAttribute("transform"));
+  await driver.executeScript("arguments[0].focus()", board);
+
+  await type("a");
+  assert.ok(await (await find("#component-picker")).isDisplayed());
+  await type("i");
+  assert.equal(await (await find("#component-id")).getAttribute("value"), "A");
+  await type(Key.ENTER);
+  await type("a", Key.ARROW_DOWN, Key.ARROW_DOWN, Key.ARROW_DOWN, Key.ENTER);
+  assert.equal(await (await find("#component-id")).getAttribute("value"), "OUT1", "arrow keys choose in the picker");
+  await type("Y", Key.ENTER);
+  assert.notEqual(await position("Y"), await position("A"), "keyboard placement avoids stacking components");
+
+  await focus(pin("A", "out"));
+  await type(Key.ENTER);
+  assert.equal((await findAll(".pending-wire")).length, 1);
+  await type(Key.ESCAPE);
+  assert.equal((await findAll(".pending-wire")).length, 0, "Esc cancels a wire");
+  await type(Key.ENTER);
+  const anchored = await (await find(".pending-wire")).getAttribute("d");
+  await driver.actions().move(await point(300, 420)).perform();
+  assert.equal(await (await find(".pending-wire")).getAttribute("d"), anchored, "a keyboard wire ignores the mouse");
+  await focus(pin("Y", "in"));
+  assert.equal(await (await find(pin("Y", "in"))).getAttribute("data-snapped"), "true", "the focused pin is the target");
+  await type(Key.ENTER);
+  assert.equal((await findAll(wireElement("Y", "in"))).length, 1);
+
+  await focus('[data-component="A"] .input-switch');
+  await type(Key.SPACE);
+  assert.deepEqual(await Promise.all([value("A"), value("Y")]), ["1", "1"]);
+  await type("t");
+  assert.equal(await value("Y"), "0", "T toggles the focused switch");
+  await focus('[data-component="A"] .component-handle');
+  await type(Key.ENTER, "t");
+  assert.equal(await value("Y"), "1", "T toggles the selected input");
+  const placed = await position("A");
+  await type(Key.ARROW_DOWN, Key.ARROW_RIGHT);
+  assert.notEqual(await position("A"), placed, "arrow keys move the focused component");
+
+  await type(Key.F2);
+  const name = await find("#component-id");
+  assert.equal(await name.getAttribute("value"), "A");
+  await type("In", Key.ENTER);
+  assert.equal((await findAll(wireElement("Y", "in"))).length, 1);
+  assert.equal(await value("In"), "1", "renaming keeps the wire and the input value");
+  await driver.findElement(By.linkText("MCP setup")).then((link) => driver.executeScript("arguments[0].focus()", link));
+  await type(Key.BACK_SPACE, Key.DELETE);
+  assert.equal((await findAll('[data-component="In"]')).length, 1, "editing keys outside the canvas leave the circuit alone");
+
+  await focus(wireElement("Y", "in"));
+  await type(Key.ENTER, Key.DELETE);
+  assert.equal((await findAll("[data-wire-to]")).length, 0);
+  await focus('[data-component="Y"] .component-handle');
+  await type(Key.ENTER, Key.BACK_SPACE);
+  assert.equal((await findAll('[data-component="Y"]')).length, 0);
+
+  await type("?");
+  assert.ok(await (await find("#shortcuts")).isDisplayed(), "? lists the shortcuts");
+  await type(Key.ESCAPE);
+  assert.equal(await (await find("#shortcuts")).isDisplayed(), false);
+});
+
+test("Firefox builds, corrects, and simulates a half adder on the canvas", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, point, place, drawWire, value, type, centerOf, distance } =
+    await openEditor(t, { fromSetupPage: true });
   const connections = [
     ["A", "xor", "a"], ["B", "xor", "b"], ["A", "and", "a"], ["B", "and", "b"],
     ["xor", "Sum", "in"], ["and", "Carry", "in"],
   ];
-  const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
+  async function clickWire(source, target, input) {
+    await click(pin(source, "out"));
+    await click(pin(target, input));
+  }
 
-  await place("INPUT", "A", 70, 165);
-  await place("INPUT", "B", 70, 330);
-  await place("XOR", "xor", 380, 165);
-  await place("AND", "and", 380, 330);
-  await place("OUTPUT", "Sum", 735, 165);
-  await place("OUTPUT", "Carry", 735, 330);
+  // The layout fits a narrow test window, since Firefox may not honor the requested size.
+  await place("INPUT", "", 110, 165);
+  await place("INPUT", "", 110, 330);
+  await place("XOR", "xor", 340, 165);
+  await place("AND", "", 340, 330);
+  await place("OUTPUT", "Sum", 570, 165);
+  await place("OUTPUT", "Carry", 570, 330);
   assert.deepEqual(await Promise.all([value("A"), value("B")]), ["0", "0"]);
   assert.equal(await value("Sum"), "X");
 
-  for (const [source, target, input] of connections) await wire(source, target, input);
-  await wire("B", "xor", "a");
-  assert.match(await (await find("#status")).getText(), /multiple drivers for xor\.a/);
-  assert.equal((await driver.findElements(By.css("[data-wire-to]"))).length, 6);
-  await board.sendKeys(Key.ESCAPE);
+  await drawWire("A", "xor", "a");
+  await drawWire("B", "xor", "b");
+  await drawWire("A", "AND1", "a");
+  await clickWire("B", "AND1", "b");
+  await clickWire("xor", "Sum", "in");
+  await clickWire("AND1", "Carry", "in");
+  await drawWire("B", "xor", "a");
+  assert.match(await (await find("#canvas-hint")).getText(), /multiple drivers for xor\.a/);
+  assert.equal((await findAll("[data-wire-to]")).length, 6);
+
+  await driver.actions().doubleClick(await find('[data-component="AND1"] .component-handle')).perform();
+  await type("and", Key.ENTER);
+  assert.equal((await findAll("[data-wire-to]")).length, 6, "renaming a wired gate keeps its wires");
 
   const route = () => find(`${wireElement("Carry", "in")} .wire-line`).then((line) => line.getAttribute("d"));
   const original = await route();
-  const start = await point(430, 330);
-  const end = await point(470, 390);
-  await driver.actions().move(start).press().move(end).release().perform();
+  await driver.actions().move(await point(336, 330)).press().move(await point(376, 390)).release().perform();
   assert.notEqual(await route(), original);
 
-  const toggle = async (id) => {
-    await click(`[data-component="${id}"] .component-handle`);
-    await click("#toggle-input");
-  };
+  const toggle = (id) => click(`[data-component="${id}"] .switch-track`);
   for (const [change, sum, carry, levels] of [
     [null, "0", "0", "000000"], ["B", "1", "0", "010110"],
     ["A", "0", "1", "111101"], ["B", "1", "0", "101010"],
@@ -108,15 +399,17 @@ test("Firefox builds and simulates a half adder from the static Pages site", { t
     assert.equal(actual.join(""), levels);
   }
 
-  await driver.actions().move(await point(650, 165)).click().perform();
-  await click("#remove-selection");
+  const sumWire = await point(455, 165);
+  await driver.actions().move(sumWire).click().perform();
+  assert.ok(distance(await centerOf(await find("#selection-actions")), sumWire) < 80);
+  await click('#selection-actions [data-action="delete"]');
   assert.equal(await value("Sum"), "X");
-  await wire("xor", "Sum", "in");
+  await clickWire("xor", "Sum", "in");
   assert.equal(await value("Sum"), "1");
   await click('[data-component="and"] .component-handle');
-  await click("#remove-selection");
+  await click('#selection-actions [data-action="delete"]');
   assert.equal(await value("Carry"), "X");
-  assert.equal((await driver.findElements(By.css("[data-wire-to]"))).length, 3);
+  assert.equal((await findAll("[data-wire-to]")).length, 3);
   assert.equal(await value("A"), "1");
   await driver.findElement(By.linkText("MCP setup")).click();
   await driver.findElement(By.linkText("Open circuit editor"));

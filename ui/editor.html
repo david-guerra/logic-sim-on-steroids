@@ -6,41 +6,74 @@
     <title>Circuit editor · LogicSimOnSteroids</title>
   </head>
   <body>
-    <main class="editor">
-      <header class="editor-header">
+    <main class="workspace">
+      <header class="topbar">
         <h1>Circuit editor</h1>
-        <a href="./index.html">MCP setup</a>
+        <nav class="topbar-actions" aria-label="Editor">
+          <button type="button" id="add-component" aria-haspopup="menu" aria-controls="component-picker" aria-keyshortcuts="A">
+            Add component <kbd>A</kbd>
+          </button>
+          <button type="button" id="shortcuts-toggle" aria-expanded="false" aria-controls="shortcuts" aria-keyshortcuts="?">
+            Shortcuts <kbd>?</kbd>
+          </button>
+          <a href="./index.html">MCP setup</a>
+        </nav>
       </header>
-      <div class="editor-tools">
-        <div class="palette" role="group" aria-label="Place component">
-          <button type="button" data-place="INPUT" aria-pressed="false">INPUT</button>
-          <button type="button" data-place="XOR" aria-pressed="false">XOR</button>
-          <button type="button" data-place="AND" aria-pressed="false">AND</button>
-          <button type="button" data-place="OUTPUT" aria-pressed="false">OUTPUT</button>
-        </div>
-        <label id="placement-name" hidden>Component ID <input id="component-id" type="text" spellcheck="false" autocomplete="off"></label>
-        <div class="selection-actions" role="group" aria-label="Selection actions">
-          <button type="button" id="toggle-input" hidden>Toggle input</button>
-          <button type="button" id="remove-selection" disabled>Delete selection</button>
+      <section class="shortcuts" id="shortcuts" aria-label="Keyboard shortcuts" hidden>
+        <dl>
+          <div><dt><kbd>A</kbd></dt><dd>Add a component at the pointer</dd></div>
+          <div><dt><kbd>I</kbd> <kbd>X</kbd> <kbd>A</kbd> <kbd>O</kbd></dt><dd>Choose Input, XOR, AND, or Output in the picker</dd></div>
+          <div><dt><kbd>Enter</kbd> or <kbd>Space</kbd></dt><dd>Select, toggle a focused switch, or start and finish a wire on a pin</dd></div>
+          <div><dt><kbd>T</kbd></dt><dd>Toggle the selected or focused input</dd></div>
+          <div><dt><kbd>F2</kbd></dt><dd>Rename the selected component</dd></div>
+          <div><dt><kbd>Arrows</kbd></dt><dd>Move the focused component</dd></div>
+          <div><dt><kbd>Delete</kbd></dt><dd>Remove the selected component or wire</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Cancel the current action or clear the selection</dd></div>
+        </dl>
+      </section>
+      <div class="canvas-scroll" id="canvas-scroll">
+        <div class="canvas-surface" id="canvas-surface">
+          <svg id="circuit" tabindex="0" aria-label="Circuit canvas" aria-describedby="status" aria-keyshortcuts="A"></svg>
+          <div class="empty-board" id="empty-board">
+            <p>Double-click anywhere to add a component.<br>You can also right-click or press <kbd>A</kbd>.</p>
+          </div>
+          <div class="picker" id="component-picker" role="menu" aria-label="Add component" hidden>
+            <button type="button" role="menuitem" data-place="INPUT" aria-keyshortcuts="I">
+              <svg viewBox="0 0 20 14" aria-hidden="true"><rect x="1.5" y="2" width="12" height="10" rx="2"/><path d="M13.5 7H19"/></svg>
+              Input <kbd>I</kbd>
+            </button>
+            <button type="button" role="menuitem" data-place="XOR" aria-keyshortcuts="X">
+              <svg viewBox="0 0 20 14" aria-hidden="true"><path d="M4 1.5Q11 1 16 7Q11 13 4 12.5Q8 7 4 1.5Z"/><path d="M1.5 1.5Q5.5 7 1.5 12.5"/></svg>
+              XOR <kbd>X</kbd>
+            </button>
+            <button type="button" role="menuitem" data-place="AND" aria-keyshortcuts="A">
+              <svg viewBox="0 0 20 14" aria-hidden="true"><path d="M3 1.5H10A5.5 5.5 0 0 1 10 12.5H3Z"/></svg>
+              AND <kbd>A</kbd>
+            </button>
+            <button type="button" role="menuitem" data-place="OUTPUT" aria-keyshortcuts="O">
+              <svg viewBox="0 0 20 14" aria-hidden="true"><path d="M1 7H6.5"/><rect x="6.5" y="2" width="12" height="10" rx="2"/></svg>
+              Output <kbd>O</kbd>
+            </button>
+          </div>
+          <div class="selection-actions" id="selection-actions" role="toolbar" aria-label="Selection actions" hidden>
+            <button type="button" data-action="toggle" aria-keyshortcuts="T" title="Toggle (T)">Toggle</button>
+            <button type="button" data-action="rename" aria-keyshortcuts="F2" title="Rename (F2)">Rename</button>
+            <button type="button" data-action="delete" aria-keyshortcuts="Delete" title="Delete (Delete)">Delete</button>
+          </div>
+          <form class="rename" id="rename" hidden>
+            <input id="component-id" type="text" aria-label="Component ID" spellcheck="false" autocomplete="off">
+          </form>
+          <p class="canvas-hint" id="canvas-hint" role="status" hidden></p>
         </div>
       </div>
-      <div class="board editor-board">
-        <div class="editor-scroll">
-          <div class="editor-surface">
-            <p class="empty-board" id="empty-board">Choose a component, then click the canvas to place it.</p>
-            <svg id="circuit" viewBox="0 0 960 480" tabindex="0" aria-label="Circuit canvas" aria-describedby="instructions"></svg>
-          </div>
+      <footer class="statusbar">
+        <p id="status">Double-click the canvas or press A to add a component.</p>
+        <div class="legend" aria-label="Signal legend">
+          <span data-level="1"><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4H23"/></svg>1 High</span>
+          <span data-level="0"><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4H23"/></svg>0 Low</span>
+          <span data-level="X"><svg viewBox="0 0 24 8" aria-hidden="true"><path d="M1 4H23"/></svg>X Unknown</span>
         </div>
-        <footer class="editor-footer">
-          <p id="status" role="status">Choose a component to get started.</p>
-          <div class="legend" aria-label="Signal legend">
-            <span data-level="0">0 Low</span>
-            <span data-level="1">1 High</span>
-            <span data-level="X">X Unknown</span>
-          </div>
-        </footer>
-      </div>
-      <p class="editor-instructions" id="instructions">Drag components to move them. Click an output pin, then an input pin, to wire them. Select components or wires to edit them.</p>
+      </footer>
     </main>
     <script type="module" src="/src/editor.ts"></script>
   </body>

@@ -18,11 +18,15 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm test` builds the project and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, wire and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm test` builds the project and starts the stdio server from a separate working directory to call both tools and read the view. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site, exercise the canvas controls and keyboard shortcuts, build and simulate a half adder, and exercise the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
-Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Choose a component from the palette, give it an ID, and click the canvas. Drag a component to move it. To connect a wire, click the source's output pin and then the destination's input pin. Select a component or wire to remove it. Select an INPUT and use **Toggle** to change its value. New inputs start at 0.
+Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Double-click or right-click the canvas to open the component picker at the pointer, then choose a component. It lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
+
+To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle it. New inputs start at 0. Select a component or wire to see its actions beside it, including **Delete**.
+
+Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `?` to list the shortcuts.
 
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
 

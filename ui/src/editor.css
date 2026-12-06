@@ -1,62 +1,271 @@
-body { background: var(--surface); }
-.editor { width: min(100% - 2rem, 1240px); margin: 0 auto; padding: 1.6rem 0 2rem; }
-.editor-header, .editor-tools, .editor-footer {
+/* The editor's monochrome tokens. Signals read through line weight, dashes, and 0/1/X labels as well as tone. */
+:root {
+  --ink: #171717;
+  --ink-strong: #000;
+  --muted: #6e6e6e;
+  --faint: #a3a3a3;
+  --line: #e7e7e7;
+  --line-strong: #cfcfcf;
+  --surface: #fff;
+  --chrome: #fafafa;
+  --hover: #f2f2f2;
+  --grid: #e4e4e4;
+  --paper: var(--chrome);
+  --high: var(--ink-strong);
+  --low: var(--muted);
+  --unknown: var(--faint);
+  --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 8px 24px rgb(0 0 0 / .08);
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  font: 13px/1.5 var(--sans);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #ececec;
+    --ink-strong: #fff;
+    --muted: #9b9b9b;
+    --faint: #5f5f5f;
+    --line: #262626;
+    --line-strong: #3b3b3b;
+    --surface: #0d0d0d;
+    --chrome: #141414;
+    --hover: #1f1f1f;
+    --grid: #232323;
+    --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 8px 24px rgb(0 0 0 / .45);
+  }
+}
+
+html, body { height: 100%; }
+body { background: var(--surface); color: var(--ink); }
+kbd {
+  display: inline-block;
+  min-width: 1.35rem;
+  padding: 0 .3rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  color: var(--muted);
+  font: 500 11px/1.45 var(--sans);
+  text-align: center;
+}
+
+.workspace {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  height: 100vh;
+  padding: 0;
+}
+
+/* Global controls stay compact so the canvas keeps the focus. */
+.topbar, .statusbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  flex-wrap: wrap;
-  gap: .75rem 1rem;
-}
-.editor-header { padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
-.editor-header h1 { margin: 0; font-size: clamp(1.6rem, 4vw, 2.2rem); letter-spacing: -.035em; }
-.editor-header a { color: var(--high); text-underline-offset: .2em; }
-.editor-tools { padding-block: .85rem; }
-.palette, .selection-actions, #placement-name { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
-.selection-actions { margin-inline-start: auto; }
-.palette button { min-width: 4.7rem; justify-content: center; }
-.editor-tools button[aria-pressed="true"] { background: var(--high); color: var(--surface); border-color: var(--high); }
-.editor-tools button:disabled { opacity: .58; cursor: default; }
-#component-id {
-  width: 10rem;
-  min-height: 34px;
-  padding: .2rem .55rem;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--ink);
+  gap: .5rem 1rem;
+  padding: 0 16px;
   background: var(--surface);
-  font: inherit;
-  font-family: var(--mono);
 }
-.editor-scroll { overflow: auto; }
-.editor-surface {
+.topbar { min-height: 44px; border-bottom: 1px solid var(--line); }
+.topbar h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: -.01em; }
+.topbar-actions { display: flex; align-items: center; gap: 6px; }
+.topbar-actions a { padding: 0 6px; color: var(--muted); font-size: 12px; text-decoration: none; }
+.topbar-actions a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: .2em; }
+.topbar button, .shortcuts, .picker button, .selection-actions button {
+  font-family: var(--sans);
+}
+.topbar button {
+  min-height: 28px;
+  gap: 8px;
+  padding: 0 6px 0 10px;
+  border-color: var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.topbar button:hover, .topbar button[aria-expanded="true"] { border-color: var(--line-strong); background: var(--hover); }
+button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+
+.shortcuts {
+  position: absolute;
+  z-index: 30;
+  top: 50px;
+  right: 16px;
+  width: min(340px, calc(100% - 32px));
+  padding: 10px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.shortcuts dl { display: grid; gap: 6px; margin: 0; }
+.shortcuts dl div { display: grid; grid-template-columns: 7.5rem 1fr; gap: 10px; align-items: baseline; }
+.shortcuts dt { color: var(--muted); font-size: 12px; }
+.shortcuts dd { margin: 0; font-size: 12px; }
+
+.canvas-scroll { position: relative; overflow: auto; background: var(--surface); }
+.canvas-surface {
   position: relative;
-  min-width: 720px;
-  background-image: radial-gradient(var(--grid) 1px, transparent 1px);
-  background-size: 15px 15px;
+  width: max-content;
+  min-width: 100%;
+  min-height: 100%;
+  background-image: radial-gradient(var(--grid) 1px, transparent 1.2px);
+  background-size: 24px 24px;
 }
+#circuit { width: auto; margin: 0; user-select: none; touch-action: none; }
+#circuit:focus-visible { outline: 2px solid var(--ink-strong); outline-offset: -2px; }
 .empty-board {
   position: absolute;
-  left: 1.5rem;
-  top: 1.35rem;
-  margin: 0;
+  inset: 0;
+  display: grid;
+  place-content: center;
   color: var(--muted);
+  line-height: 1.8;
+  text-align: center;
   pointer-events: none;
 }
-.editor-board svg { user-select: none; touch-action: none; }
-.editor-board svg:focus-visible { outline: 2px solid var(--high); outline-offset: -2px; }
-.editor-board svg[data-placing] { cursor: crosshair; }
-.editor-board svg[data-placing] g { pointer-events: none; }
-.editor-footer { padding: .55rem .85rem; border-top: 1px solid var(--line); background: var(--surface); }
-.editor-footer p { margin: 0; overflow-wrap: anywhere; }
-.editor-footer .legend { border: 0; padding: 0; }
-.editor-instructions { color: var(--muted); margin: .65rem 0 0; }
-.component-handle { fill: transparent; cursor: grab; }
+.empty-board p { margin: 0; }
+
+.statusbar { min-height: 32px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.statusbar p { margin: 0; overflow-wrap: anywhere; }
+.statusbar .legend { gap: 14px; padding: 0; border: 0; background: none; font: 500 11px/1 var(--sans); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); }
+.legend svg { width: 24px; height: 8px; margin: 0; }
+.legend path { stroke: var(--signal); }
+
+/* Floating layers near the pointer or selection. */
+.picker, .selection-actions, .rename, .canvas-hint { position: absolute; z-index: 10; }
+.picker {
+  display: grid;
+  width: 172px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.picker button {
+  width: 100%;
+  min-height: 30px;
+  gap: 10px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+.picker button:hover { background: var(--hover); }
+/* Keyboard focus adds a bar so it never looks like the item under the pointer. */
+.picker button:focus-visible { background: var(--hover); outline: none; box-shadow: inset 2px 0 0 var(--ink-strong); }
+.picker button svg { width: 20px; height: 14px; margin: 0; fill: none; stroke: var(--ink); stroke-width: 1.3; }
+.picker kbd { margin-inline-start: auto; }
+
+.selection-actions {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--ink-strong);
+  box-shadow: var(--shadow);
+}
+.selection-actions button {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--surface);
+  font-size: 12px;
+  font-weight: 500;
+}
+.selection-actions button:hover { background: rgb(128 128 128 / .3); }
+.selection-actions button:focus-visible { outline: 2px solid var(--surface); outline-offset: -2px; }
+
+.rename input {
+  width: 9.5rem;
+  padding: 3px 6px;
+  border: 1px solid var(--ink-strong);
+  border-radius: 5px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 0 0 3px var(--hover);
+  font: 600 12px/1.4 var(--mono);
+  text-align: center;
+}
+.rename input:focus-visible { outline: none; }
+
+.canvas-hint {
+  max-width: 280px;
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid var(--ink-strong);
+  border-left-width: 3px;
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* Canvas symbols, pins, and wires. */
+#circuit .body, #circuit .marks { stroke: var(--muted); stroke-width: 1.3; }
+#circuit .id-label { font-weight: 600; }
+#circuit .kind-label { fill: var(--muted); font-size: 11px; font-weight: 600; }
+#circuit .node-value { font-size: 14px; }
+#circuit .node-value[data-level="1"] { font-weight: 800; }
+#circuit .node-value[data-level="0"] { font-weight: 500; }
+#circuit .node-value[data-level="X"] { font-weight: 500; font-style: italic; }
+.component-handle { fill: transparent; stroke: transparent; stroke-width: 1.25; cursor: grab; }
 .component-handle:active { cursor: grabbing; }
-.component-handle:is(:hover, :focus-visible, [aria-pressed="true"]) { stroke: var(--high); }
-.editor-pin { fill: var(--surface); stroke: var(--muted); stroke-width: 2; cursor: crosshair; }
-.editor-pin:is(:hover, :focus-visible, [aria-pressed="true"]) { fill: var(--high); stroke: var(--high); }
-.editor-pin:is(:focus-visible, [aria-pressed="true"]) { outline: 2px solid var(--high); outline-offset: 2px; }
-.wire-line { stroke: var(--signal); stroke-width: 2.5; fill: none; pointer-events: none; }
-[data-level="X"] .wire-line { stroke-dasharray: 4 3; }
+.component-handle:hover { fill: rgb(128 128 128 / .06); }
+.component-handle[aria-pressed="true"] { fill: rgb(128 128 128 / .08); stroke: var(--ink-strong); }
+.component-handle:focus-visible { stroke: var(--ink-strong); stroke-dasharray: none; outline: 2px solid var(--ink-strong); outline-offset: 3px; }
+[data-component]:has(.component-handle:is(:hover, [aria-pressed="true"])) .body { stroke: var(--ink); }
+.editor-pin { fill: var(--surface); stroke: var(--muted); stroke-width: 1.5; cursor: crosshair; }
+.editor-pin:hover { r: 6px; stroke: var(--ink-strong); stroke-width: 2; }
+.editor-pin[aria-pressed="true"] { fill: var(--ink-strong); stroke: var(--ink-strong); }
+.editor-pin:focus-visible { stroke: var(--ink-strong); outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+.wire-line { stroke: var(--signal); stroke-width: 1.5; fill: none; pointer-events: none; }
+[data-level="1"] > .wire-line { stroke-width: 3; }
+[data-level="X"] > .wire-line { stroke-dasharray: 5 4; }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
-.editor-wires g:is(:hover, :focus-visible, [aria-pressed="true"]) .wire-line { stroke-width: 4.5; }
+/* Hover and selection add a halo so a wire's weight keeps meaning its signal. */
+.editor-wires g:hover > .wire-hit { stroke: rgb(128 128 128 / .1); }
+.editor-wires g[aria-pressed="true"] > .wire-hit { stroke: rgb(128 128 128 / .2); }
+.editor-wires g:focus-visible { outline: none; }
+.editor-wires g:focus-visible > .wire-hit { stroke: rgb(128 128 128 / .24); }
+/* Input switch: the knob sits left for 0, right for 1, and centered on a dashed track for X. */
+.input-switch { cursor: pointer; }
+.switch-track { fill: var(--surface); stroke: var(--muted); stroke-width: 1.25; }
+.switch-knob { fill: var(--muted); pointer-events: none; transform-box: fill-box; transform-origin: center; transition: transform .12s ease-out; }
+.input-switch[data-level="0"] .switch-knob { transform: translateX(-10px); }
+.input-switch[data-level="1"] .switch-knob { fill: var(--surface); transform: translateX(10px); }
+.input-switch[data-level="1"] .switch-track { fill: var(--ink-strong); stroke: var(--ink-strong); }
+.input-switch[data-level="X"] .switch-track { stroke-dasharray: 3 2; }
+.input-switch[data-level="X"] .switch-knob { fill: var(--faint); }
+.input-switch:hover .switch-track { stroke: var(--ink-strong); }
+.input-switch:focus-visible { outline: none; }
+.input-switch:focus-visible .switch-track { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .switch-knob { transition: none; } }
+
+.editor-overlay { pointer-events: none; }
+.placement-marker path { stroke: var(--ink-strong); stroke-width: 1.5; }
+
+/* Wiring: dots for the pending wire (dashes mean X), rings for valid targets, dimmed pins that would be rejected. */
+.pending-wire { fill: none; stroke: var(--ink-strong); stroke-width: 2; stroke-linecap: round; stroke-dasharray: .1 5; }
+#circuit[data-wiring], #circuit[data-wiring] .component-handle { cursor: crosshair; }
+#circuit[data-wiring] .editor-pin[data-target="compatible"] { r: 7px; stroke: var(--ink-strong); stroke-width: 2; }
+#circuit[data-wiring] .editor-pin[data-target="blocked"] { opacity: .28; fill: var(--surface); }
+#circuit[data-wiring] .editor-pin[data-target="blocked"][data-snapped] { opacity: 1; stroke: var(--ink-strong); stroke-dasharray: 2 2; }
+#circuit[data-wiring] .editor-pin:is([data-anchor], [data-target="compatible"][data-snapped]) { r: 7px; fill: var(--ink-strong); stroke: var(--ink-strong); }
+.canvas-hint[data-tone="info"] { border-color: var(--line-strong); border-left-width: 1px; color: var(--muted); }
+
+.legend [data-level="1"] path { stroke-width: 3; }
+.legend [data-level="0"] path { stroke-width: 1.5; }
+.legend [data-level="X"] path { stroke-width: 1.5; stroke-dasharray: 4 3; }
+
+@media (max-width: 640px) {
+  .topbar button kbd { display: none; }
+  .statusbar { flex-wrap: wrap; padding-block: 6px; }
+}
