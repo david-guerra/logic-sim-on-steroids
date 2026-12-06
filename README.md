@@ -4,6 +4,8 @@
 
 A three-state logic circuit simulator that runs as a local MCP server. Ask your MCP client to build a half adder and show it. In a client that supports MCP Apps, click the inputs to see the schematic and outputs update in place. The server and iframe use the same Rust engine compiled to WebAssembly.
 
+The [product scope and roadmap](docs/product-scope.md) cover the planned local browser editor and MCP workflows for saved circuits.
+
 ## Build and test
 
 Install Node.js 20.19+ and stable Rust with rustup. The npm lockfile includes the wasm-pack and MCPB build tools.
