@@ -13,7 +13,8 @@
     "build:server": "node scripts/build-server.mjs",
     "build": "npm run build:wasm && npm run build:ui && npm run build:server && tsc --noEmit",
     "test": "npm run build && node --test server/test/mcp.test.mjs",
-    "build:mcpb": "npm run build && node scripts/build-mcpb.mjs"
+    "build:mcpb": "npm run build && node scripts/build-mcpb.mjs",
+    "build:site": "npm run build:mcpb && node scripts/build-site.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
