@@ -119,38 +119,56 @@ export function mountDiagram(root: SVGSVGElement, circuit: Circuit) {
   root.replaceChildren(routes, symbols);
 
   const columnIndex = new Map(lanes.flatMap((lane, index) => lane.map(({ id }) => [id, index] as const)));
-  const feedbackCount = circuit.wires.filter(({ from, to }) =>
-    columnIndex.get(from.component)! >= columnIndex.get(to.component)!).length;
-  const feedbackSpace = feedbackCount ? Math.min(feedbackCount, 16) * 7 + 20 : 0;
-  let feedback = 0;
+  // Long and backward wires use tracks above the symbols. Disjoint paths can share a track.
+  const occupiedTracks: { left: number; right: number }[][] = [];
+  const wireTracks = circuit.wires.map(({ from, to }) => {
+    const source = columnIndex.get(from.component)!;
+    const target = columnIndex.get(to.component)!;
+    if (target === source + 1) return null;
+    const left = Math.min(source, target);
+    const right = Math.max(source, target);
+    const track = occupiedTracks.findIndex((segments) =>
+      segments.every((segment) => right < segment.left || left > segment.right),
+    );
+    if (track !== -1) {
+      occupiedTracks[track].push({ left, right });
+      return track;
+    }
+    occupiedTracks.push([{ left, right }]);
+    return occupiedTracks.length - 1;
+  });
+  const trackSpace = occupiedTracks.length ? occupiedTracks.length * 7 + 20 : 0;
   const labels = new Map<string, SVGTextElement>();
   lanes.forEach((lane, column) => {
     lane.forEach((part, row) => {
       const point = {
         x: inset + column * COLUMN,
-        y: feedbackSpace + (height - lane.length * ROW) / 2 + (row + 0.5) * ROW + 4,
+        y: trackSpace + (height - lane.length * ROW) / 2 + (row + 0.5) * ROW + 4,
       };
       points.set(part.id, point);
       labels.set(part.id, drawPart(symbols, part, point));
     });
   });
-  root.setAttribute("viewBox", `0 0 ${width} ${height + feedbackSpace + 8}`);
+  root.setAttribute("viewBox", `0 0 ${width} ${height + trackSpace + 8}`);
   root.style.minWidth = `${Math.round(width * 0.82)}px`;
   root.style.maxWidth = `${width + 48}px`;
 
-  const paths = circuit.wires.map(({ from, to }) => {
+  const paths = circuit.wires.map(({ from, to }, index) => {
     const start = points.get(from.component)!;
     const end = points.get(to.component)!;
     const x1 = start.x + PORT_OUT;
     const x2 = end.x + PORT_IN;
-    const y2 = end.y + pinY(components.get(to.component)!, to.pin);
+    const targetPinY = pinY(components.get(to.component)!, to.pin);
+    const y2 = end.y + targetPinY;
     const laneOffset = Math.round(start.y / (ROW / 2)) % 5 * 9;
     let d: string;
-    if (start.x < end.x) {
+    const track = wireTracks[index];
+    if (track === null) {
       d = `M ${x1} ${start.y} H ${x1 + 18 + laneOffset} V ${y2} H ${x2}`;
     } else {
-      const track = 13 + (feedback++ % 16) * 7;
-      d = `M ${x1} ${start.y} H ${x1 + 13} V ${track} H ${x2 - 13} V ${y2} H ${x2}`;
+      const trackY = 13 + track * 7;
+      const targetTurn = x2 - (targetPinY > 0 ? 22 : 14);
+      d = `M ${x1} ${start.y} H ${x1 + 10 + laneOffset / 3} V ${trackY} H ${targetTurn} V ${y2} H ${x2}`;
     }
     const path = svg("path", { d });
     path.append(svg("title", {}, `${from.component}.${from.pin} → ${to.component}.${to.pin}`));
