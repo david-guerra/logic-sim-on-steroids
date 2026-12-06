@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install the Logic Circuit Simulator in Claude Desktop, Cursor, VS Code, or Claude Code.">
+  <title>Logic Circuit Simulator setup</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #eff7fc;
+      --surface: #fafcff;
+      --grid: #caddea;
+      --ink: #132d45;
+      --muted: #456582;
+      --line: #b7cde0;
+      --link: #005ba8;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #14283b;
+        --surface: #1c344b;
+        --grid: #28465e;
+        --ink: #e4f1fb;
+        --muted: #abc2d7;
+        --line: #425f7b;
+        --link: #91cfff;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--ink); background: var(--surface); font: 16px/1.6 system-ui, sans-serif; }
+    main { width: min(100% - 2.5rem, 666px); margin: clamp(2rem, 7vw, 5rem) auto; }
+    h1 { font-size: clamp(2rem, 6vw, 3rem); line-height: 1.08; letter-spacing: -.04em; margin: 0 0 .7rem; }
+    h2 { font-size: 1.34rem; margin-block: 0 .55rem; }
+    h3 { font-size: 1rem; margin: 1rem 0 .35rem; }
+    p { margin: 0 0 .85rem; }
+    header > p { color: var(--muted); }
+    section { padding: 1.4rem 0; border-top: 1px solid var(--line); }
+    a { color: var(--link); }
+    pre { margin: .45rem 0; padding: .8rem 1rem; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; overflow: auto; }
+    code { font: .85em/1.6 "SFMono-Regular", Consolas, monospace; }
+    button {
+      cursor: pointer;
+      padding: .25rem .55rem;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      background: var(--surface);
+      color: var(--ink);
+      font: inherit;
+      font-size: .8rem;
+    }
+    button:hover { border-color: var(--link); }
+    :focus-visible { outline: 2px solid var(--link); outline-offset: 3px; }
+    .code-heading { display: flex; justify-content: space-between; align-items: baseline; gap: .6rem; }
+    .prompt {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: .85rem 1rem;
+      margin: 0 0 1.6rem;
+      background: radial-gradient(var(--grid) 1px, transparent 1px) var(--paper);
+      background-size: 15px 15px;
+    }
+    .prompt strong { display: block; font-size: .85rem; }
+    .prompt blockquote { margin: .2rem 0 0; }
+    .copy-status { margin-top: .5rem; color: var(--muted); font-size: .85rem; }
+    .copy-status:empty { display: none; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Logic Circuit Simulator</h1>
+      <p>Install the local MCP server to simulate a circuit or open it in chat and toggle its inputs.</p>
+    </header>
+    <aside class="prompt">
+      <strong>Try this prompt after setup</strong>
+      <blockquote>Build me a half adder and show it. Start both inputs at 0.</blockquote>
+    </aside>
+    <section>
+      <h2>Claude Desktop</h2>
+      <p><a href="./logic-sim-on-steroids.mcpb" download>Download the desktop extension (.mcpb)</a>.</p>
+      <p>Open <strong>Settings → Desktop app → Extensions → Manage</strong>. In <strong>Advanced settings</strong>, choose <strong>Install Extension…</strong> and select the downloaded file. Start a new chat and try the prompt above.</p>
+    </section>
+    <section>
+      <h2>Cursor and VS Code</h2>
+      <p><a href="./logic-sim-on-steroids.tgz" download>Download the npm package (.tgz)</a>. You’ll need Node.js 20.19 or later. Replace <code>/absolute/path/logic-sim-on-steroids.tgz</code> with the path to your download.</p>
+      <div class="code-heading">
+        <h3>Cursor <code>.cursor/mcp.json</code></h3>
+        <button type="button" data-copy="cursor">Copy Cursor JSON</button>
+      </div>
+      <pre><code id="cursor">{
+  "mcpServers": {
+    "logic-sim": {
+      "command": "npx",
+      "args": ["--yes", "--package=/absolute/path/logic-sim-on-steroids.tgz", "logic-sim-on-steroids"]
+    }
+  }
+}</code></pre>
+      <div class="code-heading">
+        <h3>VS Code <code>.vscode/mcp.json</code></h3>
+        <button type="button" data-copy="vscode">Copy VS Code JSON</button>
+      </div>
+      <pre><code id="vscode">{
+  "servers": {
+    "logic-sim": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["--yes", "--package=/absolute/path/logic-sim-on-steroids.tgz", "logic-sim-on-steroids"]
+    }
+  }
+}</code></pre>
+      <p class="copy-status" role="status" id="copy-status"></p>
+    </section>
+    <section>
+      <h2>Claude Code</h2>
+      <p>Use the downloaded npm package with the terminal CLI. Claude Code shows text output only.</p>
+      <pre><code>claude mcp add --transport stdio logic-sim -- npx --yes "--package=/absolute/path/logic-sim-on-steroids.tgz" logic-sim-on-steroids</code></pre>
+    </section>
+  </main>
+  <script>
+    const status = document.getElementById("copy-status");
+    for (const button of document.querySelectorAll("[data-copy]")) {
+      button.addEventListener("click", async () => {
+        const code = document.getElementById(button.dataset.copy);
+        try {
+          await navigator.clipboard.writeText(code.textContent);
+          status.textContent = "JSON copied.";
+        } catch {
+          const range = document.createRange();
+          range.selectNodeContents(code);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          status.textContent = "JSON selected. Press Ctrl+C or Command+C.";
+        }
+      });
+    }
+  </script>
+</body>
+</html>
