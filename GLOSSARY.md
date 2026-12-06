@@ -1,0 +1,37 @@
+# LogicSimOnSteroids
+
+The browser editor, simulator, and MCP tools share this circuit vocabulary.
+
+## Language
+
+**Netlist**
+
+The components of a circuit and the wires that connect their pins. A component can declare an initial signal where its type allows one.
+
+**Layout**
+
+The arrangement of components on the circuit canvas.
+
+**Saved circuit**
+
+A circuit persisted with its layout and a stable identity that the browser editor and MCP can use to refer to it.
+
+**Circuit workspace**
+
+A local folder of saved circuits shared by the browser editor and MCP.
+
+**Saved revision**
+
+A committed version of a saved circuit.
+
+**Browser draft**
+
+The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision.
+
+**Save conflict**
+
+A proposed change based on a saved revision that has since been replaced.
+
+**Simulation state**
+
+The current signal values in a simulation run, including input values, clock levels, and values held by flip-flops.

@@ -14,6 +14,8 @@ V1 provides three-state simulation, a validated JSON netlist, a local stdio MCP 
 
 The first end-to-end milestone is a half adder a user can build in the browser, save and reopen, then edit and test through MCP against the same saved circuit.
 
+See the [first browser editor milestone](superpowers/specs/2026-12-06-browser-editor-milestone-design.md) for the agreed workflow and acceptance criteria.
+
 ## Design and contributor priorities
 
 - Keep the simulation engine independent of storage and UI. Use the same validation rules at browser and MCP entry points.
