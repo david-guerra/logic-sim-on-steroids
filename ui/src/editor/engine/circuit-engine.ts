@@ -25,13 +25,15 @@ export function levelFromSignal(signal: Signal | undefined) {
  */
 export interface CircuitEngine {
   /**
-   * Validates a netlist and replaces the running simulation with a fresh one, then applies `inputs` to its INPUT
-   * components. An empty netlist stops the simulation. Rejects and keeps the running simulation when invalid.
+   * Validates a netlist and replaces the running simulation with a fresh one, using `inputs` as starting values
+   * for its INPUT components. An empty netlist stops the simulation. Keeps the running simulation when invalid.
    */
   load(netlist: Circuit, inputs: Signals): Promise<Levels>;
   /** For each candidate wire, the engine's reason for rejecting `netlist` with that wire added, or null when valid. */
   checkWires(netlist: Circuit, wires: Wire[]): Promise<(string | null)[]>;
   /** Sets INPUT values on the running simulation and settles it. */
   setInputs(changes: Signals): Promise<Levels>;
+  /** Toggles all CLOCK components and settles the running simulation. */
+  stepClock(): Promise<Levels>;
   dispose(): void;
 }

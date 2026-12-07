@@ -64,6 +64,13 @@ async function openEditor(t, { fromSetupPage = false } = {}) {
   };
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const type = (...keys) => driver.actions().sendKeys(...keys).perform();
+  const chord = (key, ...modifiers) => {
+    const actions = driver.actions();
+    for (const modifier of modifiers) actions.keyDown(modifier);
+    actions.sendKeys(key);
+    for (const modifier of modifiers.reverse()) actions.keyUp(modifier);
+    return actions.perform();
+  };
   // Places a component through the picker. Without an ID it keeps the default.
   async function place(kind, id, x, y) {
     await driver.actions().move(await point(x, y)).doubleClick().perform();
@@ -74,7 +81,7 @@ async function openEditor(t, { fromSetupPage = false } = {}) {
   const drawWire = async (source, target, input) => driver.actions()
     .move(await pinCenter(source, "out")).press().move(await pinCenter(target, input)).release().perform();
   const value = async (id) => (await find(`[data-component="${id}"] .node-value`)).getText();
-  return { driver, find, findAll, click, board, point, centerOf, distance, type, place, pinCenter, drawWire, value };
+  return { driver, find, findAll, click, board, point, centerOf, distance, type, chord, place, pinCenter, drawWire, value };
 }
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
@@ -348,16 +355,9 @@ test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_
 });
 
 test("undo and redo reverse circuit edits from the keyboard and the top bar", { timeout: 90_000 }, async (t) => {
-  const { driver, find, findAll, place, drawWire, value } = await openEditor(t);
+  const { driver, find, findAll, chord, place, drawWire, value } = await openEditor(t);
   // Engine answers arrive from a worker, so checks of simulated results wait for them.
   const eventually = (check, message) => driver.wait(check, 2_000, message);
-  const chord = (...modifiers) => {
-    const actions = driver.actions();
-    for (const key of modifiers) actions.keyDown(key);
-    actions.sendKeys("z");
-    for (const key of modifiers.reverse()) actions.keyUp(key);
-    return actions.perform();
-  };
   const position = () => find('[data-component="Y"]').then((group) => group.getAttribute("transform"));
   await place("INPUT", "", 120, 165);
   await place("OUTPUT", "Y", 420, 165);
@@ -367,13 +367,13 @@ test("undo and redo reverse circuit edits from the keyboard and the top bar", { 
   const moved = await position();
   assert.notEqual(moved, placed);
 
-  await chord(Key.CONTROL);
+  await chord("z", Key.CONTROL);
   assert.equal(await position(), placed, "undo puts a dragged component back");
-  await chord(Key.CONTROL);
+  await chord("z", Key.CONTROL);
   await eventually(async () => (await findAll("[data-wire-to]")).length === 0, "undo removes the wire");
   assert.equal(await value("Y"), "X");
 
-  await chord(Key.SHIFT, Key.CONTROL);
+  await chord("z", Key.SHIFT, Key.CONTROL);
   await eventually(async () => (await findAll(wireElement("Y", "in"))).length === 1, "redo restores the wire");
   assert.equal(await value("Y"), "0");
   await (await find('button[title^="Redo"]')).click();
@@ -451,6 +451,162 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   assert.equal(await value("A"), "1");
   await driver.findElement(By.linkText("Setup")).click();
   await driver.findElement(By.linkText("Open circuit editor"));
+});
+
+test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, place, value, type, chord, drawWire } = await openEditor(t);
+  const handle = (id) => `[data-component="${id}"] .component-handle`;
+  const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
+  const readCount = async () => (await Promise.all(["clock", "high", "low"].map(value))).join("");
+  const expectCount = (signals) => driver.wait(async () => await readCount() === signals, 5000, `clock and count should be ${signals}`);
+  const initialField = () => find("#selection-actions select");
+  const expectInitial = (signal) => driver.wait(
+    async () => await (await initialField()).getAttribute("value") === signal, 5000, `initial signal should be ${signal}`,
+  );
+  const editInitial = async (id, value) => {
+    await click(handle(id));
+    await click(`#selection-actions select option[value="${value}"]`);
+    await expectInitial(value);
+  };
+
+  assert.equal(await (await find("#step-clock")).isEnabled(), false);
+  await click("#add-component");
+  const choices = await Promise.all((await findAll("#component-picker [data-place]"))
+    .map((item) => item.getAttribute("data-place")));
+  assert.deepEqual(choices.sort(), ["AND", "CLOCK", "DFF", "INPUT", "NAND", "NOR", "NOT", "OR", "OUTPUT", "XOR"]);
+  await type(Key.ESCAPE);
+  await place("CLOCK", "clock", 110, 150);
+  await place("DFF", "q0", 350, 150);
+  await place("DFF", "q1", 350, 330);
+  await place("NOT", "invert", 110, 255);
+  await place("XOR", "xor", 110, 410);
+  await place("OUTPUT", "low", 620, 150);
+  await place("OUTPUT", "high", 620, 330);
+  assert.equal(await value("q0"), "X");
+  await editInitial("q0", "1");
+  await editInitial("q0", "X");
+  await driver.executeScript("arguments[0].focus()", await initialField());
+  await chord("z", Key.CONTROL);
+  await expectInitial("1");
+  await chord("z", Key.CONTROL, Key.SHIFT);
+  await expectInitial("X");
+  await editInitial("q0", "0");
+  await editInitial("q1", "0");
+
+  await drawWire("clock", "q0", "clk");
+  await drawWire("clock", "q1", "clk");
+  await drawWire("invert", "q0", "d");
+  await drawWire("xor", "q1", "d");
+  for (const [source, target, input] of [
+    ["q0", "invert", "in"], ["q0", "xor", "a"], ["q1", "xor", "b"], ["q0", "low", "in"], ["q1", "high", "in"],
+  ]) {
+    await click(pin(source, "q"));
+    await click(pin(target, input));
+  }
+  const routes = async () => Promise.all((await findAll("[data-wire-to]"))
+    .map(async (wire) => (await wire.getAttribute("aria-label")).split(", signal ")[0]));
+  const wiring = await routes();
+  assert.equal(wiring.length, 9);
+  await expectCount("000");
+
+  const counts = ["101", "001", "110", "010", "111", "011", "100", "000"];
+  for (const [index, signals] of counts.entries()) {
+    if (index % 2 === 0) await click("#step-clock");
+    else await type("c");
+    await expectCount(signals);
+    assert.equal(await (await find(wireElement("q0", "clk"))).getAttribute("data-level"), signals[0]);
+  }
+
+  for (const signals of counts.slice(0, 3)) {
+    await click("#step-clock");
+    await expectCount(signals);
+  }
+  const original = await position("xor");
+  await click(handle("xor"));
+  await type(Key.ARROW_RIGHT);
+  assert.notEqual(await position("xor"), original);
+  await expectCount("110");
+  await click('button[title^="Undo"]');
+  assert.equal(await position("xor"), original);
+  await expectCount("110");
+  await click('button[title^="Redo"]');
+  await expectCount("110");
+  const moved = await position("xor");
+  assert.notEqual(moved, original);
+
+  await driver.actions().doubleClick(await find(handle("invert"))).perform();
+  await type("invert2", Key.ENTER);
+  await expectCount("000");
+  await click("#step-clock");
+  await expectCount("101");
+  await click("#reset-simulation");
+  await expectCount("000");
+  await click('button[title^="Undo"]');
+  await driver.wait(until.elementLocated(By.css(handle("invert"))), 5000);
+  assert.deepEqual(await routes(), wiring);
+  await click("#step-clock");
+  await expectCount("101");
+  await type("r");
+  await expectCount("000");
+  await click("#step-clock");
+  await expectCount("101");
+
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-counter-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await name.sendKeys("counter");
+  await click("#workspace-save");
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  await driver.wait(until.elementTextContains(status, "Saved counter"), 5000);
+  const saved = JSON.parse(await readFile(join(workspace, "counter.json"), "utf8"));
+  await click("#workspace-close");
+  await expectCount("101");
+  await click("#workspace-toggle");
+  const savedCircuit = await find(`[data-circuit-id="${saved.id}"]`);
+  await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+  await savedCircuit.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await expectCount("000");
+  assert.equal(await position("xor"), moved);
+  assert.deepEqual(await routes(), wiring);
+  for (const id of ["q0", "q1"]) {
+    await click(handle(id));
+    await expectInitial("0");
+  }
+
+  const client = new Client({ name: "logic-sim-counter-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  assert.deepEqual(inspected.structuredContent, { name: "counter", circuit: saved });
+  assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "DFF"), [
+    { id: "q0", type: "DFF", initial: 0 }, { id: "q1", type: "DFF", initial: 0 },
+  ]);
+  const testCircuit = async (expected_outputs) => {
+    const result = await client.callTool({
+      name: "test_circuit", arguments: { id: saved.id, input_sequence: counts.map(() => ({})), expected_outputs },
+    });
+    assert.ok(!result.isError, JSON.stringify(result));
+    return result.structuredContent;
+  };
+  const expectations = counts.map(([, high, low]) => ({ high: Number(high), low: Number(low) }));
+  const passed = await testCircuit(expectations);
+  assert.deepEqual(passed, {
+    id: saved.id, revision: saved.revision, passed: true, failed_steps: [],
+    trace: expectations.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+  const wrong = { high: 0, low: 0 };
+  assert.deepEqual(await testCircuit(expectations.with(2, wrong)), {
+    ...passed, passed: false, failed_steps: [2],
+    trace: passed.trace.with(2, { step: 2, actual: expectations[2], expected: wrong, passed: false }),
+  });
 });
 
 test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {

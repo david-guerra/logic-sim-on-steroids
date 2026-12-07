@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import type { EditorKind } from "../model/circuit-edits";
+import type { Kind } from "../../../../engine/types";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
-const choices: { kind: EditorKind; label: string; key: string; icon: ReactNode }[] = [
+const choices: { kind: Kind; label: string; key: string; icon: ReactNode }[] = [
   {
     kind: "INPUT", label: "Input", key: "I",
     icon: <><rect x="1.5" y="2" width="12" height="10" rx="2" /><path d="M13.5 7H19" /></>,
@@ -18,6 +18,21 @@ const choices: { kind: EditorKind; label: string; key: string; icon: ReactNode }
   {
     kind: "OUTPUT", label: "Output", key: "O",
     icon: <><path d="M1 7H6.5" /><rect x="6.5" y="2" width="12" height="10" rx="2" /></>,
+  },
+  { kind: "CLOCK", label: "Clock", key: "C", icon: <path d="M1 10H5V4H10V10H15V4H19" /> },
+  {
+    kind: "DFF", label: "D flip-flop", key: "D",
+    icon: <><rect x="4" y="1.5" width="12" height="11" rx="1" /><path d="M1 4.5H4M1 9.5H4L7 9.5L4 7.5M16 7H19" /></>,
+  },
+  { kind: "NOT", label: "NOT", key: "N", icon: <><path d="M3 1.5L14 7L3 12.5Z" /><circle cx="16" cy="7" r="2" /></> },
+  { kind: "OR", label: "OR", key: "R", icon: <path d="M3 1.5Q12 1 17 7Q12 13 3 12.5Q7 7 3 1.5Z" /> },
+  {
+    kind: "NAND", label: "NAND", key: "B",
+    icon: <><path d="M2 1.5H9A5.5 5.5 0 0 1 9 12.5H2Z" /><circle cx="16.5" cy="7" r="2" /></>,
+  },
+  {
+    kind: "NOR", label: "NOR", key: "V",
+    icon: <><path d="M2 1.5Q10 1 15 7Q10 13 2 12.5Q6 7 2 1.5Z" /><circle cx="17" cy="7" r="2" /></>,
   },
 ];
 
@@ -32,7 +47,7 @@ export function ComponentPicker() {
 
   useOverlayPosition(menu, at && (({ height }) => ({
     left: at.x + 12,
-    top: at.y + 12 + height <= bounds.height ? at.y + 12 : at.y - 12 - height,
+    top: at.y - height / 2,
   })), bounds);
   useLayoutEffect(() => {
     if (at) menu.current?.querySelector<HTMLButtonElement>("[data-place]")?.focus();

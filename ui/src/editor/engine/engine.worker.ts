@@ -9,6 +9,7 @@ function answer({ method, params }: EngineRequest): unknown {
     case "load": return core.load(...params);
     case "checkWires": return core.checkWires(...params);
     case "setInputs": return core.setInputs(...params);
+    case "stepClock": return core.stepClock(...params);
   }
 }
 

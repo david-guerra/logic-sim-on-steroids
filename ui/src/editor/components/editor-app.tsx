@@ -34,13 +34,15 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
         void (event.shiftKey ? model.redo() : model.undo());
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || target instanceof HTMLSelectElement) return;
       // Editing keys act on the circuit only while focus is on the canvas, or nowhere in particular.
       const onCanvas = target === document.body || viewport.current?.contains(target as Node) === true;
       const { selection } = model.getState();
       const selectedId = selection?.kind === "component" ? selection.id : undefined;
       if (key === "a" || key === "A") openPickerHere(view);
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
+      else if (key === "c" || key === "C") void model.stepClock();
+      else if (key === "r" || key === "R") void model.resetSimulation();
       else if (!onCanvas) return;
       else if ((key === "t" || key === "T") && selectedId !== undefined) void model.toggleInput(selectedId);
       else if (key === "F2" && selectedId !== undefined) model.startRename(selectedId);

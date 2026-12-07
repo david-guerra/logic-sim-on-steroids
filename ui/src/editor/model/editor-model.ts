@@ -1,8 +1,8 @@
-import type { Component, Signal, Signals, Wire } from "../../../../engine/types";
+import type { Circuit, Component, Kind, Signal, Signals, Wire } from "../../../../engine/types";
 import { signalFromLevel, type CircuitEngine, type Levels } from "../engine/circuit-engine";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, pinKey, pinsOf, removeComponent, renameComponent,
-  wireBetween, wireKey, type Draft, type EditorKind, type PinRef,
+  wireBetween, wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
 import { createCommandQueue, type Follow } from "./command-queue";
 import { BODY_CENTER, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
@@ -123,7 +123,7 @@ export interface EditorModel {
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
   /** Places a component of `kind` where the picker opened, then opens its ID for editing. */
-  place(kind: EditorKind): Promise<void>;
+  place(kind: Kind): Promise<void>;
 
   startRename(id: string): void;
   /** Records the ID typed so far. It applies at once, so a text field can show it as typed. */
@@ -163,6 +163,12 @@ export interface EditorModel {
 
   /** Flips an INPUT between 0 and 1. An unknown input becomes 1. */
   toggleInput(id: string): Promise<void>;
+  /** Changes the declared initial signal of an INPUT or DFF and records the edit. */
+  setInitial(id: string, initial: Signal): Promise<void>;
+  /** Toggles every CLOCK once and settles the running circuit. */
+  stepClock(): Promise<void>;
+  /** Starts a fresh simulation from the draft's declared signals. */
+  resetSimulation(): Promise<void>;
 
   /** Backs out of one thing at a time: the picker, a rename, a pending wire, then the selection. */
   backOut(): void;
@@ -217,12 +223,22 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     for (const listener of listeners) listener();
   }
 
-  function inputValues(): Signals {
-    const values: Signals = {};
-    state.draft.netlist.components.forEach(({ id, type }, index) => {
-      if (type === "INPUT") values[id] = signalFromLevel(state.levels[index]);
-    });
-    return values;
+  async function simulate(action: () => Promise<Levels>, announcement: string, failure: string) {
+    try {
+      update({ levels: await action(), announcement });
+    } catch (error) {
+      update({ announcement: `${failure}: ${error instanceof Error ? error.message : String(error)}` });
+    }
+  }
+
+  function carriedInputs(next: Circuit, renamed?: Rename): Signals {
+    const previous = new Map(state.draft.netlist.components.map((part, index) => [part.id, { part, index }]));
+    return Object.fromEntries(next.components.flatMap(({ id, type, initial }) => {
+      if (type !== "INPUT") return [];
+      const before = previous.get(id === renamed?.to ? renamed.from : id);
+      if (before?.part.type !== "INPUT" || before.part.initial !== initial) return [];
+      return [[id, signalFromLevel(state.levels[before.index])]];
+    }));
   }
 
   /**
@@ -234,11 +250,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       update({ draft: next });
       return null;
     }
-    const inputs = inputValues();
-    if (renamed && Object.hasOwn(inputs, renamed.from)) inputs[renamed.to] = inputs[renamed.from];
     let levels: Levels;
     try {
-      levels = await engine.load(next.netlist, inputs);
+      levels = await engine.load(next.netlist, carriedInputs(next.netlist, renamed));
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
@@ -627,14 +641,34 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
 
     toggleInput(id) {
-      return run(async (follow) => {
+      return run((follow) => {
         const current = follow(id);
         const index = state.draft.netlist.components.findIndex((part) => part.id === current);
         if (state.draft.netlist.components[index]?.type !== "INPUT") return;
         const next = state.levels[index] === 1 ? 0 : 1;
-        const { netlist } = state.draft;
-        const levels = await engine.setInputs({ [current]: next });
-        if (state.draft.netlist === netlist) update({ levels, announcement: `${current} is ${next}.` });
+        return simulate(() => engine.setInputs({ [current]: next }), `${current} is ${next}.`, `Could not toggle ${current}`);
+      });
+    },
+    setInitial(id, initial) {
+      return run((follow) => afterRename(async () => {
+        const { draft } = state;
+        const part = findComponent(draft, follow(id));
+        if (!part || (part.type !== "INPUT" && part.type !== "DFF") || part.initial === initial) return;
+        const components = draft.netlist.components.map((candidate) => candidate === part ? { ...part, initial } : candidate);
+        const reason = await commit({ ...draft, netlist: { ...draft.netlist, components } });
+        if (reason !== null) notify(reason, belowNameField(part.id));
+      }));
+    },
+    stepClock() {
+      return run(() => {
+        if (!state.draft.netlist.components.some(({ type }) => type === "CLOCK")) return;
+        return simulate(() => engine.stepClock(), "Clock stepped.", "Clock step failed");
+      });
+    },
+    resetSimulation() {
+      return run(() => {
+        if (state.draft.netlist.components.length === 0) return;
+        return simulate(() => engine.load(state.draft.netlist, {}), "Simulation reset.", "Simulation reset failed");
       });
     },
 

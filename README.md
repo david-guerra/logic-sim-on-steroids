@@ -19,17 +19,21 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, save and reopen a half adder through the companion, inspect and test the same saved circuit through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save a half adder and a 2-bit counter, reopen and test the saved circuits through the companion and MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
 Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Double-click or right-click the canvas to open the component picker at the pointer, then choose a component. It lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
 
-To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle it. New inputs start at 0. Select a component or wire to see its actions beside it, including **Delete**.
+To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle its live value. New inputs start at `0` and new flip-flops at `X`. Select an INPUT or DFF to set its declared **Initial signal** to `0`, `1`, or `X`.
 
-Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo any change to the circuit, including a move, and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Toggling an input changes the simulation, not the circuit, so undo leaves it alone. Press `?` to list the shortcuts.
+Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo a circuit or layout edit and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Press `?` to list the shortcuts.
+
+**Step clock** (`C`) toggles every CLOCK once. **Reset simulation** (`R`) restores declared initial signals and sets all clocks low. Layout edits preserve the running simulation. Netlist edits restart clocks and flip-flops and carry forward live values for inputs whose declarations stayed the same. Input toggles, clock steps, and resets leave the edit history intact.
 
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
+
+For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial signals to `0`. Connect a CLOCK to both `clk` pins. Feed `q0.q` through a NOT into `q0.d`. Feed `q0.q` and `q1.q` into an XOR and connect its output to `q1.d`. Wire `q1.q` to an OUTPUT named `high` and `q0.q` to one named `low`. Starting at `00`, eight clock steps give `01, 01, 10, 10, 11, 11, 00, 00`. Once saved, the same count sequence can be tested through MCP with eight empty input maps.
 
 ### Save and reopen a circuit
 
@@ -44,7 +48,7 @@ For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND.
 
 If **Save changes** reports a conflict, your draft stays on the canvas and survives reloads in the same tab. After reconnecting, enter a new name and select **Save draft as new circuit** to give your draft its own ID, or select **Open latest saved revision** and confirm to discard the draft.
 
-Each saved circuit is one UTF-8 JSON file in the circuit workspace. Format version `1` has the fields `version`, `id`, `revision`, `netlist`, and `positions`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `netlist` uses the existing netlist format, including any declared initial signals. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals. Live inputs and test runs stay in memory.
+Each saved circuit is one UTF-8 JSON file in the circuit workspace. Format version `1` has the fields `version`, `id`, `revision`, `netlist`, and `positions`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `netlist` uses the existing netlist format, including any declared initial signals. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
 
 ## Install
 

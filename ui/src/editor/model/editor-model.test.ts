@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "vitest";
 import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
-import type { EditorKind } from "./circuit-edits";
+import type { Circuit, Kind, Wire } from "../../../../engine/types";
 import { createEditorModel, statusText, type EditorModel } from "./editor-model";
 
 initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
@@ -14,7 +14,7 @@ beforeEach(() => {
   model = createEditorModel(engine);
 });
 
-async function place(kind: EditorKind, id: string | undefined, x: number, y: number) {
+async function place(kind: Kind, id: string | undefined, x: number, y: number) {
   model.openPicker({ x, y });
   await model.place(kind);
   if (id) model.editName(id);
@@ -110,6 +110,126 @@ describe("placing without a double-click", () => {
 });
 
 describe("wiring and simulating", () => {
+  test("a DFF has an unknown starting signal and wires from q to a gate and back to d", async () => {
+    await place("DFF", "memory", 180, 165);
+    await place("NOT", "invert", 410, 165);
+    expect(model.signalOf("memory")).toBe("X");
+
+    await model.activatePin({ component: "invert", pin: "in" });
+    await model.activatePin({ component: "memory", pin: "q" });
+    await wire("invert", "memory", "d");
+
+    expect(model.getState().draft.netlist.wires).toEqual([
+      { from: { component: "memory", pin: "q" }, to: { component: "invert", pin: "in" } },
+      { from: { component: "invert", pin: "out" }, to: { component: "memory", pin: "d" } },
+    ]);
+  });
+
+  test("clock steps settle a flip-flop on rising edges and advance all clocks together", async () => {
+    await place("CLOCK", "clock", 110, 165);
+    await place("CLOCK", "other", 110, 330);
+    await place("DFF", "memory", 410, 165);
+    await place("NOT", "invert", 410, 330);
+    await model.setInitial("memory", 0);
+    await wire("clock", "memory", "clk");
+    await model.activatePin({ component: "memory", pin: "q" });
+    await model.activatePin({ component: "invert", pin: "in" });
+    await wire("invert", "memory", "d");
+    const signals = () => ["clock", "other", "memory"].map((id) => model.signalOf(id));
+    const draft = model.getState().draft;
+
+    expect(signals()).toEqual([0, 0, 0]);
+    await model.stepClock();
+    expect(signals()).toEqual([1, 1, 1]);
+    await model.stepClock();
+    expect(signals()).toEqual([0, 0, 1]);
+    await model.stepClock();
+    expect(signals()).toEqual([1, 1, 0]);
+    expect(model.getState().draft).toBe(draft);
+  });
+
+  test("a netlist edit carries a renamed input at its live value without clocking a fresh flip-flop", async () => {
+    await place("INPUT", "pulse", 120, 165);
+    await place("INPUT", "data", 120, 330);
+    await place("CLOCK", "clock", 340, 330);
+    await place("DFF", "memory", 560, 165);
+    await model.setInitial("data", 1);
+    await model.setInitial("memory", 0);
+    await wire("pulse", "memory", "clk");
+    await wire("data", "memory", "d");
+
+    await model.toggleInput("pulse");
+    expect([model.signalOf("pulse"), model.signalOf("memory"), model.signalOf("clock")]).toEqual([1, 1, 0]);
+    await model.stepClock();
+    model.startRename("pulse");
+    model.editName("renamed");
+    await model.commitRename();
+    expect([model.signalOf("renamed"), model.signalOf("memory"), model.signalOf("clock")]).toEqual([1, 0, 0]);
+
+    await model.setInitial("renamed", "X");
+    expect(model.signalOf("renamed")).toBe("X");
+    await model.undo();
+    expect(model.signalOf("renamed")).toBe(0);
+    await model.redo();
+    expect(model.signalOf("renamed")).toBe("X");
+  });
+
+  test("reset restores declared signals and low clocks without changing the draft or edit history", async () => {
+    await place("INPUT", "data", 110, 165);
+    await place("CLOCK", "clock", 110, 330);
+    await place("DFF", "memory", 410, 165);
+    await model.setInitial("data", 1);
+    await model.setInitial("memory", 1);
+    await wire("clock", "memory", "clk");
+    await wire("data", "memory", "d");
+    await model.setInitial("memory", 0);
+    await model.stepClock();
+    await model.toggleInput("data");
+    const signals = () => ["data", "clock", "memory"].map((id) => model.signalOf(id));
+    const draft = model.getState().draft;
+    expect(signals()).toEqual([0, 1, 1]);
+
+    await model.resetSimulation();
+    expect(signals()).toEqual([1, 0, 0]);
+    expect(model.getState().draft).toBe(draft);
+    await model.undo();
+    expect(signals()).toEqual([1, 0, 1]);
+    await model.redo();
+    expect(signals()).toEqual([1, 0, 0]);
+  });
+
+  test("an input driving unstable sequential feedback reports the error and keeps the previous signals", async () => {
+    const components: Circuit["components"] = [
+      { id: "pulse", type: "INPUT", initial: 0 },
+      { id: "first", type: "DFF", initial: 0 }, { id: "second", type: "DFF", initial: 0 },
+      { id: "flip_first", type: "NOT" }, { id: "flip_second", type: "NOT" },
+      { id: "different", type: "XOR" }, { id: "same", type: "NOT" },
+      { id: "enable_first", type: "AND" }, { id: "enable_second", type: "AND" },
+    ];
+    const connections: [string, Wire["from"]["pin"], string, Wire["to"]["pin"]][] = [
+      ["first", "q", "flip_first", "in"], ["flip_first", "out", "first", "d"],
+      ["second", "q", "flip_second", "in"], ["flip_second", "out", "second", "d"],
+      ["first", "q", "different", "a"], ["second", "q", "different", "b"], ["different", "out", "same", "in"],
+      ["pulse", "out", "enable_first", "a"], ["same", "out", "enable_first", "b"], ["enable_first", "out", "first", "clk"],
+      ["pulse", "out", "enable_second", "a"], ["different", "out", "enable_second", "b"], ["enable_second", "out", "second", "clk"],
+    ];
+    await model.openDraft({
+      netlist: {
+        components,
+        wires: connections.map(([source, output, target, input]) => ({
+          from: { component: source, pin: output }, to: { component: target, pin: input },
+        })),
+      },
+      positions: new Map(components.map(({ id }, index) => [
+        id, { x: 120 * (index % 3 + 1), y: 120 * (Math.floor(index / 3) + 1) },
+      ])),
+    });
+
+    await model.toggleInput("pulse");
+    expect(statusText(model.getState())).toMatch(/did not stabilize/);
+    expect(["pulse", "first", "second"].map((id) => model.signalOf(id))).toEqual([0, 0, 0]);
+  });
+
   test("a half adder built on the canvas follows its truth table", async () => {
     await buildHalfAdder();
     expect(model.getState().draft.netlist.wires).toHaveLength(6);

@@ -3,6 +3,7 @@ import { levelFromSignal, type CircuitEngine, type Levels } from "./circuit-engi
 
 /** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
 export interface SimulatorHandle {
+  snapshot(): string;
   update(inputsJson: string, advanceClock: boolean): string;
   free(): void;
 }
@@ -24,13 +25,6 @@ function levelsOf(netlist: Circuit, { signals }: Snapshot): Levels {
   return Uint8Array.from(netlist.components, ({ id }) => levelFromSignal(signals[id]));
 }
 
-/** The values in `inputs` that belong to the netlist's INPUT components. */
-function inputsOf(netlist: Circuit, inputs: Signals): Signals {
-  return Object.fromEntries(netlist.components
-    .filter(({ type, id }) => type === "INPUT" && Object.hasOwn(inputs, id))
-    .map(({ id }) => [id, inputs[id]]));
-}
-
 /** Answers the engine's questions with one running simulation, built by `createSimulator`. */
 export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
   let running: { netlist: Circuit; simulator: SimulatorHandle } | undefined;
@@ -41,6 +35,16 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
       return null;
     } catch (error) {
       return reasonOf(error);
+    }
+  }
+
+  function update(changes: Signals, advanceClock: boolean) {
+    if (!running) throw new Error("there is no circuit to simulate");
+    const { netlist, simulator } = running;
+    try {
+      return levelsOf(netlist, JSON.parse(simulator.update(JSON.stringify(changes), advanceClock)) as Snapshot);
+    } catch (error) {
+      throw new Error(reasonOf(error));
     }
   }
 
@@ -55,12 +59,16 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
       let simulator: SimulatorHandle;
       let snapshot: Snapshot;
       try {
-        simulator = createSimulator(netlist);
+        // Carried inputs are already present when the simulator records its initial clock levels.
+        const components = netlist.components.map((part) => part.type === "INPUT" && Object.hasOwn(inputs, part.id)
+          ? { ...part, initial: inputs[part.id] }
+          : part);
+        simulator = createSimulator({ ...netlist, components });
       } catch (error) {
         throw new Error(reasonOf(error));
       }
       try {
-        snapshot = JSON.parse(simulator.update(JSON.stringify(inputsOf(netlist, inputs)), false)) as Snapshot;
+        snapshot = JSON.parse(simulator.snapshot()) as Snapshot;
       } catch (error) {
         simulator.free();
         throw new Error(reasonOf(error));
@@ -72,15 +80,8 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     checkWires(netlist, wires: Wire[]) {
       return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }));
     },
-    setInputs(changes) {
-      if (!running) throw new Error("there is no circuit to simulate");
-      const { netlist, simulator } = running;
-      try {
-        return levelsOf(netlist, JSON.parse(simulator.update(JSON.stringify(changes), false)) as Snapshot);
-      } catch (error) {
-        throw new Error(reasonOf(error));
-      }
-    },
+    setInputs: (changes) => update(changes, false),
+    stepClock: () => update({}, true),
     dispose() {
       running?.simulator.free();
       running = undefined;
@@ -111,6 +112,7 @@ export function createLocalEngine(core: EngineCore): CircuitEngine {
     load: (netlist, inputs) => call(() => core.load(netlist, inputs)),
     checkWires: (netlist, wires) => call(() => core.checkWires(netlist, wires)),
     setInputs: (changes) => call(() => core.setInputs(changes)),
+    stepClock: () => call(() => core.stepClock()),
     dispose: () => core.dispose(),
   };
 }

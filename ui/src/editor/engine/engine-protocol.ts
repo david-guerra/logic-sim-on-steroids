@@ -1,6 +1,6 @@
 import type { EngineCore } from "./engine-core";
 
-export type EngineMethod = "load" | "checkWires" | "setInputs";
+export type EngineMethod = keyof Omit<EngineCore, "dispose">;
 
 /** A call from the page to the engine worker. Each call has a new `id`. */
 export type EngineRequest = {

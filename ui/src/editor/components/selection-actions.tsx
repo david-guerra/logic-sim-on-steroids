@@ -19,6 +19,7 @@ export function SelectionActions() {
   const toolbar = useRef<HTMLDivElement>(null);
 
   const part = draft && selection?.kind === "component" ? findComponent(draft, selection.id) : undefined;
+  const initialPart = part?.type === "INPUT" || part?.type === "DFF" ? part : undefined;
   const wire = draft && selection?.kind === "wire" ? selection.wire : undefined;
   let place: OverlayPlacement | undefined;
   if (part) {
@@ -44,6 +45,24 @@ export function SelectionActions() {
       >
         Toggle
       </Button>
+      {initialPart && (
+        <label className="flex items-center gap-1 px-2 text-xs font-medium text-background">
+          Initial signal
+          <select
+            className="h-[24px] rounded-sm border border-current bg-primary px-1 text-background
+              focus-visible:outline-background"
+            value={initialPart.initial ?? "X"}
+            onChange={(event) => {
+              const { value } = event.currentTarget;
+              void model.setInitial(initialPart.id, value === "X" ? "X" : value === "1" ? 1 : 0);
+            }}
+          >
+            <option value="0">0</option>
+            <option value="1">1</option>
+            <option value="X">X</option>
+          </select>
+        </label>
+      )}
       <Button
         variant="ghost" className={actionButton} data-action="rename" aria-keyshortcuts="F2" title="Rename (F2)"
         hidden={!part} onClick={() => part && model.startRename(part.id)}
