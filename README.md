@@ -8,7 +8,7 @@ The standalone browser editor draws and simulates circuits with the same engine.
 
 ## Build and test
 
-Install Node.js 20.19+ and stable Rust with rustup. The npm lockfile includes the wasm-pack and MCPB build tools.
+Install Node.js 22 and stable Rust with rustup. The npm lockfile includes the wasm-pack and MCPB build tools.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -123,5 +123,7 @@ The trace reports `Y` as `1`, `0`, then `"X"`.
 - `server/` registers MCP tools and resources independently of the stdio entry point.
 - `ui/` builds the standalone browser editor and the self-contained MCP view. The viewer in `ui/src/app.ts` has no dependencies. The editor in `ui/src/editor/` uses React, Tailwind CSS, and shadcn/ui. Its `model/` holds the browser draft, selection, interaction, and undo history without React or DOM code. `engine/` runs the Rust engine in a Web Worker, `renderer/` draws the canvas as SVG behind a replaceable interface, `canvas/` turns pointer and keyboard gestures into model commands, and `components/` holds the panels.
 - `docs/` contains the static setup page.
+
+See [Contributing](CONTRIBUTING.md) to set up the project, find an issue, and run the checks.
 
 Licensed under the [MIT License](LICENSE).
