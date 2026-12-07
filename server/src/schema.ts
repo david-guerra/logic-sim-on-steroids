@@ -1,6 +1,6 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import netlist from "../../engine/circuit.schema.json";
-import type { Circuit, Signals } from "../../engine/types";
+import type { Circuit, Signals, Wire } from "../../engine/types";
 
 const circuit = {
   title: netlist.title,
@@ -28,6 +28,21 @@ export const inspectCircuitSchema = fromJsonSchema<{ id: string }>({
   additionalProperties: false,
   required: ["id"],
   properties: { id: circuitId },
+});
+
+export const replaceWireDriverSchema = fromJsonSchema<Wire & { id: string; base_revision: string }>({
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "base_revision", "from", "to"],
+  properties: {
+    id: circuitId,
+    base_revision: {
+      type: "string",
+      format: "uuid",
+      description: "Saved revision reviewed with inspect_circuit.",
+    },
+    ...netlist.properties.wires.items.properties,
+  },
 });
 
 const signalSequence = {

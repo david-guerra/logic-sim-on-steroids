@@ -453,7 +453,7 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   await driver.findElement(By.linkText("Open circuit editor"));
 });
 
-test("Firefox saves and reopens a half adder that stdio MCP can inspect and test", { timeout: 90_000 }, async (t) => {
+test("Firefox reopens the same half adder after stdio MCP rewires and restores Carry", { timeout: 90_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -511,10 +511,14 @@ test("Firefox saves and reopens a half adder that stdio MCP can inspect and test
   await click("#workspace-toggle");
   await (await find("#pairing-code")).sendKeys(code);
   await click("#workspace-connect");
-  const reopen = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${first.id}"]`)), 5000);
-  assert.match(await reopen.getText(), /renamed/);
-  await reopen.click();
-  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  async function reopenHalfAdder() {
+    const savedCircuit = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${first.id}"]`)), 5000);
+    assert.match(await savedCircuit.getText(), /renamed/);
+    await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+    await savedCircuit.click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  }
+  await reopenHalfAdder();
   assert.deepEqual(await Promise.all([value("A"), value("B"), value("Sum"), value("Carry")]), ["0", "0", "0", "0"]);
   assert.equal(await find('[data-component="and"]').then((gate) => gate.getAttribute("transform")), moved);
   assert.equal((await findAll("[data-wire-to]")).length, 6);
@@ -529,7 +533,7 @@ test("Firefox saves and reopens a half adder that stdio MCP can inspect and test
   assert.deepEqual(listed.structuredContent, { circuits: [{ id: first.id, name: "renamed", revision: updated.revision }] });
   const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: first.id } });
   assert.deepEqual(inspected.structuredContent, { name: "renamed", circuit: updated });
-  const tested = await client.callTool({
+  const testHalfAdder = () => client.callTool({
     name: "test_circuit",
     arguments: {
       id: first.id,
@@ -537,9 +541,46 @@ test("Firefox saves and reopens a half adder that stdio MCP can inspect and test
       expected_outputs: [{ Sum: 0, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 0, Carry: 1 }],
     },
   });
-  assert.ok(!tested.isError, JSON.stringify(tested));
-  assert.equal(tested.structuredContent.revision, updated.revision);
-  assert.equal(tested.structuredContent.passed, true);
+  const rewireCarry = async (component, base_revision) => {
+    const result = await client.callTool({
+      name: "replace_wire_driver",
+      arguments: {
+        id: first.id, base_revision,
+        from: { component, pin: "out" }, to: { component: "Carry", pin: "in" },
+      },
+    });
+    assert.ok(!result.isError, JSON.stringify(result));
+    const { circuit } = result.structuredContent;
+    assert.equal(circuit.id, first.id);
+    assert.deepEqual(circuit.positions, updated.positions);
+    return circuit.revision;
+  };
+  const rewiredRevision = await rewireCarry("xor", inspected.structuredContent.circuit.revision);
+  const failed = await testHalfAdder();
+  assert.ok(!failed.isError, JSON.stringify(failed));
+  assert.equal(failed.structuredContent.revision, rewiredRevision);
+  assert.equal(failed.structuredContent.trace[1].actual.Carry, 1);
+  assert.equal(failed.structuredContent.trace[1].expected.Carry, 0);
+
+  await click("#workspace-toggle");
+  await reopenHalfAdder();
+  assert.equal(await find('[data-component="and"]').then((gate) => gate.getAttribute("transform")), moved);
+  await click('[data-component="B"] .switch-track');
+  assert.equal(await value("Carry"), "1");
+
+  const restoredRevision = await rewireCarry("and", rewiredRevision);
+  const restored = await testHalfAdder();
+  assert.ok(!restored.isError, JSON.stringify(restored));
+  assert.equal(restored.structuredContent.revision, restoredRevision);
+  assert.equal(restored.structuredContent.passed, true);
+  assert.equal(restored.structuredContent.trace.length, 4);
+
+  await click("#workspace-toggle");
+  await reopenHalfAdder();
+  assert.equal(await find('[data-component="and"]').then((gate) => gate.getAttribute("transform")), moved);
+  assert.equal((await findAll("[data-wire-to]")).length, 6);
+  await click('[data-component="B"] .switch-track');
+  assert.deepEqual(await Promise.all([value("A"), value("B"), value("Sum"), value("Carry")]), ["0", "1", "1", "0"]);
 
   // An ID from another folder can disappear between pairings. The open circuit remains available to save as new.
   await mkdir(join(workspace, "archive"));

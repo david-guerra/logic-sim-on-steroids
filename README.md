@@ -4,7 +4,7 @@
 
 A three-state logic circuit simulator that runs as a local MCP server. Ask your MCP client to build a half adder and show it. In a client that supports MCP Apps, click the inputs to see the schematic and outputs update in place. The server and iframe use the same Rust engine compiled to WebAssembly.
 
-The standalone browser editor draws and simulates circuits with the same engine. MCP can inspect and test circuits saved in the browser through the local companion. See the [product scope and roadmap](docs/product-scope.md).
+The standalone browser editor draws and simulates circuits with the same engine. MCP can inspect, rewire, and test circuits saved in the browser through the local companion. See the [product scope and roadmap](docs/product-scope.md).
 
 ## Build and test
 
@@ -112,6 +112,7 @@ The trace reports `Y` as `1`, `0`, then `"X"`.
 
 - `list_circuits()` returns `circuits`, a list of names, stable IDs, and current saved revisions in the paired circuit workspace.
 - `inspect_circuit(id)` returns the file's display name and the saved circuit, including its revision, netlist, and layout. The ID still resolves after a file rename within the workspace.
+- `replace_wire_driver(id, base_revision, from, to)` replaces the source of the existing wire that drives `to`. Both `from` and `to` use the netlist's `{ component, pin }` format. Pass the revision from `inspect_circuit` as `base_revision`. The companion validates the edit and returns the saved circuit with a new revision and its existing layout. A stale edit returns a tool error with `code: "save_conflict"`, the `current_revision`, and the original arguments in `rejected_edit`. Inspect the current circuit before retrying with its revision.
 - `test_circuit(id, input_sequence, expected_outputs)` reads the current saved revision and starts a fresh simulation with the same stepping rules as `simulate`. Provide one map of expected OUTPUT values for each input step. Omit an OUTPUT from the map to skip checking it in that step. The result gives the evaluated `id` and `revision`, an overall `passed` flag, zero-based `failed_steps`, and a `trace` with the actual outputs, expected outputs, and pass status for each step. Testing leaves the saved revision unchanged.
 
 ## Repository

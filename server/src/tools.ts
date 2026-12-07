@@ -4,8 +4,8 @@ import metadata from "../../package.json";
 import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
 import wasm from "../../engine/pkg/engine_bg.wasm";
 import type { Circuit, Signals, Snapshot } from "../../engine/types";
-import { createWorkspaceClient } from "./companion-client";
-import { inspectCircuitSchema, showSchema, simulateSchema, testCircuitSchema } from "./schema";
+import { createWorkspaceClient, SaveConflict } from "./companion-client";
+import { inspectCircuitSchema, replaceWireDriverSchema, showSchema, simulateSchema, testCircuitSchema } from "./schema";
 
 const VIEW_URI = "ui://logic-sim/index.html";
 const PIN_GUIDE = "Use out on INPUT, CLOCK, and gates, q on DFF, a and b on binary gates, in on NOT and OUTPUT, and d and clk on DFF. Set optional initial values on INPUT and DFF only. Signals are 0, 1, or \"X\".";
@@ -114,6 +114,39 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
         const { name, circuit } = await workspace.open(id);
         return jsonResult({ name, circuit });
       } catch (error) {
+        return toolError(error);
+      }
+    });
+
+    server.registerTool("replace_wire_driver", {
+      title: "Replace a saved wire's driver",
+      description: "Change the source (from) of the existing wire that drives an input pin (to). Use the base_revision from inspect_circuit. Returns the updated saved circuit. On a save conflict, review the current revision before retrying the returned edit.",
+      inputSchema: replaceWireDriverSchema,
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+    }, async (edit) => {
+      const { id, base_revision, from, to } = edit;
+      try {
+        const { circuit } = await workspace.open(id);
+        if (circuit.revision !== base_revision) throw new SaveConflict(circuit.revision);
+        const { netlist, positions } = circuit;
+        const wireIndex = netlist.wires.findIndex((wire) => wire.to.component === to.component && wire.to.pin === to.pin);
+        if (wireIndex === -1) throw new Error(`No wire drives ${to.component}.${to.pin}.`);
+        const wires = [...netlist.wires];
+        wires[wireIndex] = { from, to };
+        const saved = await workspace.update(id, { baseRevision: base_revision, netlist: { ...netlist, wires }, positions });
+        return jsonResult({ name: saved.name, circuit: saved.circuit });
+      } catch (error) {
+        if (error instanceof SaveConflict) {
+          return {
+            ...jsonResult({
+              code: "save_conflict",
+              error: error.message,
+              current_revision: error.currentRevision,
+              rejected_edit: edit,
+            }),
+            isError: true,
+          };
+        }
         return toolError(error);
       }
     });

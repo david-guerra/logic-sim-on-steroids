@@ -102,7 +102,7 @@ test("a stdio client can simulate and show a half adder", { timeout: 15_000 }, a
   }
 });
 
-test("stdio lists, inspects, and tests a saved circuit after its file is renamed", { timeout: 15_000 }, async (t) => {
+test("stdio lists, inspects, tests, and rewires a saved circuit after its file is renamed", { timeout: 15_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -161,4 +161,65 @@ test("stdio lists, inspects, and tests a saved circuit after its file is renamed
   assert.equal(unknownOutput.isError, true);
   assert.match(unknownOutput.content[0].text, /expected_outputs\[0\].*A.*not an OUTPUT/);
   assert.deepEqual((await inspect()).structuredContent, inspected.structuredContent);
+
+  const carryEdit = (component, base_revision) => ({
+    id, base_revision, from: { component, pin: "out" }, to: { component: "Carry", pin: "in" },
+  });
+  const rewire = (args) => client.callTool({ name: "replace_wire_driver", arguments: args });
+  const invalidDriver = await rewire(carryEdit("Sum", revision));
+  assert.equal(invalidDriver.isError, true);
+  assert.match(invalidDriver.content[0].text, /invalid output pin Sum\.out/);
+  assert.deepEqual((await inspect()).structuredContent, inspected.structuredContent);
+
+  const rewired = await rewire(carryEdit("xor", inspected.structuredContent.circuit.revision));
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  const edited = rewired.structuredContent.circuit;
+  assert.notEqual(edited.revision, revision);
+  assert.deepEqual(edited, {
+    ...circuit,
+    revision: edited.revision,
+    netlist: { ...halfAdder, wires: halfAdder.wires.with(5, {
+      from: { component: "xor", pin: "out" }, to: { component: "Carry", pin: "in" },
+    }) },
+  });
+
+  const rewiredTest = await testCircuit(expected_outputs);
+  assert.ok(!rewiredTest.isError, JSON.stringify(rewiredTest));
+  assert.equal(rewiredTest.structuredContent.revision, edited.revision);
+  assert.deepEqual(rewiredTest.structuredContent.failed_steps, [1, 2, 3]);
+  assert.deepEqual(rewiredTest.structuredContent.trace[1], {
+    step: 1, actual: { Sum: 1, Carry: 1 }, expected: { Sum: 1, Carry: 0 }, passed: false,
+  });
+
+  const staleEdit = carryEdit("and", revision);
+  const conflict = await rewire(staleEdit);
+  assert.equal(conflict.isError, true);
+  assert.deepEqual(conflict.structuredContent, {
+    code: "save_conflict",
+    error: "Save conflict. Inspect the current saved revision before retrying the edit.",
+    current_revision: edited.revision,
+    rejected_edit: staleEdit,
+  });
+  assert.deepEqual(JSON.parse(conflict.content[0].text), conflict.structuredContent);
+  const reviewed = await inspect();
+  assert.deepEqual(reviewed.structuredContent, rewired.structuredContent);
+
+  const restored = await rewire({ ...conflict.structuredContent.rejected_edit, base_revision: reviewed.structuredContent.circuit.revision });
+  assert.ok(!restored.isError, JSON.stringify(restored));
+  const restoredRevision = restored.structuredContent.circuit.revision;
+  assert.notEqual(restoredRevision, edited.revision);
+  assert.deepEqual(restored.structuredContent, { name: "renamed", circuit: { ...circuit, revision: restoredRevision } });
+  const restoredTest = await testCircuit(expected_outputs);
+  assert.ok(!restoredTest.isError, JSON.stringify(restoredTest));
+  assert.deepEqual(restoredTest.structuredContent, { ...passed.structuredContent, revision: restoredRevision });
+
+  const competingEdits = [carryEdit("xor", restoredRevision), carryEdit("A", restoredRevision)];
+  const replies = await Promise.all(competingEdits.map(rewire));
+  const winner = replies.find((reply) => !reply.isError);
+  const loser = replies.findIndex((reply) => reply.isError);
+  assert.ok(winner && loser !== -1, JSON.stringify(replies));
+  assert.equal(replies[loser].structuredContent.code, "save_conflict");
+  assert.equal(replies[loser].structuredContent.current_revision, winner.structuredContent.circuit.revision);
+  assert.deepEqual(replies[loser].structuredContent.rejected_edit, competingEdits[loser]);
+  assert.deepEqual((await inspect()).structuredContent, winner.structuredContent);
 });
