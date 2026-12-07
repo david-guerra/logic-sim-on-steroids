@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 
 # Compile linked circuits into one simulation graph

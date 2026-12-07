@@ -20,6 +20,8 @@ The first end-to-end milestone delivered a half adder a user can build in the br
 
 Milestone 2 adds browser authoring for sequential circuits, manual clock stepping, and simulation reset. A user can build a 2-bit counter, save and reopen it, and verify the same saved circuit through MCP. See the [Milestone 2 design](superpowers/specs/2026-12-07-browser-sequential-circuits-design.md) and [tracking issue #10](https://github.com/david-guerra/logic-sim-on-steroids/issues/10).
 
+Milestone 3 will let a user build a 4-bit adder from four linked placements of a saved full adder, test it through MCP, and reuse it in another saved circuit. See the [Milestone 3 design](superpowers/specs/2026-12-07-linked-subcircuit-adder-design.md) and [tracking issue #11](https://github.com/david-guerra/logic-sim-on-steroids/issues/11).
+
 See [the React interface decision](adr/0004-build-the-editor-interface-with-react.md) and [the renderer decision](adr/0005-draw-circuits-through-a-replaceable-renderer.md) for the editor architecture.
 
 ## Design and contributor priorities
