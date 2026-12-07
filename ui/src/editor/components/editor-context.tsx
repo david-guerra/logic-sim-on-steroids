@@ -1,10 +1,12 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type RefObject } from "react";
+import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { EditorModel, EditorState } from "../model/editor-model";
 import type { Point } from "../model/layout";
 
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
+  recoveredBase?: SavedCircuitSummary;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;
   /** Reports the pointer's last position over the canvas. The canvas sets it once it mounts. */

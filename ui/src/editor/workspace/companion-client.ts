@@ -2,6 +2,8 @@ import {
   COMPANION_URL, type CircuitContents, type SavedCircuitEntry, type SavedCircuitSummary,
 } from "../../../../server/src/companion-protocol";
 
+export class SaveConflict extends Error {}
+
 export function createCompanionClient(code: string) {
   async function request<T>(path: string, method = "GET", data?: object): Promise<T> {
     let response: Response;
@@ -24,7 +26,8 @@ export function createCompanionClient(code: string) {
       throw new Error("Could not reach the companion. Check that it’s running and Firefox allows device access for this site, then try again.");
     }
     if (!response.ok) {
-      const { error } = await response.json() as { error: string };
+      const { error, currentRevision } = await response.json() as { error: string; currentRevision?: string };
+      if (response.status === 409 && typeof currentRevision === "string") throw new SaveConflict(error);
       throw new Error(error);
     }
     return response.json() as Promise<T>;

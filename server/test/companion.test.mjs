@@ -72,8 +72,10 @@ test("overlapping saves from one revision commit exactly one valid change", { ti
   assert.equal(invalid.status, 400);
   assert.match((await invalid.json()).error, /multiple drivers for xor\.a/);
   const moveXor = { ...base, positions: { ...positions, xor: { x: 350, y: 170 } } };
-  const moveAnd = { ...base, positions: { ...positions, and: { x: 350, y: 290 } } };
-  const replies = await Promise.all([request(path, "PUT", moveXor), request(path, "PUT", moveAnd)]);
+  const rewireCarry = { ...base, netlist: { ...halfAdder, wires: halfAdder.wires.map((wire) =>
+    wire.to.component === "Carry" ? { ...wire, from: { component: "xor", pin: "out" } } : wire) } };
+  const candidates = [moveXor, rewireCarry];
+  const replies = await Promise.all(candidates.map((candidate) => request(path, "PUT", candidate)));
   assert.deepEqual(replies.map(({ status }) => status).sort(), [200, 409]);
   const winnerIndex = replies.findIndex(({ status }) => status === 200);
   const winner = await replies[winnerIndex].json();
@@ -81,7 +83,8 @@ test("overlapping saves from one revision commit exactly one valid change", { ti
   assert.equal(winner.circuit.id, circuit.id);
   assert.notEqual(winner.circuit.revision, circuit.revision);
   assert.equal(conflict.currentRevision, winner.circuit.revision);
-  assert.deepEqual(winner.circuit.positions, [moveXor, moveAnd][winnerIndex].positions);
+  assert.deepEqual(winner.circuit.positions, candidates[winnerIndex].positions);
+  assert.deepEqual(winner.circuit.netlist, candidates[winnerIndex].netlist);
   assert.equal((await request(path, "PUT", base)).status, 409);
   assert.deepEqual(await (await request(path)).json(), winner);
   assert.deepEqual(await readdir(workspace), ["renamed.json"]);

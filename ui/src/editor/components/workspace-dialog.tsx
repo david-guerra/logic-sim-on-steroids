@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { SavedCircuitEntry, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { Draft } from "../model/circuit-edits";
-import { createCompanionClient } from "../workspace/companion-client";
+import { createCompanionClient, SaveConflict } from "../workspace/companion-client";
+import { clearConflictingDraft, storeConflictingDraft } from "../workspace/draft-recovery";
 import { useEditor, useEditorView } from "./editor-context";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
@@ -11,7 +12,7 @@ function summary({ name, circuit: { id, revision } }: SavedCircuitEntry): SavedC
 }
 
 export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }) {
-  const { model } = useEditorView();
+  const { model, recoveredBase } = useEditorView();
   const hasComponents = useEditor((state) => state.draft.netlist.components.length > 0);
   const dialog = useRef<HTMLDialogElement>(null);
   const savedDraft = useRef<Draft | undefined>(model.getState().draft);
@@ -19,10 +20,32 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   const [pairingCode, setPairingCode] = useState("");
   const [name, setName] = useState("");
   const [saved, setSaved] = useState<SavedCircuitSummary>();
+  const [conflict, setConflict] = useState(recoveredBase);
+  const [recoveryStored, setRecoveryStored] = useState(Boolean(recoveredBase));
   const [circuits, setCircuits] = useState<SavedCircuitSummary[]>([]);
   const [openTarget, setOpenTarget] = useState<SavedCircuitSummary>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string }>();
+  const updating = conflict ? undefined : saved;
+  const latest = conflict && circuits.find(({ id }) => id === conflict.id);
+
+  useEffect(() => {
+    if (!conflict) return;
+    let lastDraft = model.getState().draft;
+    return model.subscribe(() => {
+      const { draft } = model.getState();
+      if (draft === lastDraft) return;
+      lastDraft = draft;
+      setRecoveryStored(storeConflictingDraft(conflict, draft));
+    });
+  }, [conflict, model]);
+
+  function finishRecovery() {
+    if (!conflict) return;
+    clearConflictingDraft();
+    setConflict(undefined);
+    setName("");
+  }
 
   async function perform(action: () => Promise<void>) {
     setBusy(true);
@@ -47,8 +70,8 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
     void perform(async () => {
       const client = createCompanionClient(pairingCode.trim());
       const available = await client.list();
-      if (saved && !available.some(({ id }) => id === saved.id)) {
-        setName(saved.name);
+      if (updating && !available.some(({ id }) => id === updating.id)) {
+        setName(updating.name);
         setSaved(undefined);
         savedDraft.current = undefined;
       }
@@ -64,10 +87,21 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       await model.settleRename();
       const draft = model.getState().draft;
       const contents = { netlist: draft.netlist, positions: Object.fromEntries(draft.positions) };
-      const entry = saved ? await companion.update(saved, contents) : await companion.create(name, contents);
+      let entry: SavedCircuitEntry;
+      try {
+        entry = updating ? await companion.update(updating, contents) : await companion.create(name, contents);
+      } catch (error) {
+        if (!(error instanceof SaveConflict) || !updating) throw error;
+        setRecoveryStored(storeConflictingDraft(updating, draft));
+        setConflict(updating);
+        setName("");
+        setOpenTarget(undefined);
+        return;
+      }
       const current = summary(entry);
       savedDraft.current = draft;
       setSaved(current);
+      finishRecovery();
       setOpenTarget(undefined);
       setCircuits((list) => [...list.filter(({ id }) => id !== current.id), current]
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)));
@@ -83,12 +117,13 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) });
       savedDraft.current = model.getState().draft;
       setSaved(summary(entry));
+      finishRecovery();
       dialog.current?.close();
     });
   }
 
   function choose(target: SavedCircuitSummary) {
-    if (model.getState().draft !== savedDraft.current) setOpenTarget(target);
+    if (conflict || model.getState().draft !== savedDraft.current) setOpenTarget(target);
     else open(target);
   }
 
@@ -113,11 +148,32 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
             Close
           </Button>
         </div>
+        {conflict ? (
+          <div className="mb-4 grid gap-2 rounded-md border p-3">
+            <p id={feedback?.kind === "error" ? undefined : "workspace-error"} role="status" className="break-words">
+              Save conflict. {conflict.name} changed in the workspace. {recoveryStored
+                ? "Your draft stays in this tab when you reload."
+                : "Your draft is open. Browser storage is unavailable, so keep this tab open."}
+            </p>
+            {latest ? (
+              <Button variant="outline" size="sm" className="justify-self-start" disabled={busy} onClick={() => choose(latest)}>
+                Open latest saved revision
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
         {companion ? (
           <>
+            {openTarget ? (
+              <div className="mb-3 rounded-md border p-3">
+                <p className="mb-2">Opening {openTarget.name} discards the unsaved changes in this draft.</p>
+                <Button size="sm" disabled={busy} onClick={() => open(openTarget)}>Discard and open</Button>
+                <Button size="sm" variant="ghost" disabled={busy} autoFocus onClick={() => setOpenTarget(undefined)}>Keep editing</Button>
+              </div>
+            ) : null}
             <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); save(); }}>
-              {saved ? (
-                <p className="break-all font-medium" title={saved.id}>{saved.name}</p>
+              {updating ? (
+                <p className="break-all font-medium" title={updating.id}>{updating.name}</p>
               ) : (
                 <>
                   <label htmlFor="circuit-name">Circuit name</label>
@@ -125,8 +181,8 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
                     onChange={(event) => setName(event.target.value)} />
                 </>
               )}
-              <Button id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!saved && !name.trim())}>
-                {saved ? "Save changes" : "Save circuit"}
+              <Button id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!updating && !name.trim())}>
+                {updating ? "Save changes" : conflict ? "Save draft as new circuit" : "Save circuit"}
               </Button>
             </form>
             <section aria-labelledby="saved-circuits-title" className="mt-4 border-t pt-4">
@@ -145,13 +201,6 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
                   ))}
                 </ul>
               )}
-              {openTarget ? (
-                <div className="mt-3 rounded-md border p-3">
-                  <p className="mb-2">Opening {openTarget.name} discards the unsaved changes in this draft.</p>
-                  <Button size="sm" disabled={busy} onClick={() => open(openTarget)}>Discard and open</Button>
-                  <Button size="sm" variant="ghost" disabled={busy} onClick={() => setOpenTarget(undefined)}>Keep editing</Button>
-                </div>
-              ) : null}
             </section>
             <Button id="workspace-disconnect" className="mt-3" variant="ghost" size="sm" disabled={busy} onClick={() => {
               setCompanion(undefined);

@@ -453,7 +453,7 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   await driver.findElement(By.linkText("Open circuit editor"));
 });
 
-test("Firefox reopens the same half adder after stdio MCP rewires and restores Carry", { timeout: 90_000 }, async (t) => {
+test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -541,14 +541,13 @@ test("Firefox reopens the same half adder after stdio MCP rewires and restores C
       expected_outputs: [{ Sum: 0, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 1, Carry: 0 }, { Sum: 0, Carry: 1 }],
     },
   });
+  const carryEdit = (component, base_revision) => ({
+    id: first.id, base_revision,
+    from: { component, pin: "out" }, to: { component: "Carry", pin: "in" },
+  });
+  const rewire = (edit) => client.callTool({ name: "replace_wire_driver", arguments: edit });
   const rewireCarry = async (component, base_revision) => {
-    const result = await client.callTool({
-      name: "replace_wire_driver",
-      arguments: {
-        id: first.id, base_revision,
-        from: { component, pin: "out" }, to: { component: "Carry", pin: "in" },
-      },
-    });
+    const result = await rewire(carryEdit(component, base_revision));
     assert.ok(!result.isError, JSON.stringify(result));
     const { circuit } = result.structuredContent;
     assert.equal(circuit.id, first.id);
@@ -581,6 +580,121 @@ test("Firefox reopens the same half adder after stdio MCP rewires and restores C
   assert.equal((await findAll("[data-wire-to]")).length, 6);
   await click('[data-component="B"] .switch-track');
   assert.deepEqual(await Promise.all([value("A"), value("B"), value("Sum"), value("Carry")]), ["0", "1", "1", "0"]);
+
+  const inspect = async (id) => (await client.callTool({ name: "inspect_circuit", arguments: { id } })).structuredContent.circuit;
+  const xorPosition = () => find('[data-component="xor"]').then((gate) => gate.getAttribute("transform"));
+  const moveXor = async () => {
+    await click('[data-component="xor"] .component-handle');
+    await driver.actions().sendKeys(Key.ARROW_DOWN).perform();
+  };
+  const openWorkspace = async () => {
+    await click("#workspace-toggle");
+    const close = await find("#workspace-close");
+    await driver.wait(until.elementIsEnabled(close), 5000);
+  };
+  const saveChangesToWorkspace = async () => {
+    await openWorkspace();
+    await click("#workspace-save");
+  };
+  const waitForStatus = async (message) => {
+    const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+    await driver.wait(until.elementTextContains(status, message), 5000);
+  };
+  const reconnect = async () => {
+    await openWorkspace();
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+  };
+  const refreshEditor = async () => {
+    await driver.navigate().refresh();
+    await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  };
+
+  const originalXor = await xorPosition();
+  await moveXor();
+  const firstMove = await xorPosition();
+  assert.notEqual(firstMove, originalXor);
+  const mcpWinner = await rewireCarry("xor", restoredRevision);
+  await saveChangesToWorkspace();
+  assert.match(await driver.wait(until.elementLocated(By.id("workspace-error")), 5000).then((error) => error.getText()), /Save conflict/);
+  await click("#workspace-close");
+  await moveXor();
+  const recoveredMove = await xorPosition();
+  assert.notEqual(recoveredMove, firstMove);
+
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.css('[data-component="xor"]')), 5000);
+  assert.equal(await xorPosition(), recoveredMove);
+  assert.equal(await value("B"), "0", "recovery starts a fresh simulation");
+  await reconnect();
+  const recoveryName = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await recoveryName.sendKeys("renamed");
+  await click("#workspace-save");
+  const duplicate = await driver.wait(until.elementLocated(By.css('#workspace-error[role="alert"]')), 5000);
+  assert.match(await duplicate.getText(), /name is already in use/);
+  await recoveryName.clear();
+  await recoveryName.sendKeys("recovered-half-adder");
+  await click("#workspace-save");
+  await waitForStatus("Saved recovered-half-adder");
+  const recoveredEntry = (await client.callTool({ name: "list_circuits", arguments: {} })).structuredContent.circuits
+    .find(({ name }) => name === "recovered-half-adder");
+  assert.notEqual(recoveredEntry.id, first.id);
+  const recovered = await inspect(recoveredEntry.id);
+  assert.deepEqual(recovered.netlist, updated.netlist);
+  assert.notDeepEqual(recovered.positions.xor, updated.positions.xor);
+  const original = await inspect(first.id);
+  assert.equal(original.revision, mcpWinner);
+  assert.deepEqual(original.positions, updated.positions);
+  assert.equal(original.netlist.wires.find(({ to }) => to.component === "Carry").from.component, "xor");
+
+  await refreshEditor();
+  assert.equal((await findAll('[data-component="xor"]')).length, 0, "saving a copy clears recovery");
+  await reconnect();
+  const copyButton = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${recoveredEntry.id}"]`)), 5000);
+  await copyButton.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await xorPosition(), recoveredMove);
+  await openWorkspace();
+  await reopenHalfAdder();
+  assert.equal(await xorPosition(), originalXor);
+
+  await moveXor();
+  const browserMove = await xorPosition();
+  const staleEdit = carryEdit("and", mcpWinner);
+  await saveChangesToWorkspace();
+  await waitForStatus("Saved renamed");
+  const browserWinner = await inspect(first.id);
+  assert.notEqual(browserWinner.revision, mcpWinner);
+  assert.notDeepEqual(browserWinner.positions.xor, original.positions.xor);
+  assert.deepEqual(browserWinner.netlist, original.netlist);
+  const refused = await rewire(staleEdit);
+  assert.equal(refused.isError, true);
+  assert.equal(refused.structuredContent.code, "save_conflict");
+  assert.equal(refused.structuredContent.current_revision, browserWinner.revision);
+  assert.deepEqual(refused.structuredContent.rejected_edit, staleEdit);
+  const reviewed = await inspect(first.id);
+  assert.deepEqual(reviewed, browserWinner);
+  const retried = await rewire({ ...refused.structuredContent.rejected_edit, base_revision: reviewed.revision });
+  assert.ok(!retried.isError, JSON.stringify(retried));
+  assert.deepEqual(retried.structuredContent.circuit.positions, browserWinner.positions);
+  assert.deepEqual(retried.structuredContent.circuit.netlist, updated.netlist);
+  await click("#workspace-close");
+
+  await moveXor();
+  assert.notEqual(await xorPosition(), browserMove);
+  await saveChangesToWorkspace();
+  const latest = await driver.wait(until.elementLocated(By.xpath('//button[text()="Open latest saved revision"]')), 5000);
+  await latest.click();
+  await driver.findElement(By.xpath('//button[text()="Discard and open"]')).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await xorPosition(), browserMove);
+  await click('[data-component="B"] .switch-track');
+  assert.equal(await value("Carry"), "0");
+
+  await refreshEditor();
+  assert.equal((await findAll('[data-component="xor"]')).length, 0, "opening the latest revision clears recovery");
+  await reconnect();
+  await reopenHalfAdder();
 
   // An ID from another folder can disappear between pairings. The open circuit remains available to save as new.
   await mkdir(join(workspace, "archive"));

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import { CanvasHint } from "./canvas-hint";
@@ -71,10 +72,10 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
   }, [view, shortcutsOpen, setShortcutsOpen]);
 }
 
-export function EditorApp({ model }: { model: EditorModel }) {
+export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: SavedCircuitSummary }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const view = useMemo<EditorView>(() => ({ model, viewport, pointer }), [model]);
+  const view = useMemo<EditorView>(() => ({ model, recoveredBase, viewport, pointer }), [model, recoveredBase]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
 
