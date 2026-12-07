@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
+import type { CircuitDefinition, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { Kind } from "../../../../engine/types";
 import type { Point } from "../model/layout";
 import { useEditor, useEditorView, type CompanionClient } from "./editor-context";
@@ -78,11 +78,12 @@ export function ComponentPicker() {
     if (!companion || !at || picker.kind !== "picking" || picker.at !== at || placing.current === at) return;
     placing.current = at;
     try {
-      const known = model.getState().definitions[id];
-      const definition = known ?? await companion.open(id).then(({ name, circuit: { netlist, revision } }) => ({
-        name, netlist, revision,
-      }));
-      if (model.getState().interaction === picker) await model.placeSubcircuit(id, { [id]: definition }, rootId);
+      let definitions: Record<string, CircuitDefinition> = {};
+      if (!Object.hasOwn(model.getState().definitions, id)) {
+        const { name, circuit: { netlist, revision }, definitions: dependencies } = await companion.openResolved(id);
+        definitions = { ...dependencies, [id]: { name, netlist, revision } };
+      }
+      if (model.getState().interaction === picker) await model.placeSubcircuit(id, definitions, rootId);
     } catch (error) {
       if (model.getState().interaction === picker) {
         setList({ ...currentList, at, companion, rootId, error: error instanceof Error ? error.message : String(error) });

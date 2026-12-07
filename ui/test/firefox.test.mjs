@@ -55,10 +55,10 @@ async function openEditor(t, { fromSetupPage = false } = {}) {
   const click = async (selector) => (await find(selector)).click();
   const board = await find("#circuit");
   // Converts canvas coordinates to viewport coordinates for pointer actions.
-  const point = (x, y) => driver.executeScript(`
+  const point = async (x, y) => driver.executeScript(`
     const svg = arguments[0];
     return new DOMPoint(arguments[1], arguments[2]).matrixTransform(svg.getScreenCTM()).toJSON();
-  `, board, x, y).then(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }));
+  `, await find("#circuit"), x, y).then(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }));
   const centerOf = async (element) => {
     const { x, y, width, height } = await element.getRect();
     return { x: x + width / 2, y: y + height / 2 };
@@ -561,6 +561,156 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
   const recoveredPin = await driver.wait(until.elementLocated(By.css(pin("Recovered", "in"))), 5000);
   assert.equal(await recoveredPin.getAttribute("aria-label"), "Recovered.in output pin");
 
+});
+
+test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, place, value, type, point } = await openEditor(t);
+  const focus = async (selector) => driver.executeScript("arguments[0].focus()", await find(selector));
+  const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
+  const routes = async () => Promise.all((await findAll("[data-wire-to]"))
+    .map(async (wire) => (await wire.getAttribute("aria-label")).split(", signal ")[0]));
+  const connect = async () => {
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+    await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  };
+  const save = async (name) => {
+    await (await find("#circuit-name")).sendKeys(name);
+    await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000, `${name} can be saved`);
+    await click("#workspace-save");
+    const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+    await driver.wait(until.elementTextContains(status, `Saved ${name}`), 5000);
+    await click("#workspace-close");
+    return JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
+  };
+  async function wire(from, output, to, input) {
+    await click(pin(from, output));
+    await click(pin(to, input));
+    await driver.wait(until.elementLocated(By.css(wireElement(to, input))), 5000);
+  }
+
+  for (const part of [
+    ["INPUT", "a", 100, 145], ["INPUT", "b", 100, 270], ["INPUT", "carry_in", 100, 395],
+    ["XOR", "xor_ab", 310, 145], ["AND", "and_ab", 310, 270], ["AND", "and_carry", 310, 395],
+    ["XOR", "xor_sum", 555, 145], ["OR", "or_carry", 555, 330],
+    ["OUTPUT", "sum", 815, 145], ["OUTPUT", "carry_out", 815, 330],
+  ]) await place(...part);
+  for (const [from, to, input] of [
+    ["a", "xor_ab", "a"], ["b", "xor_ab", "b"], ["xor_ab", "xor_sum", "a"], ["carry_in", "xor_sum", "b"],
+    ["a", "and_ab", "a"], ["b", "and_ab", "b"], ["xor_ab", "and_carry", "a"], ["carry_in", "and_carry", "b"],
+    ["and_ab", "or_carry", "a"], ["and_carry", "or_carry", "b"], ["xor_sum", "sum", "in"], ["or_carry", "carry_out", "in"],
+  ]) await wire(from, "out", to, input);
+  await connect();
+  const fullAdder = await save("Full adder");
+  assert.equal(fullAdder.version, 1);
+
+  await driver.navigate().refresh();
+  await connect();
+  await click("#workspace-close");
+  for (const bit of [0, 1, 2, 3]) {
+    const y = 110 + bit * 150;
+    await place("INPUT", `a${bit}`, 100, y);
+    await place("INPUT", `b${bit}`, 255, y);
+    await place("OUTPUT", `s${bit}`, 820, y);
+    await driver.actions().move(await point(530, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
+    await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(`adder${bit}`, Key.ENTER);
+    await wire(`a${bit}`, "out", `adder${bit}`, "a");
+    await wire(`b${bit}`, "out", `adder${bit}`, "b");
+    await wire(`adder${bit}`, "sum", `s${bit}`, "in");
+    if (bit > 0) {
+      await focus(pin(`adder${bit - 1}`, "carry_out"));
+      await type(Key.ENTER);
+      await focus(pin(`adder${bit}`, "carry_in"));
+      await type(Key.ENTER);
+      await driver.wait(until.elementLocated(By.css(wireElement(`adder${bit}`, "carry_in"))), 5000);
+    }
+  }
+  await place("INPUT", "Cin", 100, 635);
+  await place("OUTPUT", "Cout", 990, 555);
+  await wire("Cin", "out", "adder0", "carry_in");
+  await wire("adder3", "carry_out", "Cout", "in");
+  const wiring = await routes();
+  assert.equal(wiring.length, 17);
+  const outputBits = async () => (await Promise.all(["s3", "s2", "s1", "s0", "Cout"].map(value))).join("");
+  const toggle = (id) => click(`[data-component="${id}"] .switch-track`);
+  for (const id of ["a0", "a1", "a2", "b0"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "10000", 5000, "7 + 1 gives 1000 with carry 0");
+  await toggle("a3");
+  await driver.wait(async () => await outputBits() === "00001", 5000, "15 + 1 gives 0000 with carry 1");
+
+  const original = await position("adder2");
+  await focus('[data-component="adder2"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await driver.wait(async () => await position("adder2") !== original, 5000, "move a placement before saving");
+  const moved = await position("adder2");
+  await click("#workspace-toggle");
+  const saved = await save("4-bit adder");
+  assert.equal(saved.version, 2);
+  assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "SUBCIRCUIT"), [0, 1, 2, 3]
+    .map((bit) => ({ id: `adder${bit}`, type: "SUBCIRCUIT", circuitId: fullAdder.id })));
+  await click("#workspace-toggle");
+  const savedCircuit = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${saved.id}"]`)), 5000);
+  await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+  await savedCircuit.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await position("adder2"), moved);
+  assert.deepEqual(await routes(), wiring);
+  assert.equal(await outputBits(), "00000");
+
+  const client = new Client({ name: "logic-sim-ripple-adder-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  assert.deepEqual(inspected.structuredContent, { name: "4-bit adder", circuit: saved });
+  const input_sequence = [{ a0: 1, a1: 1, a2: 1, b0: 1 }, { a3: 1 }, { b0: 0, Cin: 1 }];
+  const zeroWithCarry = { s3: 0, s2: 0, s1: 0, s0: 0, Cout: 1 };
+  const expected_outputs = [{ s3: 1, s2: 0, s1: 0, s0: 0, Cout: 0 }, zeroWithCarry, zeroWithCarry];
+  const result = await client.callTool({ name: "test_circuit", arguments: { id: saved.id, input_sequence, expected_outputs } });
+  assert.ok(!result.isError, JSON.stringify(result));
+  assert.deepEqual(result.structuredContent, {
+    id: saved.id, revision: saved.revision, dependency_revisions: { [fullAdder.id]: fullAdder.revision },
+    passed: true, failed_steps: [],
+    trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+
+  if (process.env.MEASURE_WIRE_TARGETS) {
+    // Every input pin on the finished adder is occupied. Add an unwired output as a probe target.
+    await place("OUTPUT", "probe", 990, 395);
+    const source = pin("adder3", "carry_out");
+    const target = pin("probe", "in");
+    const samples = [];
+    for (let index = 0; index < 9; index++) {
+      await driver.executeScript(`
+        const [source, target] = arguments;
+        window.wireTargetMs = null;
+        source.addEventListener("pointerdown", () => {
+          const started = performance.now();
+          const observer = new MutationObserver(() => {
+            if (target.dataset.target !== "compatible") return;
+            observer.disconnect();
+            requestAnimationFrame(() => { window.wireTargetMs = performance.now() - started; });
+          });
+          observer.observe(target, { attributes: true, attributeFilter: ["data-target"] });
+        }, { capture: true, once: true });
+      `, await find(source), await find(target));
+      await click(source);
+      samples.push(await driver.wait(() => driver.executeScript("return window.wireTargetMs"), 5000));
+      await type(Key.ESCAPE);
+      await driver.wait(async () => (await findAll(target + '[data-target="compatible"]')).length === 0, 5000);
+    }
+    const browserVersion = (await driver.getCapabilities()).get("browserVersion");
+    t.diagnostic(`Firefox ${browserVersion}, wire target times in ms: ${samples.map((sample) => sample.toFixed(1)).join(", ")}`);
+  }
 });
 
 test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {

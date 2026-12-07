@@ -50,7 +50,10 @@ export async function startCompanion(workspacePath: string) {
   const directory = await realpath(workspacePath);
   if (!(await stat(directory)).isDirectory()) throw new Error("Choose a directory for the circuit workspace.");
   initSync({ module: wasm });
-  const workspace = openWorkspace(directory, (netlist) => new CircuitSimulator(JSON.stringify(netlist)).free());
+  const workspace = openWorkspace(directory, {
+    flat: (netlist) => new CircuitSimulator(JSON.stringify(netlist)).free(),
+    resolved: (hierarchy) => CircuitSimulator.from_resolved(JSON.stringify(hierarchy)).free(),
+  });
   const code = randomBytes(24).toString("base64url");
   const bearer = Buffer.from(`Bearer ${code}`);
 
@@ -85,6 +88,8 @@ export async function startCompanion(workspacePath: string) {
       const { saved } = await workspace.save(await json(request));
       return reply(response, 201, saved);
     }
+    const resolvedId = /^\/circuits\/([a-f0-9-]+)\/resolved$/i.exec(request.url ?? "")?.[1];
+    if (resolvedId && request.method === "GET") return reply(response, 200, await workspace.readResolved(resolvedId));
     const id = /^\/circuits\/([a-f0-9-]+)$/i.exec(request.url ?? "")?.[1];
     if (id && request.method === "GET") return reply(response, 200, await workspace.read(id));
     if (id && request.method === "PUT") {

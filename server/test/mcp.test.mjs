@@ -223,3 +223,57 @@ test("stdio lists, inspects, tests, and rewires a saved circuit after its file i
   assert.deepEqual(replies[loser].structuredContent.rejected_edit, competingEdits[loser]);
   assert.deepEqual((await inspect()).structuredContent, winner.structuredContent);
 });
+
+test("stdio tests a linked circuit using the current saved child revision", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-linked-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  async function save(netlist, options, id) {
+    const positions = Object.fromEntries(netlist.components.map(({ id }, index) => [id, { x: index * 100, y: 80 }]));
+    const response = await fetch(`http://127.0.0.1:43167/circuits${id ? `/${id}` : ""}`, {
+      method: id ? "PUT" : "POST", headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...options, netlist, positions }),
+    });
+    assert.ok(response.ok, await response.clone().text());
+    return (await response.json()).circuit;
+  }
+  const child = await save(halfAdder, { name: "half-adder" });
+  const parent = await save({
+    components: [{ id: "A", type: "INPUT" }, { id: "B", type: "INPUT" },
+      { id: "adder", type: "SUBCIRCUIT", circuitId: child.id }, { id: "Result", type: "OUTPUT" }],
+    wires: [
+      { from: { component: "A", pin: "out" }, to: { component: "adder", pin: "A" } },
+      { from: { component: "B", pin: "out" }, to: { component: "adder", pin: "B" } },
+      { from: { component: "adder", pin: "Sum" }, to: { component: "Result", pin: "in" } },
+    ],
+  }, { name: "parent" });
+
+  const client = new Client({ name: "logic-sim-linked-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(), env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspect = () => client.callTool({ name: "inspect_circuit", arguments: { id: parent.id } });
+  assert.deepEqual((await inspect()).structuredContent, { name: "parent", circuit: parent });
+  const run = (expected) => client.callTool({ name: "test_circuit", arguments: {
+    id: parent.id, input_sequence: [{ A: 1, B: 1 }], expected_outputs: [{ Result: expected }],
+  } });
+  async function expectTrace(revision, result) {
+    const reply = await run(result);
+    assert.ok(!reply.isError, JSON.stringify(reply));
+    assert.deepEqual(reply.structuredContent, {
+      id: parent.id, revision: parent.revision, dependency_revisions: { [child.id]: revision },
+      passed: true, failed_steps: [], trace: [{ step: 0, actual: { Result: result }, expected: { Result: result }, passed: true }],
+    });
+  }
+  await expectTrace(child.revision, 0);
+  const edited = await save({ ...halfAdder, wires: halfAdder.wires.map((wire) => wire.to.component === "Sum"
+    ? { ...wire, from: { component: "and", pin: "out" } } : wire) }, { baseRevision: child.revision }, child.id);
+  await expectTrace(edited.revision, 1);
+
+  await rm(join(workspace, "half-adder.json"));
+  const unavailable = await run(1);
+  assert.equal(unavailable.isError, true);
+  assert.match(unavailable.content[0].text, /missing saved circuit.*for subcircuit adder/);
+  assert.deepEqual((await inspect()).structuredContent, { name: "parent", circuit: parent });
+});

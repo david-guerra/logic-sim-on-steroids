@@ -5,15 +5,18 @@ export const COMPANION_PORT = 43167;
 export const COMPANION_URL = `http://${COMPANION_HOST}:${COMPANION_PORT}`;
 
 export interface CircuitContents {
-  netlist: Circuit;
+  netlist: AuthoringCircuit;
   positions: Record<string, { x: number; y: number }>;
 }
 
-export interface SavedCircuit extends CircuitContents {
-  version: 1;
+interface SavedCircuitIdentity {
   id: string;
   revision: string;
 }
+
+export type SavedCircuit = SavedCircuitIdentity & Pick<CircuitContents, "positions"> & (
+  { version: 1; netlist: Circuit } | { version: 2; netlist: AuthoringCircuit }
+);
 
 export interface SavedCircuitEntry {
   name: string;
@@ -31,3 +34,5 @@ export interface CircuitDefinition {
   revision: string;
   netlist: AuthoringCircuit;
 }
+
+export type ResolvedSavedCircuit = SavedCircuitEntry & { definitions: Record<string, CircuitDefinition> };

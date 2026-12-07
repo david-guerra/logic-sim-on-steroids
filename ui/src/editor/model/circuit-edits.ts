@@ -1,4 +1,4 @@
-import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, Circuit, CircuitPinRef } from "../../../../engine/types";
+import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, CircuitPinRef } from "../../../../engine/types";
 import type { Point } from "../../circuit-pins";
 
 /** A browser draft: the netlist being edited and its layout, keyed by component ID. */
@@ -19,11 +19,6 @@ export function wireKey({ to }: AuthoringWire) {
 
 export function findComponent({ netlist }: Draft, id: string) {
   return netlist.components.find((part) => part.id === id);
-}
-
-/** A validated draft with only primitives also has the flat netlist's pin names. */
-export function isFlatCircuit(netlist: AuthoringCircuit): netlist is Circuit {
-  return netlist.components.every(({ type }) => type !== "SUBCIRCUIT");
 }
 
 export function defaultId({ netlist }: Draft, kind: AuthoringComponent["type"]) {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { SavedCircuitEntry, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
-import { isFlatCircuit, type Draft } from "../model/circuit-edits";
+import type { Draft } from "../model/circuit-edits";
 import { createCompanionClient, SaveConflict } from "../workspace/companion-client";
 import { clearConflictingDraft, storeConflictingDraft } from "../workspace/draft-recovery";
 import { useEditor, useEditorView } from "./editor-context";
@@ -14,7 +14,6 @@ function summary({ name, circuit: { id, revision } }: SavedCircuitEntry): SavedC
 export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }) {
   const { model, recoveredBase, workspace: { companion, setCompanion, saved, setSaved } } = useEditorView();
   const hasComponents = useEditor((state) => state.draft.netlist.components.length > 0);
-  const linkedDraft = useEditor((state) => !isFlatCircuit(state.draft.netlist));
   const dialog = useRef<HTMLDialogElement>(null);
   const savedDraft = useRef<Draft | undefined>(model.getState().draft);
   const [pairingCode, setPairingCode] = useState("");
@@ -87,7 +86,6 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       const state = model.getState();
       const { draft } = state;
       const { netlist } = draft;
-      if (!isFlatCircuit(netlist)) throw new Error("Saving drafts with linked subcircuits is unavailable.");
       const contents = { netlist, positions: Object.fromEntries(draft.positions) };
       let entry: SavedCircuitEntry;
       try {
@@ -114,9 +112,9 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   function open(target: SavedCircuitSummary) {
     if (!companion) return;
     void perform(async () => {
-      const entry = await companion.open(target.id);
-      const { netlist, positions } = entry.circuit;
-      await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) }, { definitions: {}, rootId: target.id });
+      const entry = await companion.openResolved(target.id);
+      const { id, netlist, positions } = entry.circuit;
+      await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) }, { definitions: entry.definitions, rootId: id });
       savedDraft.current = model.getState().draft;
       setSaved(summary(entry));
       finishRecovery();
@@ -183,10 +181,9 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
                     onChange={(event) => setName(event.target.value)} />
                 </>
               )}
-              <Button id="workspace-save" className="justify-self-start" disabled={busy || linkedDraft || !hasComponents || (!updating && !name.trim())}>
+              <Button id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!updating && !name.trim())}>
                 {updating ? "Save changes" : conflict ? "Save draft as new circuit" : "Save circuit"}
               </Button>
-              {linkedDraft && <p className="text-muted-foreground">Saving drafts with linked subcircuits is unavailable.</p>}
             </form>
             <section aria-labelledby="saved-circuits-title" className="mt-4 border-t pt-4">
               <h3 id="saved-circuits-title" className="font-semibold">Saved circuits</h3>
