@@ -1,10 +1,15 @@
-import type { Circuit, Signal, Signals, Wire } from "../../../../engine/types";
+import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, Signal, Signals } from "../../../../engine/types";
 
 /**
  * Signal levels for a netlist's components, in the order the netlist lists them: 0, 1, or {@link UNKNOWN} for X.
  * A component's level is the value on its output pin.
  */
-export type Levels = Uint8Array;
+export interface Levels {
+  components: Uint8Array;
+  pins: Readonly<Record<string, number>>;
+}
+
+export type Resolution = Pick<ResolvedCircuit, "definitions" | "rootId">;
 
 /** The level that stands for an unknown signal, X. */
 export const UNKNOWN = 2;
@@ -28,9 +33,9 @@ export interface CircuitEngine {
    * Validates a netlist and replaces the running simulation with a fresh one, using `inputs` as starting values
    * for its INPUT components. An empty netlist stops the simulation. Keeps the running simulation when invalid.
    */
-  load(netlist: Circuit, inputs: Signals): Promise<Levels>;
+  load(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution): Promise<Levels>;
   /** For each candidate wire, the engine's reason for rejecting `netlist` with that wire added, or null when valid. */
-  checkWires(netlist: Circuit, wires: Wire[]): Promise<(string | null)[]>;
+  checkWires(netlist: AuthoringCircuit, wires: AuthoringWire[], resolution?: Resolution): Promise<(string | null)[]>;
   /** Sets INPUT values on the running simulation and settles it. */
   setInputs(changes: Signals): Promise<Levels>;
   /** Toggles all CLOCK components and settles the running simulation. */

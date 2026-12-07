@@ -1,10 +1,11 @@
 import { createSimulator } from "../../simulator";
+import type { Levels } from "./circuit-engine";
 import { createEngineCore, reasonOf } from "./engine-core";
 import type { EngineRequest, EngineResponse } from "./engine-protocol";
 
 const core = createEngineCore(createSimulator);
 
-function answer({ method, params }: EngineRequest): unknown {
+function answer({ method, params }: EngineRequest): Levels | (string | null)[] {
   switch (method) {
     case "load": return core.load(...params);
     case "checkWires": return core.checkWires(...params);
@@ -18,7 +19,7 @@ addEventListener("message", ({ data }: MessageEvent<EngineRequest>) => {
   let transfer: Transferable[] = [];
   try {
     const result = answer(data);
-    if (result instanceof Uint8Array) transfer = [result.buffer];
+    if (!Array.isArray(result)) transfer = [result.components.buffer];
     response = { id: data.id, result };
   } catch (error) {
     response = { id: data.id, error: reasonOf(error) };

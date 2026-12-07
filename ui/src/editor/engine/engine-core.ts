@@ -1,5 +1,5 @@
-import type { Circuit, Signals, Snapshot, Wire } from "../../../../engine/types";
-import { levelFromSignal, type CircuitEngine, type Levels } from "./circuit-engine";
+import type { AuthoringCircuit, Signals, Snapshot } from "../../../../engine/types";
+import { levelFromSignal, type CircuitEngine, type Levels, type Resolution } from "./circuit-engine";
 
 /** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
 export interface SimulatorHandle {
@@ -9,7 +9,7 @@ export interface SimulatorHandle {
 }
 
 /** Validates a netlist and starts simulating it. Throws the engine's reason when the netlist is invalid. */
-export type CreateSimulator = (netlist: Circuit) => SimulatorHandle;
+export type CreateSimulator = (netlist: AuthoringCircuit, resolution?: Resolution) => SimulatorHandle;
 
 /** The engine's answers, computed synchronously. The worker and the in-page engine both serve these. */
 export type EngineCore = { [K in keyof Omit<CircuitEngine, "dispose">]: (...args: Parameters<CircuitEngine[K]>) =>
@@ -21,17 +21,20 @@ export function reasonOf(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).replace(/^wire \d+: /, "");
 }
 
-function levelsOf(netlist: Circuit, { signals }: Snapshot): Levels {
-  return Uint8Array.from(netlist.components, ({ id }) => levelFromSignal(signals[id]));
+function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: Snapshot): Levels {
+  return {
+    components: Uint8Array.from(netlist.components, ({ id }) => levelFromSignal(signals[id])),
+    pins: Object.fromEntries(Object.entries(pin_signals).map(([pin, signal]) => [pin, levelFromSignal(signal)])),
+  };
 }
 
 /** Answers the engine's questions with one running simulation, built by `createSimulator`. */
 export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
-  let running: { netlist: Circuit; simulator: SimulatorHandle } | undefined;
+  let running: { netlist: AuthoringCircuit; simulator: SimulatorHandle } | undefined;
 
-  function rejection(netlist: Circuit) {
+  function rejection(netlist: AuthoringCircuit, resolution?: Resolution) {
     try {
-      createSimulator(netlist).free();
+      createSimulator(netlist, resolution).free();
       return null;
     } catch (error) {
       return reasonOf(error);
@@ -49,12 +52,12 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
   }
 
   return {
-    load(netlist, inputs) {
+    load(netlist, inputs, resolution) {
       // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
       if (netlist.components.length === 0) {
         running?.simulator.free();
         running = undefined;
-        return new Uint8Array();
+        return { components: new Uint8Array(), pins: {} };
       }
       let simulator: SimulatorHandle;
       let snapshot: Snapshot;
@@ -63,7 +66,7 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
         const components = netlist.components.map((part) => part.type === "INPUT" && Object.hasOwn(inputs, part.id)
           ? { ...part, initial: inputs[part.id] }
           : part);
-        simulator = createSimulator({ ...netlist, components });
+        simulator = createSimulator({ ...netlist, components }, resolution);
       } catch (error) {
         throw new Error(reasonOf(error));
       }
@@ -77,8 +80,8 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
       running = { netlist, simulator };
       return levelsOf(netlist, snapshot);
     },
-    checkWires(netlist, wires: Wire[]) {
-      return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }));
+    checkWires(netlist, wires, resolution) {
+      return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }, resolution));
     },
     setInputs: (changes) => update(changes, false),
     stepClock: () => update({}, true),
@@ -109,8 +112,8 @@ export function createLocalEngine(core: EngineCore): CircuitEngine {
     return answer;
   }
   return {
-    load: (netlist, inputs) => call(() => core.load(netlist, inputs)),
-    checkWires: (netlist, wires) => call(() => core.checkWires(netlist, wires)),
+    load: (...params) => call(() => core.load(...params)),
+    checkWires: (...params) => call(() => core.checkWires(...params)),
     setInputs: (changes) => call(() => core.setInputs(changes)),
     stepClock: () => call(() => core.stepClock()),
     dispose: () => core.dispose(),

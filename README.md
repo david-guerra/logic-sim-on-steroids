@@ -50,6 +50,10 @@ If **Save changes** reports a conflict, your draft stays on the canvas and survi
 
 Each saved circuit is one UTF-8 JSON file in the circuit workspace. Format version `1` has the fields `version`, `id`, `revision`, `netlist`, and `positions`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `netlist` uses the existing netlist format, including any declared initial signals. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
 
+### Place a saved circuit
+
+After pairing the editor, open the component picker and choose a combinational circuit from **Saved circuits**. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`. You can wire and simulate linked placements in the current browser draft.
+
 ## Install
 
 ### Claude Desktop

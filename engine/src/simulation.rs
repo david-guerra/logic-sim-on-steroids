@@ -1,3 +1,4 @@
+use crate::hierarchy::ResolvedNetlist;
 use crate::netlist::{Compiled, Kind, Netlist, Signal};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -14,11 +15,20 @@ pub struct Simulator {
 pub struct Snapshot {
     pub outputs: BTreeMap<String, Signal>,
     pub signals: BTreeMap<String, Signal>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_signals: BTreeMap<String, Signal>,
 }
 
 impl Simulator {
     pub fn new(netlist: Netlist) -> Result<Self, String> {
-        let circuit = netlist.compile()?;
+        Ok(Self::start(netlist.compile()?))
+    }
+
+    pub fn from_resolved(hierarchy: ResolvedNetlist) -> Result<Self, String> {
+        Ok(Self::start(hierarchy.compile()?))
+    }
+
+    fn start(circuit: Compiled) -> Self {
         let signals = circuit.nodes.iter().map(|node| node.initial).collect();
         let mut sim = Self {
             circuit,
@@ -32,7 +42,7 @@ impl Simulator {
             .iter()
             .map(|&index| sim.read(index, 1))
             .collect();
-        Ok(sim)
+        sim
     }
 
     pub fn update(
@@ -97,18 +107,29 @@ impl Simulator {
     pub fn snapshot(&self) -> Snapshot {
         let mut outputs = BTreeMap::new();
         let mut signals = BTreeMap::new();
-        for (index, node) in self.circuit.nodes.iter().enumerate() {
+        for (id, &index) in &self.circuit.ids {
+            let node = &self.circuit.nodes[index];
             let value = if node.kind == Kind::Output {
                 self.read(index, 0)
             } else {
                 self.signals[index]
             };
-            signals.insert(node.id.clone(), value);
+            signals.insert(id.clone(), value);
             if node.kind == Kind::Output {
-                outputs.insert(node.id.clone(), value);
+                outputs.insert(id.clone(), value);
             }
         }
-        Snapshot { outputs, signals }
+        let pin_signals = self
+            .circuit
+            .pin_outputs
+            .iter()
+            .map(|(pin, &index)| (pin.clone(), self.signals[index]))
+            .collect();
+        Snapshot {
+            outputs,
+            signals,
+            pin_signals,
+        }
     }
 
     fn read(&self, index: usize, pin: usize) -> Signal {
@@ -163,6 +184,7 @@ fn gate(kind: Kind, a: Signal, b: Signal) -> Signal {
             }
         }
         Kind::Not => invert(a),
+        Kind::PassThrough => a,
         Kind::Xor => match (a, b) {
             (Unknown, _) | (_, Unknown) => Unknown,
             _ if a == b => Zero,

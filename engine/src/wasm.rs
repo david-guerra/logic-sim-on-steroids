@@ -15,6 +15,13 @@ impl CircuitSimulator {
             .map_err(|error| JsError::new(&error))
     }
 
+    pub fn from_resolved(hierarchy_json: &str) -> Result<CircuitSimulator, JsError> {
+        let hierarchy = decode(hierarchy_json, "resolved circuit")?;
+        Simulator::from_resolved(hierarchy)
+            .map(Self)
+            .map_err(|error| JsError::new(&error))
+    }
+
     pub fn snapshot(&self) -> Result<String, JsError> {
         encode(&self.0.snapshot())
     }

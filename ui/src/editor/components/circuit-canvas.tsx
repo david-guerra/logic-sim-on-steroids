@@ -25,7 +25,8 @@ export function CircuitCanvas() {
       const scroller = viewport.current;
       if (!scroller) return;
       const viewSize = { width: scroller.clientWidth, height: scroller.clientHeight };
-      model.setBounds(canvasSize(model.getState().draft.positions.values(), viewSize));
+      const { draft, definitions } = model.getState();
+      model.setBounds(canvasSize(draft, definitions, viewSize));
     }
 
     function draw() {

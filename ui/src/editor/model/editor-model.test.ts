@@ -10,7 +10,9 @@ initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm",
 let model: EditorModel;
 
 beforeEach(() => {
-  const engine = createLocalEngine(createEngineCore((netlist) => new CircuitSimulator(JSON.stringify(netlist))));
+  const engine = createLocalEngine(createEngineCore((netlist, resolution) => resolution
+    ? CircuitSimulator.from_resolved(JSON.stringify({ root: netlist, ...resolution }))
+    : new CircuitSimulator(JSON.stringify(netlist))));
   model = createEditorModel(engine);
 });
 
@@ -509,4 +511,75 @@ describe("the status line", () => {
     model.select(undefined);
     expect(status()).toBe("Drag a component to move it. Drag from a pin to wire it.");
   });
+});
+
+test("wires linked pins by their actual direction and keeps their output levels separate", async () => {
+  const definition = {
+    name: "Named pass-through",
+    revision: "saved-revision",
+    netlist: {
+      components: [{ id: "out", type: "INPUT", initial: 1 }, { id: "reference", type: "INPUT" },
+        { id: "in", type: "OUTPUT" }, { id: "zero", type: "OUTPUT" }],
+      wires: [
+        { from: { component: "out", pin: "out" }, to: { component: "in", pin: "in" } },
+        { from: { component: "reference", pin: "out" }, to: { component: "zero", pin: "in" } },
+      ],
+    },
+  } as const;
+  const resolution = {
+    pass: { ...definition, netlist: { components: [...definition.netlist.components], wires: [...definition.netlist.wires] } },
+  };
+  model.openPicker({ x: 290, y: 120 });
+  await model.placeSubcircuit("pass", resolution);
+  await model.commitRename();
+  model.openPicker({ x: 520, y: 120 });
+  await model.placeSubcircuit("pass", resolution);
+  await model.commitRename();
+  await model.undo();
+  expect(model.getState().draft.netlist.components.map(({ id }) => id)).toEqual(["SUBCIRCUIT1"]);
+  await model.redo();
+  await place("INPUT", "high", 100, 160);
+  await place("INPUT", "low", 100, 260);
+  await place("OUTPUT", "value", 760, 160);
+  await place("OUTPUT", "zero", 760, 260);
+
+  await wire("high", "SUBCIRCUIT1", "out");
+  await wire("low", "SUBCIRCUIT2", "reference");
+  await model.toggleInput("high");
+  const source = { component: "SUBCIRCUIT1", pin: "in" };
+  const target = { component: "SUBCIRCUIT2", pin: "out" };
+  await model.activatePin(target);
+  await model.settled();
+  const preview = model.getState().interaction;
+  expect(preview.kind === "wiring" && preview.targets.get("SUBCIRCUIT1.in")?.reason).toBeNull();
+  await model.activatePin(source);
+  expect(model.getState().draft.netlist.wires).toContainEqual({ from: source, to: target });
+
+  await model.activatePin({ component: "SUBCIRCUIT2", pin: "in" });
+  await model.activatePin({ component: "value", pin: "in" });
+  await model.activatePin({ component: "SUBCIRCUIT2", pin: "zero" });
+  await model.activatePin({ component: "zero", pin: "in" });
+  expect([model.signalOf("value"), model.signalOf("zero")]).toEqual([1, 0]);
+  expect(statusText(model.getState())).toContain("SUBCIRCUIT2.zero → zero.in carries 0");
+  await model.activatePin({ component: "low", pin: "out" });
+  await model.settled();
+  const duplicate = model.getState().interaction;
+  expect(duplicate.kind === "wiring" && duplicate.targets.get("SUBCIRCUIT2.out")?.reason).toContain("multiple drivers");
+});
+
+test("redoing a component deletion clears a selected wire with the draft change", async () => {
+  await place("INPUT", "source", 100, 150);
+  await place("OUTPUT", "target", 300, 150);
+  await wire("source", "target", "in");
+  model.select({ kind: "component", id: "source" });
+  await model.removeSelection();
+  await model.undo();
+  const restored = model.getState().draft.netlist.wires[0];
+  model.select({ kind: "wire", wire: restored });
+  model.subscribe(() => {
+    const { draft, selection } = model.getState();
+    if (selection?.kind === "wire") expect(draft.netlist.wires).toContain(selection.wire);
+  });
+  await model.redo();
+  expect(model.getState().selection).toBeUndefined();
 });

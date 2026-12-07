@@ -8,6 +8,7 @@
 #circuit .id-label, #circuit .kind-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
 #circuit .kind-label { fill: var(--muted); font-size: 11px; }
 #circuit .pin-label { fill: var(--muted); font-size: 8px; }
+#circuit .linked-pin-label { font-size: 9px; pointer-events: none; }
 #circuit .node-value { fill: var(--signal); font-size: 14px; }
 #circuit .node-value[data-level="1"] { font-weight: 800; }
 #circuit .node-value[data-level="0"] { font-weight: 500; }

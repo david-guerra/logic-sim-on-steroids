@@ -35,6 +35,8 @@ export function createCompanionClient(code: string) {
 
   const pathFor = (id: string) => `/circuits/${encodeURIComponent(id)}`;
   return {
+    listSubcircuits: (rootId?: string) =>
+      request<SavedCircuitSummary[]>(rootId ? `/subcircuits?rootId=${encodeURIComponent(rootId)}` : "/subcircuits"),
     list: () => request<SavedCircuitSummary[]>("/circuits"),
     open: (id: string) => request<SavedCircuitEntry>(pathFor(id)),
     create: (name: string, contents: CircuitContents) =>

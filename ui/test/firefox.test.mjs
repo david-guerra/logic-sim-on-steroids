@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -451,6 +452,115 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   assert.equal(await value("A"), "1");
   await driver.findElement(By.linkText("Setup")).click();
   await driver.findElement(By.linkText("Open circuit editor"));
+});
+
+test("Firefox places a saved full adder and simulates its named pins", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-linked-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const save = async (name, parts, links) => {
+    const id = randomUUID();
+    const components = parts.map(([id, type, initial]) => ({ id, type, initial }));
+    const wires = links.map(([source, output, target, input]) => ({
+      from: { component: source, pin: output }, to: { component: target, pin: input },
+    }));
+    const positions = Object.fromEntries(components.map(({ id }, index) => [id, { x: 100, y: 80 + index * 36 }]));
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify({
+      version: 1, id, revision: randomUUID(), netlist: { components, wires }, positions,
+    }));
+    return id;
+  };
+  const fullAdder = await save("Full adder", [
+    ["a", "INPUT", 0], ["b", "INPUT", 0], ["carry_in", "INPUT", 0],
+    ["xor_ab", "XOR"], ["xor_sum", "XOR"], ["and_ab", "AND"], ["and_carry", "AND"], ["or_carry", "OR"],
+    ["sum", "OUTPUT"], ["carry_out", "OUTPUT"],
+  ], [
+    ["a", "out", "xor_ab", "a"], ["b", "out", "xor_ab", "b"],
+    ["xor_ab", "out", "xor_sum", "a"], ["carry_in", "out", "xor_sum", "b"],
+    ["a", "out", "and_ab", "a"], ["b", "out", "and_ab", "b"],
+    ["xor_ab", "out", "and_carry", "a"], ["carry_in", "out", "and_carry", "b"],
+    ["and_ab", "out", "or_carry", "a"], ["and_carry", "out", "or_carry", "b"],
+    ["xor_sum", "out", "sum", "in"], ["or_carry", "out", "carry_out", "in"],
+  ]);
+  const named = await save("Pass through", [["out", "INPUT", 0], ["in", "OUTPUT"], ["spare", "OUTPUT"]], [
+    ["out", "out", "in", "in"],
+  ]);
+  const clock = await save("Clock", [["clock", "CLOCK"]], []);
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, place, value, type, point, drawWire } = await openEditor(t);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${fullAdder}"]`)), 5000);
+  await click("#workspace-close");
+
+  await place("INPUT", "A", 100, 145);
+  await place("INPUT", "B", 100, 245);
+  await place("INPUT", "C", 100, 345);
+  await place("OUTPUT", "Sum", 860, 145);
+  await place("OUTPUT", "Carry", 600, 345);
+  const pickerItem = (id) => `#component-picker [data-place="${id}"]`;
+  async function placeSaved(id, name, x, y, keyboard = false) {
+    await driver.actions().move(await point(x, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(pickerItem(id))), 5000);
+    if (keyboard) await type(Key.END, Key.ENTER);
+    else await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(name, Key.ENTER);
+  }
+  await placeSaved(fullAdder, "Adder", 355, 210);
+  assert.equal((await findAll(pickerItem(clock))).length, 0, "stateful circuits are ineligible");
+  for (const [name, direction] of [
+    ["a", "input"], ["b", "input"], ["carry_in", "input"], ["sum", "output"], ["carry_out", "output"],
+  ]) {
+    const control = await find(pin("Adder", name));
+    assert.equal(await control.getAttribute("aria-label"), `Adder.${name} ${direction} pin`);
+    assert.equal(await control.getAttribute("tabindex"), "0");
+  }
+  await placeSaved(named, "Pass", 630, 145, true);
+
+  const keyboardWire = async (source, target) => {
+    for (const [id, name] of [source, target]) {
+      await driver.executeScript("arguments[0].focus()", await find(pin(id, name)));
+      await type(Key.ENTER);
+    }
+  };
+  await keyboardWire(["Pass", "out"], ["Adder", "sum"]);
+  await keyboardWire(["Pass", "in"], ["Sum", "in"]);
+  await keyboardWire(["Adder", "carry_out"], ["Carry", "in"]);
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["X", "X"]);
+
+  await drawWire("A", "Adder", "a");
+  await drawWire("B", "Adder", "b");
+  await drawWire("C", "Adder", "carry_in");
+  await click('[data-component="A"] .switch-track');
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["1", "0"]);
+  await click('[data-component="B"] .switch-track');
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["0", "1"]);
+  assert.equal(await (await find(wireElement("Pass", "out"))).getAttribute("data-level"), "0");
+  assert.equal(await (await find(wireElement("Carry", "in"))).getAttribute("data-level"), "1");
+
+  await click("#workspace-toggle");
+  await click(`[data-circuit-id="${fullAdder}"]`);
+  await driver.findElement(By.xpath('//button[normalize-space()="Discard and open"]')).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await click("#add-component");
+  await driver.wait(until.elementLocated(By.css(pickerItem(named))), 5000);
+  assert.equal((await findAll(pickerItem(fullAdder))).length, 0, "the current saved circuit cannot contain itself");
+  await type(Key.ESCAPE);
+
+  const fullAdderFile = join(workspace, "Full adder.json");
+  const latest = JSON.parse(await readFile(fullAdderFile, "utf8"));
+  await writeFile(fullAdderFile, JSON.stringify({ ...latest, revision: randomUUID() }));
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000);
+  await click("#workspace-save");
+  await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+  await click("#workspace-close");
+  await placeSaved(named, "Recovered", 580, 230);
+  await driver.navigate().refresh();
+  const recoveredPin = await driver.wait(until.elementLocated(By.css(pin("Recovered", "in"))), 5000);
+  assert.equal(await recoveredPin.getAttribute("aria-label"), "Recovered.in output pin");
+
 });
 
 test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {

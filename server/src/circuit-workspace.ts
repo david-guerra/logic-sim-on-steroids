@@ -123,11 +123,17 @@ export function openWorkspace(directory: string, validateNetlist: (netlist: Circ
     return { saved: { name, circuit } };
   }
 
+  async function summaries(rootId?: string, combinationalOnly = false) {
+    return [...(await scan()).values()]
+      .filter(({ circuit }) => !combinationalOnly || (circuit.id !== rootId
+        && circuit.netlist.components.every(({ type }) => type !== "CLOCK" && type !== "DFF")))
+      .map(({ name, circuit: { id, revision } }) => ({ name, id, revision }))
+      .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
   return {
-    async list() {
-      return [...(await scan()).values()].map(({ name, circuit: { id, revision } }) => ({ name, id, revision }))
-        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
-    },
+    list: () => summaries(),
+    listSubcircuits: (rootId?: string) => summaries(rootId, true),
     async read(id: string) {
       const { name, circuit } = await find(id);
       return { name, circuit };

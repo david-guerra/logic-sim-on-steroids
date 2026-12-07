@@ -1,4 +1,4 @@
-import type { Wire } from "../../../../engine/types";
+import type { AuthoringWire } from "../../../../engine/types";
 import type { PinRef } from "../model/circuit-edits";
 import type { EditorState, FocusTarget } from "../model/editor-model";
 import type { Point } from "../model/layout";
@@ -11,7 +11,7 @@ export type CanvasHit =
   | { kind: "canvas" }
   | { kind: "component"; id: string; area: "body" | "switch" | "other" }
   | { kind: "pin"; pin: PinRef }
-  | { kind: "wire"; wire: Wire };
+  | { kind: "wire"; wire: AuthoringWire };
 
 /**
  * Draws the circuit canvas from the editor state and answers what the user points at. The editor model and the

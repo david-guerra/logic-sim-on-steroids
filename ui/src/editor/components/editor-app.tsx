@@ -5,7 +5,7 @@ import type { Point } from "../model/layout";
 import { CanvasHint } from "./canvas-hint";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
-import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
+import { EditorContext, openPickerHere, type CompanionClient, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
 import { RenameField } from "./rename-field";
@@ -77,7 +77,11 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
 export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: SavedCircuitSummary }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const view = useMemo<EditorView>(() => ({ model, recoveredBase, viewport, pointer }), [model, recoveredBase]);
+  const [companion, setCompanion] = useState<CompanionClient>();
+  const [saved, setSaved] = useState<SavedCircuitSummary>();
+  const view = useMemo<EditorView>(() => ({
+    model, recoveredBase, viewport, pointer, workspace: { companion, setCompanion, saved, setSaved },
+  }), [model, recoveredBase, companion, saved]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
 

@@ -1,6 +1,8 @@
+mod hierarchy;
 mod netlist;
 mod simulation;
 
+pub use hierarchy::ResolvedNetlist;
 pub use netlist::{Netlist, Signal};
 pub use simulation::{Simulator, Snapshot};
 
@@ -8,3 +10,6 @@ pub use simulation::{Simulator, Snapshot};
 mod tests;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
+
+#[cfg(test)]
+mod hierarchy_tests;

@@ -11,7 +11,7 @@ async function mountEditor() {
   let recovery = readConflictingDraft();
   if (recovery) {
     try {
-      await model.openDraft(recovery.draft);
+      await model.openDraft(recovery.draft, recovery.context);
     } catch (error) {
       console.error("Could not restore the browser draft.", error);
       recovery = undefined;

@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+pub(crate) const MAX_SHEET_COMPONENTS: usize = 128;
+pub(crate) const MAX_SHEET_WIRES: usize = 256;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "SignalValue", into = "SignalValue")]
@@ -53,19 +56,21 @@ pub(crate) enum Kind {
     Nor,
     Dff,
     Clock,
+    #[serde(skip)]
+    PassThrough,
 }
 
 impl Kind {
-    fn input_pins(self) -> &'static [&'static str] {
+    pub(crate) fn input_pins(self) -> &'static [&'static str] {
         match self {
             Self::Input | Self::Clock => &[],
-            Self::Not | Self::Output => &["in"],
+            Self::Not | Self::Output | Self::PassThrough => &["in"],
             Self::Dff => &["d", "clk"],
             _ => &["a", "b"],
         }
     }
 
-    fn output_pin(self) -> Option<&'static str> {
+    pub(crate) fn output_pin(self) -> Option<&'static str> {
         match self {
             Self::Output => None,
             Self::Dff => Some("q"),
@@ -76,19 +81,25 @@ impl Kind {
     fn is_gate(self) -> bool {
         matches!(
             self,
-            Self::And | Self::Or | Self::Not | Self::Xor | Self::Nand | Self::Nor
+            Self::And
+                | Self::Or
+                | Self::Not
+                | Self::Xor
+                | Self::Nand
+                | Self::Nor
+                | Self::PassThrough
         )
     }
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Component {
-    id: String,
+pub(crate) struct Component {
+    pub id: String,
     #[serde(rename = "type")]
-    kind: Kind,
+    pub kind: Kind,
     #[serde(default, deserialize_with = "present_signal")]
-    initial: Option<Signal>,
+    pub initial: Option<Signal>,
 }
 
 fn present_signal<'de, D: serde::Deserializer<'de>>(
@@ -99,16 +110,16 @@ fn present_signal<'de, D: serde::Deserializer<'de>>(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Endpoint {
-    component: String,
-    pin: String,
+pub(crate) struct Endpoint {
+    pub component: String,
+    pub pin: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
-    from: Endpoint,
-    to: Endpoint,
+pub(crate) struct Wire {
+    pub from: Endpoint,
+    pub to: Endpoint,
 }
 
 #[derive(Deserialize)]
@@ -130,54 +141,63 @@ pub(crate) struct Compiled {
     pub ids: HashMap<String, usize>,
     pub gates: Vec<usize>,
     pub flip_flops: Vec<usize>,
+    pub pin_outputs: BTreeMap<String, usize>,
 }
 
-fn valid_id(id: &str) -> bool {
+pub(crate) fn validate_id(id: &str) -> Result<(), String> {
     let mut bytes = id.bytes();
-    id.len() <= 32
+    if id.len() <= 32
         && bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        Ok(())
+    } else {
+        Err(format!("invalid component ID {id:?}: use a letter followed by up to 31 letters, digits, underscores, or hyphens"))
+    }
+}
+
+pub(crate) fn validate_sheet_size(components: usize, wires: usize) -> Result<(), String> {
+    if !(1..=MAX_SHEET_COMPONENTS).contains(&components) || wires > MAX_SHEET_WIRES {
+        return Err("a circuit needs 1–128 components and at most 256 wires".into());
+    }
+    Ok(())
+}
+
+impl ComponentNode {
+    pub(crate) fn new(id: String, kind: Kind, initial: Option<Signal>) -> Result<Self, String> {
+        if initial.is_some() && !matches!(kind, Kind::Input | Kind::Dff) {
+            return Err(format!(
+                "component {id:?}: only INPUT and DFF support initial"
+            ));
+        }
+        let default = if kind == Kind::Clock {
+            Signal::Zero
+        } else {
+            Signal::Unknown
+        };
+        Ok(Self {
+            id,
+            kind,
+            initial: initial.unwrap_or(default),
+            sources: [None; 2],
+        })
+    }
 }
 
 impl Netlist {
     pub(crate) fn compile(self) -> Result<Compiled, String> {
-        if !(1..=128).contains(&self.components.len()) || self.wires.len() > 256 {
-            return Err("a circuit needs 1–128 components and at most 256 wires".into());
-        }
+        validate_sheet_size(self.components.len(), self.wires.len())?;
 
         let mut ids = HashMap::new();
         let mut nodes = Vec::new();
-        let mut flip_flops = Vec::new();
         for (index, Component { id, kind, initial }) in self.components.into_iter().enumerate() {
-            if !valid_id(&id) {
-                return Err(format!("invalid component ID {id:?}: use a letter followed by up to 31 letters, digits, underscores, or hyphens"));
-            }
+            validate_id(&id)?;
             if ids.insert(id.clone(), index).is_some() {
                 return Err(format!("duplicate component ID {id:?}"));
             }
-            if initial.is_some() && !matches!(kind, Kind::Input | Kind::Dff) {
-                return Err(format!(
-                    "component {id:?}: only INPUT and DFF support initial"
-                ));
-            }
-            if kind == Kind::Dff {
-                flip_flops.push(index);
-            }
-            let default = if kind == Kind::Clock {
-                Signal::Zero
-            } else {
-                Signal::Unknown
-            };
-            nodes.push(ComponentNode {
-                id,
-                kind,
-                initial: initial.unwrap_or(default),
-                sources: [None; 2],
-            });
+            nodes.push(ComponentNode::new(id, kind, initial)?);
         }
 
-        let mut outgoing = vec![Vec::new(); nodes.len()];
-        let mut indegree = vec![0; nodes.len()];
         for (index, Wire { from, to }) in self.wires.into_iter().enumerate() {
             let from_id = *ids.get(&from.component).ok_or_else(|| {
                 format!("wire {index} from: unknown component {:?}", from.component)
@@ -208,9 +228,31 @@ impl Netlist {
                     to.component, to.pin
                 ));
             }
-            if nodes[from_id].kind.is_gate() && nodes[to_id].kind.is_gate() {
-                outgoing[from_id].push(to_id);
-                indegree[to_id] += 1;
+        }
+        Compiled::new(nodes, ids, BTreeMap::new())
+    }
+}
+
+impl Compiled {
+    pub(crate) fn new(
+        nodes: Vec<ComponentNode>,
+        ids: HashMap<String, usize>,
+        pin_outputs: BTreeMap<String, usize>,
+    ) -> Result<Self, String> {
+        let mut outgoing = vec![Vec::new(); nodes.len()];
+        let mut indegree = vec![0; nodes.len()];
+        let mut flip_flops = Vec::new();
+        for (target, node) in nodes.iter().enumerate() {
+            if node.kind == Kind::Dff {
+                flip_flops.push(target);
+            }
+            if node.kind.is_gate() {
+                for &source in node.sources.iter().flatten() {
+                    if nodes[source].kind.is_gate() {
+                        outgoing[source].push(target);
+                        indegree[target] += 1;
+                    }
+                }
             }
         }
 
@@ -238,6 +280,7 @@ impl Netlist {
             ids,
             gates,
             flip_flops,
+            pin_outputs,
         })
     }
 }

@@ -1,4 +1,4 @@
-import type { Circuit } from "../../engine/types";
+import type { AuthoringCircuit, Circuit } from "../../engine/types";
 
 export const COMPANION_HOST = "127.0.0.1";
 export const COMPANION_PORT = 43167;
@@ -24,4 +24,10 @@ export interface SavedCircuitSummary {
   id: string;
   name: string;
   revision: string;
+}
+
+export interface CircuitDefinition {
+  name: string;
+  revision: string;
+  netlist: AuthoringCircuit;
 }

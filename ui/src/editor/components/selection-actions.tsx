@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { findComponent, pinKey, wireKey } from "../model/circuit-edits";
-import { BODY_CENTER, HANDLE_TOP, pinLocation, wireMidpoint } from "../model/layout";
+import { bodyCenterX, HANDLE_TOP, pinLocation, wireMidpoint } from "../model/layout";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition, type OverlayPlacement } from "./use-overlay-position";
 
@@ -14,6 +14,7 @@ export function SelectionActions() {
   const { model } = useEditorView();
   // Reading the draft only while idle keeps this panel still during drags and wiring.
   const draft = useEditor((state) => (state.interaction.kind === "idle" && state.selection ? state.draft : undefined));
+  const definitions = useEditor((state) => state.definitions);
   const selection = useEditor((state) => state.selection);
   const bounds = useEditor((state) => state.bounds);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -26,10 +27,10 @@ export function SelectionActions() {
     const { x, y } = draft!.positions.get(part.id)!;
     place = ({ width, height }) => {
       const above = y + HANDLE_TOP - 6 - height;
-      return { left: x + BODY_CENTER.x - width / 2, top: above >= 4 ? above : y + 51 };
+      return { left: x + bodyCenterX(part.type) - width / 2, top: above >= 4 ? above : y + 51 };
     };
   } else if (wire) {
-    const middle = wireMidpoint(pinLocation(draft!, wire.from), pinLocation(draft!, wire.to));
+    const middle = wireMidpoint(pinLocation(draft!, definitions, wire.from), pinLocation(draft!, definitions, wire.to));
     place = ({ width, height }) => ({ left: middle.x - width / 2, top: middle.y - 12 - height });
   }
   useOverlayPosition(toolbar, place, bounds);
