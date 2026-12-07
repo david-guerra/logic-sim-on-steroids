@@ -37,6 +37,14 @@ The unsaved version of a circuit being edited in the browser. For an existing sa
 
 A proposed change based on a saved revision that has since been replaced.
 
+**Declared initial signal**
+
+A value of `0`, `1`, or `X` recorded in the netlist for an INPUT or DFF. It sets that component's starting value when a simulation starts or resets.
+
 **Simulation state**
 
 The current signal values in a simulation run, including input values, clock levels, and values held by flip-flops.
+
+**Clock step**
+
+One simulation action that toggles every CLOCK component once and settles the circuit, including flip-flop sampling on known `0 → 1` clock edges.
