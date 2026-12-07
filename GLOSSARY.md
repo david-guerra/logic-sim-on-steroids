@@ -18,8 +18,16 @@ A circuit persisted with its layout and a stable identity that the browser edito
 
 **Subcircuit**
 
-A placement of a saved circuit inside another circuit, where it acts as one component whose pins are the saved circuit's INPUT and OUTPUT components. It always reflects that circuit's latest saved revision.
+A placement of a saved circuit inside another circuit, where it acts as one component whose pins are the saved circuit's INPUT and OUTPUT components. It follows that circuit's saved revisions.
 _Avoid_: reusable component, chip, module, instance
+
+**Parent circuit**
+
+A circuit that directly contains a particular subcircuit placement.
+
+**Dependent circuit**
+
+A circuit that uses a particular saved circuit through a direct placement or a chain of nested subcircuits.
 
 **Circuit workspace**
 
