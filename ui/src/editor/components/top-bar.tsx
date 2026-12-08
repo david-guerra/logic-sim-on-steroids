@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { canRunClock } from "../model/editor-model";
 import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceDialog } from "./workspace-dialog";
@@ -13,7 +14,9 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
   const { components } = useEditor((state) => state.draft.netlist);
-  const paused = useEditor((state) => state.simulationProblem !== undefined);
+  const hasSimulationProblem = useEditor((state) => state.simulationProblem !== undefined);
+  const canClock = useEditor(canRunClock);
+  const playing = useEditor((state) => state.playing);
   const { companion, saved } = view.workspace;
   return (
     <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
@@ -39,13 +42,20 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
         </Button>
         <Button
           variant="outline" className={barButton} id="step-clock" aria-keyshortcuts="C"
-          disabled={paused || !components.some(({ type }) => type === "CLOCK")} onClick={() => void view.model.stepClock()}
+          disabled={!canClock || playing} onClick={() => void view.model.stepClock()}
         >
           Step clock <Kbd className="max-sm:hidden">C</Kbd>
         </Button>
         <Button
+          variant="outline" className={`${barButton} w-14 px-0${playing ? " border-border-strong bg-accent" : ""}`}
+          id="clock-playback" disabled={!canClock}
+          onClick={playing ? view.model.pauseClock : view.model.playClock}
+        >
+          {playing ? "Pause" : "Play"}
+        </Button>
+        <Button
           variant="outline" className={barButton} id="reset-simulation" aria-keyshortcuts="R"
-          disabled={paused || components.length === 0} onClick={() => void view.model.resetSimulation()}
+          disabled={hasSimulationProblem || components.length === 0} onClick={() => void view.model.resetSimulation()}
         >
           Reset simulation <Kbd className="max-sm:hidden">R</Kbd>
         </Button>

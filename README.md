@@ -31,6 +31,8 @@ Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to
 
 **Step clock** (`C`) toggles every CLOCK once. **Reset simulation** (`R`) restores declared initial signals and sets all clocks low. Layout edits preserve the running simulation. Netlist edits restart clocks and flip-flops and carry forward live values for inputs whose declarations stayed the same. Input toggles, clock steps, and resets leave the edit history intact.
 
+**Play** steps the clock roughly every half second. Select **Pause** to inspect the current signals, step manually, or resume from there. You can move components and change live inputs during playback. Resetting, opening a circuit, applying a netlist edit, or refreshing a changed or invalid linked circuit stops playback.
+
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
 
 For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial signals to `0`. Connect a CLOCK to both `clk` pins. Feed `q0.q` through a NOT into `q0.d`. Feed `q0.q` and `q1.q` into an XOR and connect its output to `q1.d`. Wire `q1.q` to an OUTPUT named `high` and `q0.q` to one named `low`. Starting at `00`, eight clock steps give `01, 01, 10, 10, 11, 11, 00, 00`. Once saved, the same count sequence can be tested through MCP with eight empty input maps.

@@ -1,5 +1,5 @@
 import type { AuthoredSnapshot, AuthoringCircuit, AuthoringComponent, CircuitValues } from "../../../../engine/types";
-import { levelFromSignal, type CircuitEngine, type Levels, type Resolution } from "./circuit-engine";
+import { levelFromSignal, type CircuitEngine, type Levels, type RefreshResult, type Resolution } from "./circuit-engine";
 
 /** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
 export interface SimulatorHandle {
@@ -63,12 +63,12 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     }
   }
 
-  function load(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution, preserveRun = false): Levels {
+  function load(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution, preserveRun = false): RefreshResult {
     // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
     if (netlist.components.length === 0) {
       running?.simulator.free();
       running = undefined;
-      return { components: new Uint8Array(), pins: {} };
+      return { levels: { components: new Uint8Array(), pins: {} }, preservedRun: false };
     }
     let candidate: SimulatorHandle | undefined;
     try {
@@ -92,7 +92,7 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
         running = { netlist, simulator };
         candidate = undefined;
       }
-      return levels;
+      return { levels, preservedRun: retained !== undefined };
     } catch (error) {
       throw new Error(reasonOf(error));
     } finally {
@@ -101,7 +101,7 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
   }
 
   return {
-    load,
+    load: (...params) => load(...params).levels,
     refresh: (netlist, inputs, resolution) => load(netlist, inputs, resolution, true),
     checkWires(netlist, wires, resolution) {
       return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }, resolution));

@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
+import type { CircuitEngine } from "../engine/circuit-engine";
 import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
 import { createEditorModel, statusText, type EditorModel } from "./editor-model";
 import type { Definitions } from "./subcircuit-pins";
@@ -9,12 +10,17 @@ import type { Definitions } from "./subcircuit-pins";
 initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
 
 let model: EditorModel;
+let engine: CircuitEngine;
 
 beforeEach(() => {
-  const engine = createLocalEngine(createEngineCore((netlist, resolution) => resolution
+  engine = createLocalEngine(createEngineCore((netlist, resolution) => resolution
     ? CircuitSimulator.from_resolved(JSON.stringify({ root: netlist, ...resolution }))
     : new CircuitSimulator(JSON.stringify(netlist))));
   model = createEditorModel(engine);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 async function place(kind: Kind, id: string | undefined, x: number, y: number) {
@@ -149,6 +155,42 @@ describe("wiring and simulating", () => {
     await model.stepClock();
     expect(signals()).toEqual([1, 1, 0]);
     expect(model.getState().draft).toBe(draft);
+  });
+
+  test("pausing a slow automatic clock step lets it finish without queuing further steps", async () => {
+    await place("CLOCK", "clock", 110, 165);
+    vi.useFakeTimers();
+    const step = engine.stepClock;
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const steps = vi.spyOn(engine, "stepClock").mockImplementationOnce(async () => {
+      await delayed;
+      return step();
+    });
+
+    model.playClock();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(steps).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(steps).toHaveBeenCalledTimes(1);
+    expect(model.signalOf("clock")).toBe(0);
+
+    model.pauseClock();
+    expect(model.getState().playing).toBe(false);
+    release();
+    await vi.advanceTimersByTimeAsync(1500);
+    await model.settled();
+    expect(model.signalOf("clock")).toBe(1);
+    expect(steps).toHaveBeenCalledTimes(1);
+
+    const manual = model.stepClock();
+    await vi.advanceTimersByTimeAsync(1);
+    await manual;
+    expect(model.signalOf("clock")).toBe(0);
+    model.playClock();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(model.signalOf("clock")).toBe(1);
+    model.pauseClock();
   });
 
   test("a netlist edit carries a renamed input at its live value without clocking a fresh flip-flop", async () => {
@@ -617,6 +659,92 @@ async function openLinkedParent(definitions = resolvedChild()) {
     positions: new Map(linkedParent.components.map(({ id }, index) => [id, { x: 100 + 120 * index, y: 120 }])),
   }, { definitions, rootId: "parent" });
 }
+
+test("live inputs and layout changes preserve playback until a netlist edit is applied", async () => {
+  await openLinkedParent();
+  vi.useFakeTimers();
+
+  model.playClock();
+  const toggle = model.toggleInput("live");
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  await vi.advanceTimersByTimeAsync(501);
+  await toggle;
+  expect(model.getState().playing).toBe(true);
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 472, y: 120 });
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 1, 1]);
+
+  const edit = model.setInitial("held", 1);
+  await vi.advanceTimersByTimeAsync(1);
+  await edit;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 0, 1]);
+});
+
+test.each(["reset", "open"])("%s stops playback and starts with a low clock", async (action) => {
+  await openLinkedParent();
+  const { draft, definitions } = model.getState();
+  vi.useFakeTimers();
+
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(501);
+  expect(model.signalOf("clock")).toBe(1);
+  const command = action === "reset" ? model.resetSimulation() : model.openDraft(draft, { definitions });
+  await vi.advanceTimersByTimeAsync(1);
+  await command;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(model.signalOf("clock")).toBe(0);
+});
+
+test("reset cancels Play pressed before the new simulation is ready", async () => {
+  await place("CLOCK", "clock", 110, 165);
+  vi.useFakeTimers();
+
+  const reset = model.resetSimulation();
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(750);
+  await reset;
+
+  expect(model.getState().playing).toBe(false);
+  expect(model.signalOf("clock")).toBe(0);
+});
+
+test.each(["changed", "invalid"])("refresh keeps playback on an equivalent graph and stops it when the graph is %s", async (change) => {
+  await openLinkedParent();
+  vi.useFakeTimers();
+  model.playClock();
+  const equivalent = model.refreshSubcircuits(async () => resolvedChild({ ...child, wires: [...child.wires].reverse() }, "layout"));
+  await vi.advanceTimersByTimeAsync(1);
+  await equivalent;
+  expect(model.getState().playing).toBe(true);
+  const replacement = model.refreshSubcircuits(async () => change === "changed"
+    ? resolvedChild({ ...child, wires: [child.wires[0], link("invert", "out", "out", "in")] }, "logic")
+    : {});
+  await vi.advanceTimersByTimeAsync(1);
+  await replacement;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(model.signalOf("clock")).toBe(change === "changed" ? 0 : "X");
+});
+
+test("a simulation error stops playback and appears while a wire is being drawn", async () => {
+  await openLinkedParent();
+  await model.startWiring(endpoint("clock", "out"), "keyboard");
+  await model.settled();
+  vi.useFakeTimers();
+  const steps = vi.spyOn(engine, "stepClock").mockRejectedValueOnce(new Error("signals did not stabilize"));
+
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(model.getState().playing).toBe(false);
+  expect(model.getState().interaction.kind).toBe("wiring");
+  expect(statusText(model.getState())).toBe("Clock step failed: signals did not stabilize");
+  expect(steps).toHaveBeenCalledTimes(1);
+  model.backOut();
+  model.openPicker({ x: 120, y: 240 });
+  expect(statusText(model.getState())).toBe("Choose a component to place it at the pointer.");
+});
 
 test("refresh preserves a running graph and restarts a changed graph with the parent's live inputs", async () => {
   await openLinkedParent();

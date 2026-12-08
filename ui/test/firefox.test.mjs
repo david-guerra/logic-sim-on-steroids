@@ -1672,9 +1672,9 @@ test("Firefox can reorder individual bus bits and show an undriven lane", { time
   await expectValue("100X");
 });
 
-test("Firefox steps and reprograms the shipped 4-bit CPU and MCP verifies both runs", { timeout: 90_000 }, async (t) => {
+test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifies both programs", { timeout: 90_000 }, async (t) => {
   const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
-  const { driver, click, value, reopen, wire, disconnect, client, readCircuit, save } = await openSharedEditor(t, example);
+  const { driver, find, click, type, chord, value, reopen, wire, disconnect, client, readCircuit, save } = await openSharedEditor(t, example);
   const cpu = await readCircuit("4-bit CPU");
   const program = await readCircuit("CPU Program");
   const reset = { Accumulator: "0000", PC: "00", Halted: 0 };
@@ -1693,7 +1693,7 @@ test("Firefox steps and reprograms the shipped 4-bit CPU and MCP verifies both r
   const expectState = ({ Accumulator, PC, Halted }, step) => driver.wait(async () => {
     const state = await Promise.all(["Clock", "Accumulator", "PC", "Halted"].map(value));
     return state.join(" ") === `${step % 2} ${Accumulator} ${PC} ${Halted}`;
-  }, 5000, `clock step ${step} should show Accumulator=${Accumulator}, PC=${PC}, Halted=${Halted}`);
+  }, 5000, `clock step ${step} should show Accumulator=${Accumulator}, PC=${PC}, Halted=${Halted}`, 25);
   const stepThrough = async (expectations) => {
     await click("#reset-simulation");
     await expectState(reset, 0);
@@ -1721,6 +1721,32 @@ test("Firefox steps and reprograms the shipped 4-bit CPU and MCP verifies both r
   await click("#reset-simulation");
   await expectState(reset, 0);
 
+  const playback = await find("#clock-playback");
+  const manualStep = await find("#step-clock");
+  await chord(Key.TAB, Key.SHIFT);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "clock-playback");
+  await type(Key.SPACE);
+  assert.equal(await playback.getText(), "Pause");
+  assert.equal(await manualStep.isEnabled(), false);
+  await expectState(originalTrace[0], 1);
+  await type(Key.SPACE);
+  assert.equal(await playback.getText(), "Play");
+  assert.equal(await manualStep.isEnabled(), true);
+  await driver.sleep(650);
+  await expectState(originalTrace[0], 1);
+  await manualStep.click();
+  await expectState(originalTrace[1], 2);
+
+  await playback.click();
+  await expectState(originalTrace[6], 7);
+  await expectState(originalTrace[7], 8);
+  await expectState(originalTrace[8], 9);
+  assert.equal(await playback.getText(), "Pause");
+  await click("#reset-simulation");
+  assert.equal(await playback.getText(), "Play");
+  await driver.sleep(650);
+  await expectState(reset, 0);
+
   await reopen(program.id);
   await disconnect("AddWord", "bit0");
   await wire("Zero", "out", "AddWord", "bit0");
@@ -1734,4 +1760,8 @@ test("Firefox steps and reprograms the shipped 4-bit CPU and MCP verifies both r
   const updatedTrace = trace("0100", "0100");
   await stepThrough(updatedTrace);
   await testCircuit(updatedTrace, updated.revision);
+  await playback.click();
+  await reopen(program.id);
+  assert.equal(await playback.getText(), "Play");
+  assert.equal(await playback.isEnabled(), false);
 });

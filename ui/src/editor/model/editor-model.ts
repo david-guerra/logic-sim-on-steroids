@@ -71,6 +71,9 @@ export interface EditorState extends DefinitionContext {
   /** Signal levels for the draft's components, in netlist order. */
   levels: Levels;
   simulationProblem?: string;
+  /** A failed simulation action that kept the previous signal levels. */
+  simulationError?: string;
+  playing: boolean;
   interaction: Interaction;
   selection: Selection | undefined;
   notice: Notice | undefined;
@@ -102,9 +105,14 @@ export function outputValue(levels: Levels, part: AuthoringComponent, index: num
   return levels.buses?.pins[pinKey(pin)] ?? "X".repeat(width);
 }
 
+export function canRunClock({ draft, simulationProblem }: EditorState): boolean {
+  return simulationProblem === undefined && draft.netlist.components.some(({ type }) => type === "CLOCK");
+}
+
 /** A sentence for the status line describing what the user can do next. */
-export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem }: EditorState): string {
+export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem, simulationError }: EditorState): string {
   if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
+  if (simulationError) return simulationError;
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
   if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
@@ -126,8 +134,8 @@ export function statusText({ draft, definitions, levels, interaction, selection,
  * undo history. It validates circuit edits and lets users repair unresolved drafts. It has no React or DOM
  * dependencies, so the panels and the canvas renderer only read its state and issue its commands.
  *
- * Commands run in the order they are issued. Those that need an engine answer return a promise, and later commands
- * wait for it. The others finish before they return.
+ * Commands that work on the draft or ask the engine run in order. Play and Pause change playback immediately.
+ * Reset pauses playback immediately and waits its turn to replace the simulation.
  */
 export interface EditorModel {
   getState(): EditorState;
@@ -206,6 +214,10 @@ export interface EditorModel {
   setWidth(id: string, width: number): Promise<void>;
   /** Toggles every CLOCK once and settles the running circuit. */
   stepClock(): Promise<void>;
+  /** Repeats clock steps from the current simulation state. */
+  playClock(): void;
+  /** Stops starting automatic clock steps, even while the engine is still answering. */
+  pauseClock(): void;
   /** Starts a fresh simulation from the draft's declared signals. */
   resetSimulation(): Promise<void>;
 
@@ -220,7 +232,12 @@ export interface EditorModel {
 /** The distance one arrow key moves a component. */
 export const GRID_STEP = 12;
 
+const CLOCK_STEP_INTERVAL_MS = 500;
 const EMPTY: Draft = { netlist: { components: [], wires: [] }, positions: new Map() };
+
+interface Playback {
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 /** A change of component ID. */
 interface Rename { from: string; to: string }
@@ -243,11 +260,12 @@ const linkedCircuitIds = (netlist: AuthoringCircuit) => netlist.components.flatM
 export function createEditorModel(engine: CircuitEngine): EditorModel {
   let state: EditorState = {
     draft: EMPTY, definitions: {}, levels: { components: new Uint8Array(), pins: {} }, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
-    canUndo: false, canRedo: false, announcement: undefined, bounds: MIN_CANVAS, focus: undefined,
+    playing: false, canUndo: false, canRedo: false, announcement: undefined, bounds: MIN_CANVAS, focus: undefined,
   };
   const listeners = new Set<() => void>();
   const queue = createCommandQueue();
   const run = queue.run;
+  let playback: Playback | undefined;
   const undoSteps: Step[] = [];
   const redoSteps: Step[] = [];
   /** The draft before the current drag. */
@@ -267,17 +285,48 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     if (changes.draft) draftVersion++;
     // An announcement lasts until the user selects or starts something else. The steps of a drag do not end it.
     const moveOn = "selection" in changes || ("interaction" in changes && changes.interaction?.kind !== "moving");
-    state = { ...state, ...(moveOn && !("announcement" in changes) ? { announcement: undefined } : {}), ...changes };
+    const nextInteraction = changes.interaction?.kind;
+    // A wire's pending target lookup can update the interaction after a clock step fails.
+    const newInteraction = nextInteraction !== undefined && nextInteraction !== "moving" && nextInteraction !== state.interaction.kind;
+    const newSelection = "selection" in changes && changes.selection !== state.selection;
+    state = {
+      ...state,
+      ...(moveOn && { announcement: undefined }),
+      ...((newInteraction || newSelection || changes.announcement !== undefined) && { simulationError: undefined }),
+      ...changes,
+    };
     for (const listener of listeners) listener();
   }
 
-  async function simulate(action: () => Promise<Levels>, announcement: string, failure: string) {
+  function pauseClock() {
+    if (!playback) return;
+    clearTimeout(playback.timer);
+    playback = undefined;
+    update({ playing: false });
+  }
+
+  function scheduleClockStep(session: Playback) {
+    session.timer = setTimeout(async () => {
+      // Check inside the queue too, in case Pause ran while another command held the engine.
+      await run(() => {
+        if (playback === session) return advanceClock();
+      });
+      if (playback === session) scheduleClockStep(session);
+    }, CLOCK_STEP_INTERVAL_MS);
+  }
+
+  async function simulate(action: () => Promise<Levels>, announcement: string | undefined, failure: string) {
     if (state.simulationProblem) return;
     try {
-      update({ levels: await action(), announcement });
+      update({ levels: await action(), simulationError: undefined, ...(announcement !== undefined && { announcement }) });
     } catch (error) {
-      update({ announcement: `${failure}: ${messageOf(error)}` });
+      pauseClock();
+      update({ simulationError: `${failure}: ${messageOf(error)}` });
     }
+  }
+
+  function advanceClock(announcement?: string) {
+    return simulate(() => engine.stepClock(), announcement, "Clock step failed");
   }
 
   function carriedInputs(next: AuthoringCircuit, renamed?: Rename): CircuitValues {
@@ -299,20 +348,24 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     context: DefinitionContext,
     inputs: CircuitValues,
     { allowPaused = false, preserveRun = false } = {},
-  ): Promise<Pick<EditorState, "levels" | "simulationProblem">> {
+  ): Promise<Pick<EditorState, "levels" | "simulationProblem" | "simulationError">> {
     const resolution = resolvedFor(netlist, context);
     try {
-      const levels = preserveRun && !state.simulationProblem
+      const { levels, preservedRun } = preserveRun && !state.simulationProblem
         ? await engine.refresh(netlist, inputs, resolution)
-        : await engine.load(netlist, inputs, resolution);
+        : { levels: await engine.load(netlist, inputs, resolution), preservedRun: false };
+      if (!preservedRun) pauseClock();
       pausedInputs = undefined;
-      return { levels, simulationProblem: undefined };
+      return { levels, simulationProblem: undefined, simulationError: undefined };
     } catch (error) {
-      if (!allowPaused || !resolution) throw error;
+      const keepDraft = allowPaused && resolution !== undefined;
+      if (preserveRun || keepDraft) pauseClock();
+      if (!keepDraft) throw error;
       pausedInputs = inputs;
       return {
         levels: { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} },
         simulationProblem: messageOf(error),
+        simulationError: undefined,
       };
     }
   }
@@ -418,6 +471,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     update({ interaction: { kind: "idle" } });
     const renamed = step.renamed && (side === "after" ? step.renamed : { from: step.renamed.to, to: step.renamed.from });
     if (step.busInitialOnly) {
+      pauseClock();
       update({ draft: step[side] });
     } else {
       const reason = await applyDraft(step[side], renamed, state, true);
@@ -859,6 +913,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const components = draft.netlist.components.map((candidate) => candidate === part ? replacement : candidate);
         const next = { ...draft, netlist: { ...draft.netlist, components } };
         if ("width" in part) {
+          pauseClock();
           update({ draft: next });
           record({ before: draft, after: next, busInitialOnly: true });
           return;
@@ -895,16 +950,25 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       }));
     },
     stepClock() {
+      if (state.playing) return Promise.resolve();
       return run(() => {
-        if (!state.draft.netlist.components.some(({ type }) => type === "CLOCK")) return;
-        return simulate(() => engine.stepClock(), "Clock stepped.", "Clock step failed");
+        if (canRunClock(state)) return advanceClock("Clock stepped.");
       });
     },
+    playClock() {
+      if (playback || !canRunClock(state)) return;
+      const session: Playback = {};
+      playback = session;
+      scheduleClockStep(session);
+      update({ playing: true, announcement: undefined, simulationError: undefined });
+    },
+    pauseClock,
     resetSimulation() {
+      pauseClock();
       return run(() => {
         if (state.draft.netlist.components.length === 0) return;
         const { netlist } = state.draft;
-        return simulate(() => engine.load(netlist, {}, resolvedFor(netlist, state)), "Simulation reset.", "Simulation reset failed");
+        return simulate(async () => (await simulateDraft(netlist, state, {})).levels, "Simulation reset.", "Simulation reset failed");
       });
     },
 
