@@ -60,3 +60,7 @@ The current signal values in a simulation run, including input values, clock lev
 **Clock step**
 
 One simulation action that toggles every CLOCK component once and settles the circuit, including flip-flop sampling on known `0 → 1` clock edges.
+
+**Clock playback**
+
+Automatic repetition of clock steps that can be paused and resumed from the current simulation state.

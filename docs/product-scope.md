@@ -24,6 +24,8 @@ Milestone 3 will let a user build a 4-bit adder from four linked placements of a
 
 Milestone 4 starts with a multi-bit input and output connected by one wire. A user can then build a 4-bit ADD and AND ALU, place it in another saved circuit with bus pins, and test it through MCP. See the [Milestone 4 design](superpowers/specs/2026-12-08-bus-alu-milestone-design.md).
 
+Milestone 5 will let a user open a saved 4-bit CPU, step through its program, and run it with Play/Pause. The same saved circuit can be verified through MCP. The CPU and a dense sheet will be used to measure editor responsiveness and set circuit limits. See the [Milestone 5 design](superpowers/specs/2026-12-08-cpu-playback-milestone-design.md).
+
 See [the React interface decision](adr/0004-build-the-editor-interface-with-react.md) and [the renderer decision](adr/0005-draw-circuits-through-a-replaceable-renderer.md) for the editor architecture.
 
 ## Design and contributor priorities
