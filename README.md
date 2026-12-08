@@ -19,7 +19,7 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save a half adder and a 2-bit counter, reopen and test the saved circuits through the companion and MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save circuits, step and reprogram the saved CPU, verify circuits through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
@@ -59,6 +59,34 @@ A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type":
 Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
+
+### Run the saved 4-bit CPU
+
+The [CPU example workspace](examples/4-bit-cpu/) contains the CPU, its wired program, and the linked ALU, adders, and selectors. From the repository root, build the local package and copy the saved circuits into a workspace you can edit.
+
+```sh
+npm run build:site
+cpu_workspace=$(mktemp -d)
+cp examples/4-bit-cpu/*.json "$cpu_workspace/"
+npx --yes "--package=$PWD/dist/site/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "$cpu_workspace"
+```
+
+To use the editor from the same build, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site` in a second terminal and open `http://127.0.0.1:8000/editor.html` in desktop Firefox. Select **Circuits**, enter the companion's pairing code, and select **Connect**. Open **4-bit CPU**, select **Reset simulation**, then use **Step clock** to run `LOAD 14 → ADD 5 → AND 6 → HALT`.
+
+| Clock step | Accumulator | PC | Halted |
+| ---: | --- | --- | ---: |
+| 0 (reset) | `0000` | `00` | 0 |
+| 1 (LOAD) | `1110` | `01` | 0 |
+| 3 (ADD) | `0011` | `10` | 0 |
+| 5 (AND) | `0010` | `11` | 0 |
+| 7 (HALT) | `0010` | `11` | 1 |
+| 9 | `0010` | `11` | 1 |
+
+Even clock steps are falling edges and hold all three outputs. In **CPU Program**, each instruction word has a 4-bit operand on lanes 0–3 and a 2-bit opcode on lanes 4–5. The opcodes are `00` for LOAD, `01` for ADD, `10` for AND, and `11` for HALT.
+
+To change the ADD operand, open **CPU Program** from **Circuits**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Circuits → Save changes**, reopen **4-bit CPU**, and reset. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
+
+From a [paired MCP client](#use-the-browsers-circuit-workspace-from-mcp), call `list_circuits` to find the CPU's ID and call `test_circuit` with nine empty input maps and the expected outputs for clock steps 1–9. The trace starts at index 0. After the program edit, the CPU revision stays the same and `dependency_revisions` reports the new program revision.
 
 ## Install
 
