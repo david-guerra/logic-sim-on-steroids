@@ -22,6 +22,8 @@ Milestone 2 adds browser authoring for sequential circuits, manual clock steppin
 
 Milestone 3 will let a user build a 4-bit adder from four linked placements of a saved full adder, test it through MCP, and reuse it in another saved circuit. See the [Milestone 3 design](superpowers/specs/2026-12-07-linked-subcircuit-adder-design.md) and [tracking issue #11](https://github.com/david-guerra/logic-sim-on-steroids/issues/11).
 
+Milestone 4 starts with a multi-bit input and output connected by one wire. A user can then build a 4-bit ADD and AND ALU, place it in another saved circuit with bus pins, and test it through MCP. See the [Milestone 4 design](superpowers/specs/2026-12-08-bus-alu-milestone-design.md).
+
 See [the React interface decision](adr/0004-build-the-editor-interface-with-react.md) and [the renderer decision](adr/0005-draw-circuits-through-a-replaceable-renderer.md) for the editor architecture.
 
 ## Design and contributor priorities
