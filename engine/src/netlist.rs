@@ -2,8 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ops::Range;
 
-pub(crate) const MAX_SHEET_COMPONENTS: usize = 128;
-pub(crate) const MAX_SHEET_WIRES: usize = 256;
+const MAX_SHEET_COMPONENTS: usize = 256;
+const MAX_SHEET_WIRES: usize = 512;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(try_from = "SignalValue", into = "SignalValue")]
@@ -188,7 +188,9 @@ pub(crate) fn validate_id(id: &str) -> Result<(), String> {
 
 pub(crate) fn validate_sheet_size(components: usize, wires: usize) -> Result<(), String> {
     if !(1..=MAX_SHEET_COMPONENTS).contains(&components) || wires > MAX_SHEET_WIRES {
-        return Err("a circuit needs 1–128 components and at most 256 wires".into());
+        return Err(format!(
+            "a circuit needs 1–{MAX_SHEET_COMPONENTS} components and at most {MAX_SHEET_WIRES} wires"
+        ));
     }
     Ok(())
 }

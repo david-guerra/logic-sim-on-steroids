@@ -12,14 +12,17 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
 import firefox from "selenium-webdriver/firefox.js";
 import { startCompanion } from "../../server/test/companion-process.mjs";
+import { measureDensePlayback } from "./dense-measurement.mjs";
 
 const site = new URL("../../dist/site/", import.meta.url);
 const prefix = "/logic-sim-on-steroids/";
 
-async function openFirefox(t) {
+async function openFirefox(t, { browserZoom = false } = {}) {
   const options = new firefox.Options();
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
-  const driver = await new Builder().forBrowser("firefox").setFirefoxOptions(options).build();
+  const builder = new Builder().forBrowser("firefox").setFirefoxOptions(options);
+  if (browserZoom) builder.setFirefoxService(new firefox.ServiceBuilder().addArguments("--allow-system-access"));
+  const driver = await builder.build();
   t.after(() => driver.quit());
   await driver.manage().window().setRect({ width: 1240, height: 900 });
   return driver;
@@ -41,9 +44,9 @@ async function servePages(t) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { fromSetupPage = false } = {}) {
+async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}) {
   const url = await servePages(t);
-  const driver = await openFirefox(t);
+  const driver = await openFirefox(t, { browserZoom });
   if (fromSetupPage) {
     await driver.get(url);
     await driver.findElement(By.linkText("Open circuit editor")).click();
@@ -1442,12 +1445,12 @@ test("the bundled MCP viewer toggles inputs and steps the clock in Firefox", { t
   assert.equal(await output.getText(), "0");
 });
 
-async function openSharedEditor(t, sourceWorkspace) {
+async function openSharedEditor(t, sourceWorkspace, options) {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-workspace-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   if (sourceWorkspace) await cp(sourceWorkspace, workspace, { recursive: true });
   const code = await startCompanion(t, workspace);
-  const editor = await openEditor(t);
+  const editor = await openEditor(t, options);
   const { driver, find, click, type, point } = editor;
   const readCircuit = async (name) => JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
   const connect = async () => {
@@ -1764,4 +1767,103 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await reopen(program.id);
   assert.equal(await playback.getText(), "Play");
   assert.equal(await playback.isEnabled(), false);
+});
+
+const denseTrace = ["X110011", "X101010", "X101101", "X000100"];
+const denseLimit = /a circuit needs 1–256 components and at most 512 wires/;
+
+function generateDenseSheet(size) {
+  const generator = fileURLToPath(new URL("../../examples/dense-sheet/generate.mjs", import.meta.url));
+  return JSON.parse(execFileSync(process.execPath, [generator, size], { encoding: "utf8" }));
+}
+
+async function writeDenseWorkspace(t, circuits) {
+  const directory = await mkdtemp(join(tmpdir(), "logic-sim-dense-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [name, circuit] of Object.entries(circuits)) {
+    await writeFile(join(directory, `${name}.json`), JSON.stringify(circuit));
+  }
+  return directory;
+}
+
+test("Firefox saves and steps the dense sheet and MCP applies the same sheet bounds", { timeout: 45_000 }, async (t) => {
+  const target = generateDenseSheet("target");
+  const tooManyComponents = {
+    ...target, id: randomUUID(), positions: { ...target.positions, Spare: { x: 32, y: 310 } },
+    netlist: { ...target.netlist, components: [...target.netlist.components, { id: "Spare", type: "INPUT" }] },
+  };
+  const tooManyWires = {
+    ...target, id: randomUUID(), netlist: { ...target.netlist, wires: [...target.netlist.wires, {
+      from: { component: "Clock1", pin: "out" }, to: { component: "Join1", pin: "bit6" },
+    }] },
+  };
+  const directory = await writeDenseWorkspace(t, { Dense: target, tooManyComponents, tooManyWires });
+  const { driver, find, findAll, click, type, value, reopen, save, client } = await openSharedEditor(t, directory);
+  const expectedOutputs = denseTrace.map((word) => ({ Result1: word, Result32: word }));
+  const testCircuit = (id) => client.callTool({ name: "test_circuit", arguments: {
+    id, input_sequence: denseTrace.map(() => ({})), expected_outputs: expectedOutputs,
+  } });
+  const state = (word) => driver.wait(async () => await value("Result1") === word, 5000, `Result1 should show ${word}`, 25);
+
+  await reopen(target.id);
+  await state("X000100");
+  assert.equal((await findAll("[data-component]")).length, 256);
+  assert.equal((await findAll("[data-wire-to]")).length, 512);
+  await click('[data-component="Clock1"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await click("#step-clock");
+  await state(denseTrace[0]);
+  const saved = await save("Dense", { updating: true });
+  assert.equal(saved.id, target.id);
+  assert.notEqual(saved.revision, target.revision);
+  assert.notDeepEqual(saved.positions.Clock1, target.positions.Clock1);
+  assert.deepEqual(saved.netlist, target.netlist);
+
+  await reopen(saved.id);
+  await state("X000100");
+  assert.equal(await (await find('[data-component="Clock1"]')).getAttribute("transform"),
+    `translate(${saved.positions.Clock1.x},${saved.positions.Clock1.y})`);
+  for (const word of denseTrace) {
+    await click("#step-clock");
+    await state(word);
+  }
+  const result = await testCircuit(saved.id);
+  assert.ok(result.structuredContent?.passed, JSON.stringify(result));
+  assert.equal(result.structuredContent.revision, saved.revision);
+  assert.deepEqual(result.structuredContent.trace.map(({ actual }) => ({ Result1: actual.Result1, Result32: actual.Result32 })), expectedOutputs);
+
+  for (const { id } of [tooManyComponents, tooManyWires]) {
+    await reopen(id);
+    assert.match(await (await find("#status")).getText(), denseLimit);
+    assert.equal(await (await find("#step-clock")).isEnabled(), false);
+    const rejected = await testCircuit(id);
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, denseLimit);
+  }
+});
+
+const measurement = process.env.DENSE_SHEET_MEASURE;
+test("Firefox measures dense-sheet playback", { skip: !measurement, timeout: 120_000 }, async (t) => {
+  assert.ok(measurement === "baseline" || measurement === "target", "choose baseline or target");
+  const target = generateDenseSheet("target");
+  const sheet = measurement === "baseline" ? generateDenseSheet("baseline") : target;
+  // Keep the largest component count and leave room for one eligible wire on both sheets.
+  const workload = { ...sheet, id: randomUUID(), netlist: { ...sheet.netlist, wires: sheet.netlist.wires.slice(0, -1) } };
+  const circuits = { Cap: sheet, Workload: workload, ...(measurement === "baseline" && { Dense: target }) };
+  const directory = await writeDenseWorkspace(t, circuits);
+  const editor = await openSharedEditor(t, directory, { browserZoom: true });
+  const { find, reopen, client } = editor;
+  if (measurement === "baseline") {
+    await reopen(target.id);
+    const message = await (await find("#status")).getText();
+    const oldLimit = /a circuit needs 1–128 components and at most 256 wires/;
+    assert.match(message, oldLimit);
+    const rejected = await client.callTool({ name: "test_circuit", arguments: {
+      id: target.id, input_sequence: [{}], expected_outputs: [{}],
+    } });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, oldLimit);
+    t.diagnostic(`Target rejected in Firefox and MCP: ${message}`);
+  }
+  await measureDensePlayback(t, editor, sheet, workload);
 });

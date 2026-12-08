@@ -102,6 +102,28 @@ test("a stdio client can simulate and show a half adder", { timeout: 15_000 }, a
   }
 });
 
+test("stdio simulates a flat sheet at the component limit with every input set", { timeout: 15_000 }, async (t) => {
+  const client = new Client({ name: "logic-sim-flat-sheet-limit", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [bundledEntry], cwd: tmpdir() }));
+
+  const inputs = Array.from({ length: 255 }, (_, index) => ({ id: `In${index}`, type: "INPUT" }));
+  const circuit = {
+    components: [...inputs, { id: "Last", type: "OUTPUT" }],
+    wires: [{ from: { component: "In254", pin: "out" }, to: { component: "Last", pin: "in" } }],
+  };
+  const input_sequence = [Object.fromEntries(inputs.map(({ id }) => [id, 1]))];
+  const result = await client.callTool({ name: "simulate", arguments: { circuit, input_sequence } });
+  assert.deepEqual(result.structuredContent?.trace, [{ step: 0, outputs: { Last: 1 } }], JSON.stringify(result));
+
+  const { tools } = await client.listTools();
+  for (const name of ["simulate", "show_circuit"]) {
+    const { inputSchema } = tools.find((tool) => tool.name === name);
+    assert.equal(inputSchema.properties.circuit.properties.components.maxItems, 256);
+    assert.equal(inputSchema.properties.circuit.properties.wires.maxItems, 512);
+  }
+});
+
 test("stdio lists, inspects, tests, and rewires a saved circuit after its file is renamed", { timeout: 15_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));

@@ -52,6 +52,8 @@ If **Save changes** reports a conflict, your draft stays on the canvas and survi
 
 Each saved circuit is one UTF-8 JSON file in the circuit workspace with `version`, `id`, `revision`, `netlist`, and `positions`. Format version `1` stores the original flat netlist, including declared initial signals. Version `2` adds linked placements. The browser and companion save circuits with bus components or fixed zero as version `3`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
 
+Each sheet supports up to 256 authored components and 512 wires. The browser editor and saved-circuit tools share these limits. The [dense-sheet example](examples/dense-sheet/) generates a saved circuit at both limits and records the Firefox playback measurements.
+
 ### Place a saved circuit
 
 After pairing the editor, open the component picker and choose a combinational circuit from **Saved circuits**. You can place a circuit that itself contains other saved circuits. The picker hides circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
@@ -128,7 +130,7 @@ A circuit is an object with `components` and `wires` arrays. See the [JSON schem
 | `NOT` | `in` | `out` |
 | `DFF` | `d`, `clk` | `q` |
 
-Signals are the numbers `0` and `1` or the string `"X"`. Undriven pins read `"X"`. INPUT and DFF values start at `"X"` unless the component sets `initial`. CLOCK starts at `0`. Fan-out is allowed. Each input pin accepts one driver, and feedback must pass through a DFF. The netlist accepts up to 128 components and 256 wires.
+Signals are the numbers `0` and `1` or the string `"X"`. Undriven pins read `"X"`. INPUT and DFF values start at `"X"` unless the component sets `initial`. CLOCK starts at `0`. Fan-out is allowed. Each input pin accepts one driver, and feedback must pass through a DFF. The netlist accepts up to 256 components and 512 wires.
 
 - `simulate(circuit, input_sequence)` starts with a fresh circuit. Each entry in the sequence maps INPUT IDs to values and retains omitted inputs. Use an empty object to step without changing the inputs. Each step toggles every CLOCK, settles the gates, samples DFFs simultaneously on known `0 → 1` clock edges, then settles the outputs. Derived rising edges are processed within the same step. If sequential feedback fails to settle after 256 sampling rounds, the tool reports an error. The result is a `trace` array with zero-based `step` numbers and `outputs` maps. The sequence accepts 1–512 steps.
 - `show_circuit(circuit)` opens the interactive SVG view and returns a text summary of initial outputs. Input buttons set an unknown input to `1`, then toggle between `0` and `1`. The **Step clock** control advances CLOCK components. Toggling an input can drive a DFF clock pin without advancing the CLOCK components.

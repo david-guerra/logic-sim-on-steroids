@@ -67,7 +67,7 @@ const signalSequence = {
   maxItems: 512,
   items: {
     type: "object",
-    maxProperties: 128,
+    maxProperties: netlist.properties.components.maxItems,
     propertyNames: { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" },
     additionalProperties: { enum: [0, 1, "X"] },
   },
