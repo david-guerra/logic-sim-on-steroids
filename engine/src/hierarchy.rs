@@ -20,6 +20,41 @@ pub struct ResolvedNetlist {
     definitions: HashMap<String, Sheet>,
 }
 
+#[cfg(target_arch = "wasm32")]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct InspectableNetlist {
+    root: Sheet,
+    root_id: Option<String>,
+    definitions: HashMap<String, serde_json::Value>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl InspectableNetlist {
+    pub(crate) fn problems(self) -> Vec<String> {
+        let netlist = ResolvedNetlist {
+            root: self.root,
+            root_id: self.root_id,
+            // A malformed definition must not prevent inspection of the other branches.
+            definitions: self
+                .definitions
+                .into_iter()
+                .filter_map(|(id, value)| {
+                    serde_json::from_value(value).ok().map(|sheet| (id, sheet))
+                })
+                .collect(),
+        };
+        let mut compiler = netlist.compiler(Some(Vec::new()));
+        let expanded = compiler.expand(&netlist.root);
+        let mut problems = compiler.problems.unwrap();
+        match expanded {
+            Ok(_) => problems.extend(crate::netlist::cycle_problems(&compiler.nodes)),
+            Err(error) => problems.push(error), // Expansion stops at the size limit.
+        }
+        problems
+    }
+}
+
 fn read_definitions<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<HashMap<String, Sheet>, D::Error> {
@@ -96,17 +131,23 @@ struct Compiler<'a> {
     components: usize,
     wires: usize,
     nodes: Vec<ComponentNode>,
+    problems: Option<Vec<String>>,
 }
 
 impl ResolvedNetlist {
-    pub(crate) fn compile(&self) -> Result<Compiled, String> {
-        let mut compiler = Compiler {
+    fn compiler(&self, problems: Option<Vec<String>>) -> Compiler<'_> {
+        Compiler {
             definitions: &self.definitions,
             active: self.root_id.as_deref().into_iter().collect(),
             components: 0,
             wires: 0,
             nodes: Vec::new(),
-        };
+            problems,
+        }
+    }
+
+    pub(crate) fn compile(&self) -> Result<Compiled, String> {
+        let mut compiler = self.compiler(None);
         let root = compiler.expand(&self.root)?;
         let mut ids = HashMap::new();
         let mut pin_outputs = BTreeMap::new();
@@ -124,14 +165,25 @@ impl ResolvedNetlist {
 }
 
 impl<'a> Compiler<'a> {
+    fn report(&mut self, problem: String) -> Result<(), String> {
+        if let Some(problems) = &mut self.problems {
+            problems.push(problem);
+            Ok(())
+        } else {
+            Err(problem)
+        }
+    }
+
     fn frame(
         &mut self,
         sheet: &'a Sheet,
         placement: Option<&'a Placement>,
         path: String,
-    ) -> Result<Frame<'a>, String> {
-        validate_sheet_size(sheet.components.len(), sheet.wires.len())
-            .map_err(|error| format!("{path}{error}"))?;
+    ) -> Result<Option<Frame<'a>>, String> {
+        if let Err(error) = validate_sheet_size(sheet.components.len(), sheet.wires.len()) {
+            self.report(format!("{path}{error}"))?;
+            return Ok(None);
+        }
         self.components += sheet.components.len();
         self.wires += sheet.wires.len();
         if self.wires > MAX_WIRES {
@@ -140,17 +192,20 @@ impl<'a> Compiler<'a> {
         if self.components > MAX_COMPONENTS {
             return Err("expanded circuit exceeds 1,024 components".into());
         }
-        Ok(Frame {
+        Ok(Some(Frame {
             sheet,
             placement,
             path,
             next_part: 0,
             parts: HashMap::new(),
-        })
+        }))
     }
 
     fn expand(&mut self, root: &'a Sheet) -> Result<HashMap<&'a str, PartPins<'a>>, String> {
-        let mut stack = vec![self.frame(root, None, String::new())?];
+        let Some(root) = self.frame(root, None, String::new())? else {
+            return Ok(HashMap::new());
+        };
+        let mut stack = vec![root];
         loop {
             let frame = stack
                 .last_mut()
@@ -174,75 +229,111 @@ impl<'a> Compiler<'a> {
                 Part::Primitive(part) => part.id.as_str(),
                 Part::Linked(part) => part.id.as_str(),
             };
-            validate_id(id).map_err(|error| format!("{}{error}", frame.path))?;
+            if let Err(error) = validate_id(id) {
+                self.report(format!("{}{error}", frame.path))?;
+                continue;
+            }
             let location = format!("{}{id}", frame.path);
             if frame.parts.contains_key(id) {
-                return Err(format!("duplicate component ID {location:?}"));
+                self.report(format!("duplicate component ID {location:?}"))?;
+                continue;
             }
             match part {
                 Part::Primitive(part) => {
-                    let pins = self.primitive(part, location, frame.placement.is_some())?;
-                    frame.parts.insert(id, pins);
+                    match self.primitive(part, location, frame.placement.is_some()) {
+                        Ok(pins) => {
+                            frame.parts.insert(id, pins);
+                        }
+                        Err(error) => self.report(error)?,
+                    }
                 }
                 Part::Linked(placement) => {
                     let id = placement.circuit_id.as_str();
-                    if !self.active.insert(id) {
-                        return Err(format!(
+                    if self.active.contains(id) {
+                        self.report(format!(
                             "recursive subcircuit reference {id:?} at {location}"
-                        ));
+                        ))?;
+                        continue;
                     }
-                    let sheet = self.definitions.get(id).ok_or_else(|| {
-                        format!("missing saved circuit {id:?} for subcircuit {location}")
-                    })?;
-                    stack.push(self.frame(sheet, Some(placement), format!("{location}/"))?);
+                    let Some(sheet) = self.definitions.get(id) else {
+                        self.report(format!(
+                            "missing saved circuit {id:?} for subcircuit {location}"
+                        ))?;
+                        continue;
+                    };
+                    if let Some(child) =
+                        self.frame(sheet, Some(placement), format!("{location}/"))?
+                    {
+                        self.active.insert(id);
+                        stack.push(child);
+                    }
                 }
             }
         }
     }
 
     fn connect(&mut self, frame: &Frame<'_>) -> Result<(), String> {
-        let Frame {
-            sheet, path, parts, ..
-        } = frame;
-        for (index, wire) in sheet.wires.iter().enumerate() {
-            let from = &wire.from;
-            let to = &wire.to;
-            let source = parts
+        for (index, wire) in frame.sheet.wires.iter().enumerate() {
+            self.connect_wire(frame, index, wire)?;
+        }
+        Ok(())
+    }
+
+    fn check_endpoint<T>(&mut self, endpoint: Result<T, String>) -> Result<Option<T>, String> {
+        match endpoint {
+            Ok(pin) => Ok(Some(pin)),
+            Err(error) => {
+                self.report(error)?;
+                Ok(None)
+            }
+        }
+    }
+
+    fn connect_wire(&mut self, frame: &Frame<'_>, index: usize, wire: &Wire) -> Result<(), String> {
+        let Frame { path, parts, .. } = frame;
+        let from = &wire.from;
+        let to = &wire.to;
+        let source = self.check_endpoint(
+            parts
                 .get(from.component.as_str())
                 .ok_or_else(|| {
                     format!(
                         "wire {index} from: unknown component {path}{}",
                         from.component
                     )
-                })?
-                .outputs
-                .get(from.pin.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "wire {index}: invalid output pin {path}{}.{}",
-                        from.component, from.pin
-                    )
-                })?;
-            let &(target, slot) = parts
+                })
+                .and_then(|pins| {
+                    pins.outputs.get(from.pin.as_str()).copied().ok_or_else(|| {
+                        format!(
+                            "wire {index}: invalid output pin {path}{}.{}",
+                            from.component, from.pin
+                        )
+                    })
+                }),
+        )?;
+        let destination = self.check_endpoint(
+            parts
                 .get(to.component.as_str())
-                .ok_or_else(|| {
-                    format!("wire {index} to: unknown component {path}{}", to.component)
-                })?
-                .inputs
-                .get(to.pin.as_str())
-                .ok_or_else(|| {
-                    format!(
-                        "wire {index}: invalid input pin {path}{}.{}",
-                        to.component, to.pin
-                    )
-                })?;
-            if self.nodes[target].sources[slot].replace(*source).is_some() {
-                return Err(format!(
-                    "wire {index}: multiple drivers for {path}{}.{}",
-                    to.component, to.pin
-                ));
-            }
+                .ok_or_else(|| format!("wire {index} to: unknown component {path}{}", to.component))
+                .and_then(|pins| {
+                    pins.inputs.get(to.pin.as_str()).copied().ok_or_else(|| {
+                        format!(
+                            "wire {index}: invalid input pin {path}{}.{}",
+                            to.component, to.pin
+                        )
+                    })
+                }),
+        )?;
+        let (Some(source), Some((target, slot))) = (source, destination) else {
+            return Ok(());
+        };
+        if self.nodes[target].sources[slot].is_some() {
+            return self.report(format!(
+                "wire {index}: multiple drivers for {path}{}.{}",
+                to.component, to.pin
+            ));
         }
+        self.nodes[target].sources[slot] = Some(source);
         Ok(())
     }
 
@@ -298,9 +389,10 @@ impl<'a> Frame<'a> {
         };
         for part in &self.sheet.components {
             if let Part::Primitive(part) = part {
-                let index = self.parts[part.id.as_str()]
-                    .node
-                    .expect("primitive has a simulation node");
+                let Some(index) = self.parts.get(part.id.as_str()).and_then(|pins| pins.node)
+                else {
+                    continue;
+                };
                 match part.kind {
                     Kind::Input => {
                         pins.inputs.insert(part.id.as_str(), (index, 0));

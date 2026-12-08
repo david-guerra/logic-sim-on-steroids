@@ -1,4 +1,4 @@
-use crate::Simulator;
+use crate::{hierarchy::InspectableNetlist, Simulator};
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -20,6 +20,11 @@ impl CircuitSimulator {
         Simulator::from_resolved(hierarchy)
             .map(Self)
             .map_err(|error| JsError::new(&error))
+    }
+
+    pub fn inspect_hierarchy(hierarchy_json: &str) -> Result<String, JsError> {
+        let hierarchy: InspectableNetlist = decode(hierarchy_json, "resolved circuit")?;
+        encode(&hierarchy.problems())
     }
 
     pub fn snapshot(&self) -> Result<String, JsError> {

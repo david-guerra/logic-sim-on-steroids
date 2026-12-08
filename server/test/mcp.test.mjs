@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -281,7 +281,18 @@ test("stdio tests a linked circuit using the current saved child revision", { ti
   const resultWire = rewired.structuredContent.circuit.netlist.wires.find(({ to }) => to.component === "Result");
   assert.deepEqual(resultWire, { from, to });
 
-  await rm(join(workspace, "half-adder.json"));
+  const childPath = join(workspace, "half-adder.json");
+  await writeFile(childPath, JSON.stringify({
+    ...edited, version: 2,
+    netlist: { ...edited.netlist, components: [...edited.netlist.components,
+      { id: "recursive", type: "SUBCIRCUIT", circuitId: parent.id }] },
+    positions: { ...edited.positions, recursive: { x: 100, y: 240 } },
+  }));
+  const recursive = await run(1);
+  assert.equal(recursive.isError, true);
+  assert.match(recursive.content[0].text, /recursive subcircuit reference.*adder\/recursive/);
+
+  await rm(childPath);
   const unavailable = await run(1);
   assert.equal(unavailable.isError, true);
   assert.match(unavailable.content[0].text, /missing saved circuit.*for subcircuit adder/);

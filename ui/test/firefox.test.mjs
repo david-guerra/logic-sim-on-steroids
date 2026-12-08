@@ -563,7 +563,7 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
 
 });
 
-test("Firefox builds, rewires, and refreshes a linked 4-bit adder through MCP", { timeout: 120_000 }, async (t) => {
+test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", { timeout: 120_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -805,6 +805,60 @@ test("Firefox builds, rewires, and refreshes a linked 4-bit adder through MCP", 
     t.diagnostic(`Firefox ${browserVersion}, wire target times in ms: ${samples.map((sample) => sample.toFixed(1)).join(", ")}`);
   }
 
+  await driver.navigate().refresh();
+  await connect();
+  await click("#workspace-close");
+  const leftInputs = ["a0", "a1", "a2", "a3", "Cin"];
+  const rightInputs = ["b0", "b1", "b2", "b3", "SpareCin"];
+  const outputs = ["s0", "s1", "s2", "s3", "Cout"];
+  for (let row = 0; row < outputs.length; row++) {
+    const y = 110 + row * 120;
+    await place("INPUT", leftInputs[row], 100, y);
+    await place("INPUT", rightInputs[row], 255, y);
+    await place("OUTPUT", outputs[row], 920, y);
+  }
+  await driver.actions().move(await point(530, 240)).doubleClick().perform();
+  const adderChoice = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${saved.id}"]`)), 5000);
+  await adderChoice.click();
+  await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+  await type("ripple", Key.ENTER);
+  const exposed = async () => Promise.all((await findAll('[data-component="ripple"] [data-pin]'))
+    .map((element) => element.getAttribute("aria-label")));
+  const inputs = [...leftInputs, ...rightInputs];
+  const pinLabels = [
+    ...inputs.map((id) => `ripple.${id} input pin`), ...outputs.map((id) => `ripple.${id} output pin`),
+  ].sort();
+  assert.deepEqual((await exposed()).sort(), pinLabels);
+  for (const id of inputs) await wire(id, "out", "ripple", id);
+  for (const id of outputs) await wire("ripple", id, id, "in");
+  const nestedWiring = await routes();
+  await click("#workspace-toggle");
+  const nested = await save("Nested adder");
+  assert.equal(nested.version, 2);
+  assert.deepEqual(nested.netlist.components.find(({ id }) => id === "ripple"), {
+    id: "ripple", type: "SUBCIRCUIT", circuitId: saved.id,
+  });
+  await reopen(nested.id);
+  assert.deepEqual((await exposed()).sort(), pinLabels);
+  assert.deepEqual(await routes(), nestedWiring);
+  for (const id of ["a0", "a1", "a2", "b0"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "10000", 5000, "nested 7 + 1 gives 1000 with carry 0");
+  const nestedResult = await client.callTool({ name: "test_circuit", arguments: {
+    id: nested.id, input_sequence: [input_sequence[0], input_sequence[1], { b0: 0, SpareCin: 1 }], expected_outputs,
+  } });
+  assert.ok(!nestedResult.isError, JSON.stringify(nestedResult));
+  assert.deepEqual(nestedResult.structuredContent, {
+    id: nested.id, revision: nested.revision,
+    dependency_revisions: { [saved.id]: updated.revision, [fullAdder.id]: restored.structuredContent.circuit.revision },
+    passed: true, failed_steps: [],
+    trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+
+  await reopen(saved.id);
+  await driver.actions().move(await point(665, 635)).doubleClick().perform();
+  await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
+  assert.equal((await findAll(`#component-picker [data-place="${nested.id}"]`)).length, 0);
+  await type(Key.ESCAPE);
   const externallyChanged = await rewire({
     ...currentEdit, from: { component: "Cin", pin: "out" },
   });

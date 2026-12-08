@@ -261,42 +261,18 @@ impl Compiled {
         ids: HashMap<String, usize>,
         pin_outputs: BTreeMap<String, usize>,
     ) -> Result<Self, String> {
-        let mut outgoing = vec![Vec::new(); nodes.len()];
-        let mut indegree = vec![0; nodes.len()];
-        let mut flip_flops = Vec::new();
-        for (target, node) in nodes.iter().enumerate() {
-            if node.kind == Kind::Dff {
-                flip_flops.push(target);
-            }
-            if node.kind.is_gate() {
-                for &source in node.sources.iter().flatten() {
-                    if nodes[source].kind.is_gate() {
-                        outgoing[source].push(target);
-                        indegree[target] += 1;
-                    }
-                }
-            }
-        }
-
-        let mut ready: VecDeque<_> = (0..nodes.len())
-            .filter(|&index| nodes[index].kind.is_gate() && indegree[index] == 0)
-            .collect();
-        let mut gates = Vec::new();
-        while let Some(index) = ready.pop_front() {
-            gates.push(index);
-            for &next in &outgoing[index] {
-                indegree[next] -= 1;
-                if indegree[next] == 0 {
-                    ready.push_back(next);
-                }
-            }
-        }
-        if let Some(index) = indegree.iter().position(|&count| count > 0) {
+        let (gates, _, remaining) = gate_order(&nodes);
+        if let Some(index) = remaining.iter().position(|&count| count > 0) {
             return Err(format!(
                 "combinational cycle at or upstream of {:?}; feedback must pass through a DFF",
                 nodes[index].id
             ));
         }
+        let flip_flops = nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, node)| (node.kind == Kind::Dff).then_some(index))
+            .collect();
         Ok(Compiled {
             nodes,
             ids,
@@ -305,4 +281,67 @@ impl Compiled {
             pin_outputs,
         })
     }
+}
+
+fn gate_order(nodes: &[ComponentNode]) -> (Vec<usize>, Vec<Vec<usize>>, Vec<usize>) {
+    let mut outgoing = vec![Vec::new(); nodes.len()];
+    let mut indegree = vec![0; nodes.len()];
+    for (target, node) in nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node.kind.is_gate())
+    {
+        for &source in node.sources.iter().flatten() {
+            if nodes[source].kind.is_gate() {
+                outgoing[source].push(target);
+                indegree[target] += 1;
+            }
+        }
+    }
+
+    let mut ready: VecDeque<_> = (0..nodes.len())
+        .filter(|&index| nodes[index].kind.is_gate() && indegree[index] == 0)
+        .collect();
+    let mut gates = Vec::new();
+    while let Some(index) = ready.pop_front() {
+        gates.push(index);
+        for &next in &outgoing[index] {
+            indegree[next] -= 1;
+            if indegree[next] == 0 {
+                ready.push_back(next);
+            }
+        }
+    }
+    (gates, outgoing, indegree)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn cycle_problems(nodes: &[ComponentNode]) -> Vec<String> {
+    let (_, outgoing, remaining) = gate_order(nodes);
+    let mut problems = Vec::new();
+    let mut visited = vec![false; nodes.len()];
+    let mut pending = Vec::new();
+    for start in 0..nodes.len() {
+        if remaining[start] == 0 {
+            continue;
+        }
+        // A node downstream of an existing cycle can still be rewired without adding feedback.
+        visited.fill(false);
+        visited[start] = true;
+        pending.push(start);
+        while let Some(node) = pending.pop() {
+            for &next in &outgoing[node] {
+                if next == start {
+                    problems.push(format!(
+                        "combinational cycle through {:?} to {:?}",
+                        nodes[node].id, nodes[start].id
+                    ));
+                } else if remaining[next] > 0 && !visited[next] {
+                    visited[next] = true;
+                    pending.push(next);
+                }
+            }
+        }
+    }
+    problems
 }

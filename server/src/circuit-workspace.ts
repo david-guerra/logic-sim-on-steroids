@@ -55,6 +55,25 @@ function referencedIds(netlist: AuthoringCircuit) {
   return netlist.components.flatMap((part) => part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
 }
 
+function idsWithDependents(circuits: WorkspaceIndex, roots: string[]) {
+  const parentsByChild = new Map<string, Set<string>>();
+  for (const { circuit } of circuits.values()) {
+    for (const childId of referencedIds(circuit.netlist)) {
+      let parents = parentsByChild.get(childId);
+      if (!parents) {
+        parents = new Set();
+        parentsByChild.set(childId, parents);
+      }
+      parents.add(circuit.id);
+    }
+  }
+  const affected = new Set(roots);
+  for (const id of affected) {
+    for (const parent of parentsByChild.get(id) ?? []) affected.add(parent);
+  }
+  return affected;
+}
+
 function resolveDefinitions(circuitIds: string[], circuits: WorkspaceIndex, rootId?: string) {
   const definitions = new Map<string, CircuitDefinition>();
   const pending = new Set(circuitIds);
@@ -69,51 +88,14 @@ function resolveDefinitions(circuitIds: string[], circuits: WorkspaceIndex, root
   return Object.fromEntries(definitions);
 }
 
-/** Compile the available wiring when missing definitions prevent a complete check. */
-function availableHierarchy({ root, rootId, definitions }: ResolvedCircuit): ResolvedCircuit {
-  function available(netlist: AuthoringCircuit): AuthoringCircuit {
-    const missing = new Set(netlist.components.flatMap((part) =>
-      part.type === "SUBCIRCUIT" && part.circuitId !== rootId && !Object.hasOwn(definitions, part.circuitId)
-        ? [part.id] : []));
-    if (missing.size === 0) return netlist;
-    return {
-      components: netlist.components.filter(({ id }) => !missing.has(id)),
-      wires: netlist.wires.filter(({ from, to }) => !missing.has(from.component) && !missing.has(to.component)),
-    };
-  }
-  return {
-    root: available(root), rootId,
-    definitions: Object.fromEntries(Object.entries(definitions).map(([id, netlist]) => [id, available(netlist)])),
-  };
-}
-
 function hasStatefulParts(netlist: AuthoringCircuit) {
   return netlist.components.some(({ type }) => type === "CLOCK" || type === "DFF");
-}
-
-/** A missing definition elsewhere can prevent the compiler from reaching these placements. */
-function brokenPlacement(dependent: AuthoringCircuit, previous: SavedCircuit, next: SavedCircuit) {
-  const placements = new Set(dependent.components.flatMap((part) =>
-    part.type === "SUBCIRCUIT" && part.circuitId === next.id ? [part.id] : []));
-  if (placements.size === 0) return;
-  if (hasStatefulParts(next.netlist) && !hasStatefulParts(previous.netlist)) {
-    return `subcircuit ${[...placements][0]}: referenced circuits must be combinational`;
-  }
-  const before = new Map(previous.netlist.components.map(({ id, type }) => [id, type]));
-  const after = new Map(next.netlist.components.map(({ id, type }) => [id, type]));
-  for (const [index, { from, to }] of dependent.wires.entries()) {
-    if (placements.has(from.component) && before.get(from.pin) === "OUTPUT" && after.get(from.pin) !== "OUTPUT") {
-      return `wire ${index}: invalid output pin ${from.component}.${from.pin}`;
-    }
-    if (placements.has(to.component) && before.get(to.pin) === "INPUT" && after.get(to.pin) !== "INPUT") {
-      return `wire ${index}: invalid input pin ${to.component}.${to.pin}`;
-    }
-  }
 }
 
 export function openWorkspace(directory: string, validators: {
   flat: (netlist: AuthoringCircuit) => void;
   resolved: (hierarchy: ResolvedCircuit) => void;
+  inspect: (hierarchy: ResolvedCircuit) => string[];
 }) {
   let pendingSave = Promise.resolve();
 
@@ -124,34 +106,34 @@ export function openWorkspace(directory: string, validators: {
     }
   }
 
-  function circuitProblem(circuit: SavedCircuit, circuits: WorkspaceIndex, availableOnly = false) {
+  function circuitProblems(circuit: SavedCircuit, circuits: WorkspaceIndex, inspect = false): string[] {
     try {
       if (circuit.version === 1) validators.flat(circuit.netlist);
       else {
         const definitions = Object.entries(resolveDefinitions(referencedIds(circuit.netlist), circuits, circuit.id));
         const hierarchy = { root: circuit.netlist, rootId: circuit.id,
           definitions: Object.fromEntries(definitions.map(([id, definition]) => [id, definition.netlist])) };
-        validators.resolved(availableOnly ? availableHierarchy(hierarchy) : hierarchy);
+        if (inspect) return validators.inspect(hierarchy);
+        validators.resolved(hierarchy);
       }
+      return [];
     } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+      return [error instanceof Error ? error.message : String(error)];
     }
   }
 
-  function validateDependents(circuits: WorkspaceIndex, committed: WorkspaceIndex, previous: SavedCircuit, next: SavedCircuit) {
-    for (const { name, circuit } of circuits.values()) {
-      if (circuit.id === next.id || !circuit.netlist.components.some((part) =>
-        part.type === "SUBCIRCUIT" && part.circuitId === next.id)) continue;
-      const problem = circuitProblem(circuit, committed);
+  function validateDependents(circuits: WorkspaceIndex, committed: WorkspaceIndex, changedId: string) {
+    const dependents = idsWithDependents(circuits, [changedId]);
+    dependents.delete(changedId);
+    for (const id of dependents) {
+      const { name, circuit } = find(circuits, id);
+      const [problem] = circuitProblems(circuit, committed);
       if (problem === undefined) continue;
-      const before = circuitProblem(circuit, circuits);
-      let newProblem: string | undefined = problem;
-      if (before !== undefined) {
-        const availableProblem = circuitProblem(circuit, committed, true);
-        newProblem = brokenPlacement(circuit.netlist, previous, next)
-          ?? (availableProblem !== undefined && availableProblem !== circuitProblem(circuit, circuits, true)
-            ? availableProblem : undefined);
+      if (circuitProblems(circuit, circuits).length === 0) {
+        throw new WorkspaceError(400, `Saved circuit ${name}: ${problem}`);
       }
+      const before = new Set(circuitProblems(circuit, circuits, true));
+      const newProblem = circuitProblems(circuit, committed, true).find((issue) => !before.has(issue));
       if (newProblem !== undefined) throw new WorkspaceError(400, `Saved circuit ${name}: ${newProblem}`);
     }
   }
@@ -183,7 +165,7 @@ export function openWorkspace(directory: string, validators: {
       }
       if (!circuit) continue;
       // Retain a readable invalid definition for hierarchy diagnostics. A valid file takes precedence.
-      const invalidFlat = circuit.version === 1 && circuitProblem(circuit, circuits) !== undefined;
+      const invalidFlat = circuit.version === 1 && circuitProblems(circuit, circuits).length > 0;
       const existing = circuits.get(circuit.id);
       if (existing && invalidFlat) continue;
       if (existing && !existing.invalidFlat) throw new WorkspaceError(409, `More than one file has circuit ID ${circuit.id}.`);
@@ -239,21 +221,24 @@ export function openWorkspace(directory: string, validators: {
     const circuit: SavedCircuit = contents.netlist.components.some(({ type }) => type === "SUBCIRCUIT")
       ? { version: 2, ...identity, ...contents }
       : { version: 1, ...identity, positions: contents.positions, netlist: contents.netlist as Circuit };
-    const problem = circuitProblem(circuit, circuits);
+    const [problem] = circuitProblems(circuit, circuits);
     if (problem !== undefined) throw new WorkspaceError(400, problem);
-    const previous = circuits.get(circuit.id);
-    if (previous) {
+    if (circuits.has(circuit.id)) {
       const committed = new Map(circuits).set(circuit.id, { filename, name, circuit });
-      validateDependents(circuits, committed, previous.circuit, circuit);
+      validateDependents(circuits, committed, circuit.id);
     }
     await replaceFile(filename, circuit, id === undefined);
     return { saved: { name, circuit } };
   }
 
   async function summaries(rootId?: string, combinationalOnly = false) {
-    return [...(await scan()).values()]
-      .filter(({ circuit, invalidFlat }) => !invalidFlat && (!combinationalOnly || (circuit.id !== rootId
-        && !hasStatefulParts(circuit.netlist))))
+    const circuits = await scan();
+    const excluded = combinationalOnly ? idsWithDependents(circuits, [
+      ...(rootId === undefined ? [] : [rootId]),
+      ...[...circuits.values()].filter(({ circuit }) => hasStatefulParts(circuit.netlist)).map(({ circuit }) => circuit.id),
+    ]) : new Set<string>();
+    return [...circuits.values()]
+      .filter(({ circuit, invalidFlat }) => !invalidFlat && !excluded.has(circuit.id))
       .map(({ name, circuit: { id, revision } }) => ({ name, id, revision }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }

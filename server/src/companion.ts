@@ -53,6 +53,7 @@ export async function startCompanion(workspacePath: string) {
   const workspace = openWorkspace(directory, {
     flat: (netlist) => new CircuitSimulator(JSON.stringify(netlist)).free(),
     resolved: (hierarchy) => CircuitSimulator.from_resolved(JSON.stringify(hierarchy)).free(),
+    inspect: (hierarchy) => JSON.parse(CircuitSimulator.inspect_hierarchy(JSON.stringify(hierarchy))) as string[],
   });
   const code = randomBytes(24).toString("base64url");
   const bearer = Buffer.from(`Bearer ${code}`);
