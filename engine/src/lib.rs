@@ -3,7 +3,7 @@ mod netlist;
 mod simulation;
 
 pub use hierarchy::ResolvedNetlist;
-pub use netlist::{Netlist, Signal};
+pub use netlist::{CircuitValue, Netlist, Signal};
 pub use simulation::{Simulator, Snapshot};
 
 #[cfg(test)]

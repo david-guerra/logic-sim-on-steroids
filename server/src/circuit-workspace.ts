@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { link, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import type { AuthoringCircuit, Circuit, ResolvedCircuit } from "../../engine/types";
+import { usesBusFormat, type AuthoringCircuit, type Circuit, type ResolvedCircuit } from "../../engine/types";
 import type { CircuitDefinition, SavedCircuit, SavedCircuitEntry } from "./companion-protocol";
 
 export const MAX_CIRCUIT_BYTES = 256 * 1024;
@@ -31,7 +31,9 @@ const savedCircuit = z.discriminatedUnion("version", [
       return parsed.success && parsed.data.components.every(({ type }) => type !== "SUBCIRCUIT");
     }),
   }),
-  savedContents.extend({ version: z.literal(2) }),
+  savedContents.extend({ version: z.literal(2), netlist: z.custom<AuthoringCircuit>((value) =>
+    hasNetlistShape(value) && !usesBusFormat(value as AuthoringCircuit)) }),
+  savedContents.extend({ version: z.literal(3) }),
 ]);
 const newCircuit = circuitContents.extend({
   name: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,79}$/, "Use 1–80 letters, numbers, spaces, hyphens or underscores for the name."),
@@ -218,9 +220,11 @@ export function openWorkspace(directory: string, validators: {
 
     validatePositions(contents);
     const identity = { id: id ?? randomUUID(), revision: randomUUID() };
-    const circuit: SavedCircuit = contents.netlist.components.some(({ type }) => type === "SUBCIRCUIT")
-      ? { version: 2, ...identity, ...contents }
-      : { version: 1, ...identity, positions: contents.positions, netlist: contents.netlist as Circuit };
+    const circuit: SavedCircuit = usesBusFormat(contents.netlist)
+      ? { version: 3, ...identity, ...contents }
+      : contents.netlist.components.some(({ type }) => type === "SUBCIRCUIT")
+        ? { version: 2, ...identity, ...contents }
+        : { version: 1, ...identity, positions: contents.positions, netlist: contents.netlist as Circuit };
     const [problem] = circuitProblems(circuit, circuits);
     if (problem !== undefined) throw new WorkspaceError(400, problem);
     if (circuits.has(circuit.id)) {

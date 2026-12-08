@@ -1,5 +1,6 @@
 use crate::netlist::{
-    validate_id, validate_sheet_size, Compiled, Component, ComponentNode, Kind, Signal, Wire,
+    validate_id, validate_sheet_size, CircuitValue, Compiled, Component, ComponentNode, Kind,
+    Signal, Wire,
 };
 use serde::{
     de::{Error, MapAccess, Visitor},
@@ -7,9 +8,14 @@ use serde::{
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::ops::Range;
 
 const MAX_COMPONENTS: usize = 1024;
 const MAX_WIRES: usize = 2048;
+const MAX_SIGNAL_SLOTS: usize = 4096;
+const BIT_PINS: [&str; 8] = [
+    "bit0", "bit1", "bit2", "bit3", "bit4", "bit5", "bit6", "bit7",
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -93,7 +99,47 @@ struct Sheet {
 #[serde(untagged)]
 enum Part {
     Primitive(Component),
+    Bus(BusComponent),
+    Low(LowComponent),
     Linked(Placement),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BusComponent {
+    id: String,
+    #[serde(rename = "type")]
+    kind: BusKind,
+    width: usize,
+    #[serde(default, deserialize_with = "present_value")]
+    initial: Option<CircuitValue>,
+}
+
+fn present_value<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<CircuitValue>, D::Error> {
+    CircuitValue::deserialize(decoder).map(Some)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+enum BusKind {
+    Input,
+    Output,
+    Split,
+    Join,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LowComponent {
+    id: String,
+    #[serde(rename = "type")]
+    _kind: LowKind,
+}
+
+#[derive(Deserialize)]
+enum LowKind {
+    #[serde(rename = "LOW")]
+    Low,
 }
 
 #[derive(Deserialize)]
@@ -112,9 +158,9 @@ enum PlacementKind {
 }
 
 struct PartPins<'a> {
-    node: Option<usize>,
-    inputs: HashMap<&'a str, (usize, usize)>,
-    outputs: HashMap<&'a str, usize>,
+    nodes: Option<Range<usize>>,
+    inputs: HashMap<&'a str, (Range<usize>, usize)>,
+    outputs: HashMap<&'a str, Range<usize>>,
 }
 
 struct Frame<'a> {
@@ -152,11 +198,11 @@ impl ResolvedNetlist {
         let mut ids = HashMap::new();
         let mut pin_outputs = BTreeMap::new();
         for (id, pins) in root {
-            if let Some(node) = pins.node {
-                ids.insert(id.to_owned(), node);
+            if let Some(nodes) = pins.nodes {
+                ids.insert(id.to_owned(), nodes);
             } else {
-                for (pin, node) in pins.outputs {
-                    pin_outputs.insert(format!("{id}.{pin}"), node);
+                for (pin, nodes) in pins.outputs {
+                    pin_outputs.insert(format!("{id}.{pin}"), nodes);
                 }
             }
         }
@@ -227,6 +273,8 @@ impl<'a> Compiler<'a> {
             frame.next_part += 1;
             let id = match part {
                 Part::Primitive(part) => part.id.as_str(),
+                Part::Bus(part) => part.id.as_str(),
+                Part::Low(part) => part.id.as_str(),
                 Part::Linked(part) => part.id.as_str(),
             };
             if let Err(error) = validate_id(id) {
@@ -238,15 +286,11 @@ impl<'a> Compiler<'a> {
                 self.report(format!("duplicate component ID {location:?}"))?;
                 continue;
             }
-            match part {
-                Part::Primitive(part) => {
-                    match self.primitive(part, location, frame.placement.is_some()) {
-                        Ok(pins) => {
-                            frame.parts.insert(id, pins);
-                        }
-                        Err(error) => self.report(error)?,
-                    }
-                }
+            let linked = frame.placement.is_some();
+            let pins = match part {
+                Part::Primitive(part) => self.primitive(part.kind, part.initial, location, linked),
+                Part::Bus(part) => self.bus(part, location, linked),
+                Part::Low(_) => self.primitive(Kind::Low, None, location, linked),
                 Part::Linked(placement) => {
                     let id = placement.circuit_id.as_str();
                     if self.active.contains(id) {
@@ -267,7 +311,14 @@ impl<'a> Compiler<'a> {
                         self.active.insert(id);
                         stack.push(child);
                     }
+                    continue;
                 }
+            };
+            match pins {
+                Ok(pins) => {
+                    frame.parts.insert(id, pins);
+                }
+                Err(error) => self.report(error)?,
             }
         }
     }
@@ -303,7 +354,7 @@ impl<'a> Compiler<'a> {
                     )
                 })
                 .and_then(|pins| {
-                    pins.outputs.get(from.pin.as_str()).copied().ok_or_else(|| {
+                    pins.outputs.get(from.pin.as_str()).cloned().ok_or_else(|| {
                         format!(
                             "wire {index}: invalid output pin {path}{}.{}",
                             from.component, from.pin
@@ -316,7 +367,7 @@ impl<'a> Compiler<'a> {
                 .get(to.component.as_str())
                 .ok_or_else(|| format!("wire {index} to: unknown component {path}{}", to.component))
                 .and_then(|pins| {
-                    pins.inputs.get(to.pin.as_str()).copied().ok_or_else(|| {
+                    pins.inputs.get(to.pin.as_str()).cloned().ok_or_else(|| {
                         format!(
                             "wire {index}: invalid input pin {path}{}.{}",
                             to.component, to.pin
@@ -327,25 +378,42 @@ impl<'a> Compiler<'a> {
         let (Some(source), Some((target, slot))) = (source, destination) else {
             return Ok(());
         };
-        if self.nodes[target].sources[slot].is_some() {
+        if source.len() != target.len() {
+            return self.report(format!(
+                "wire {index}: width mismatch from {path}{}.{} ({} bits) to {path}{}.{} ({} bits)",
+                from.component,
+                from.pin,
+                source.len(),
+                to.component,
+                to.pin,
+                target.len()
+            ));
+        }
+        if target
+            .clone()
+            .any(|index| self.nodes[index].sources[slot].is_some())
+        {
             return self.report(format!(
                 "wire {index}: multiple drivers for {path}{}.{}",
                 to.component, to.pin
             ));
         }
-        self.nodes[target].sources[slot] = Some(source);
+        for (target, source) in target.zip(source) {
+            self.nodes[target].sources[slot] = Some(source);
+        }
         Ok(())
     }
 
     fn primitive(
         &mut self,
-        part: &Component,
+        kind: Kind,
+        initial: Option<Signal>,
         location: String,
         linked: bool,
     ) -> Result<PartPins<'a>, String> {
         let index = self.nodes.len();
-        let kind = part.kind;
-        let mut node = ComponentNode::new(location, kind, part.initial)?;
+        self.check_slot_budget(1)?;
+        let mut node = ComponentNode::new(location, kind, initial)?;
         if linked {
             match kind {
                 Kind::Clock | Kind::Dff => {
@@ -364,44 +432,120 @@ impl<'a> Compiler<'a> {
         }
         self.nodes.push(node);
         Ok(PartPins {
-            node: Some(index),
+            nodes: Some(index..index + 1),
             inputs: kind
                 .input_pins()
                 .iter()
                 .enumerate()
-                .map(|(slot, &pin)| (pin, (index, slot)))
+                .map(|(slot, &pin)| (pin, (index..index + 1, slot)))
                 .collect(),
             outputs: kind
                 .output_pin()
-                .map(|pin| (pin, index))
+                .map(|pin| (pin, index..index + 1))
                 .into_iter()
                 .collect(),
         })
+    }
+
+    fn check_slot_budget(&self, width: usize) -> Result<(), String> {
+        if self.nodes.len() + width > MAX_SIGNAL_SLOTS {
+            return Err("expanded circuit exceeds 4,096 signal slots".into());
+        }
+        Ok(())
+    }
+
+    fn bus(
+        &mut self,
+        part: &BusComponent,
+        location: String,
+        linked: bool,
+    ) -> Result<PartPins<'a>, String> {
+        let width = part.width;
+        if !(2..=BIT_PINS.len()).contains(&width) {
+            return Err(format!(
+                "component {location:?}: bus width must be 2 through 8 bits"
+            ));
+        }
+        self.check_slot_budget(width)?;
+        let initial = match &part.initial {
+            Some(value) if part.kind == BusKind::Input => value
+                .bits(width)
+                .map_err(|error| format!("component {location:?}: {error}"))?,
+            Some(_) => {
+                return Err(format!(
+                    "component {location:?}: only INPUT supports an initial bus value"
+                ))
+            }
+            None => vec![Signal::Unknown; width],
+        };
+        let kind = match (part.kind, linked) {
+            (BusKind::Input, false) => Kind::Input,
+            (BusKind::Output, false) => Kind::Output,
+            _ => Kind::PassThrough,
+        };
+        let start = self.nodes.len();
+        let group = start..start + width;
+        for (bit, value) in initial.into_iter().enumerate() {
+            let initial = (kind == Kind::Input).then_some(value);
+            self.nodes.push(ComponentNode::new(
+                format!("{location}[{bit}]"),
+                kind,
+                initial,
+            )?);
+        }
+        let mut pins = PartPins {
+            nodes: None,
+            inputs: HashMap::new(),
+            outputs: HashMap::new(),
+        };
+        match part.kind {
+            BusKind::Input => {
+                pins.nodes = Some(group.clone());
+                pins.outputs.insert("out", group);
+            }
+            BusKind::Output => {
+                pins.nodes = Some(group.clone());
+                pins.inputs.insert("in", (group, 0));
+            }
+            BusKind::Split => {
+                pins.inputs.insert("in", (group.clone(), 0));
+                for (index, name) in group.zip(BIT_PINS) {
+                    pins.outputs.insert(name, index..index + 1);
+                }
+            }
+            BusKind::Join => {
+                for (index, name) in group.clone().zip(BIT_PINS) {
+                    pins.inputs.insert(name, (index..index + 1, 0));
+                }
+                pins.outputs.insert("out", group);
+            }
+        }
+        Ok(pins)
     }
 }
 
 impl<'a> Frame<'a> {
     fn boundary_pins(&self) -> PartPins<'a> {
         let mut pins = PartPins {
-            node: None,
+            nodes: None,
             inputs: HashMap::new(),
             outputs: HashMap::new(),
         };
         for part in &self.sheet.components {
-            if let Part::Primitive(part) = part {
-                let Some(index) = self.parts.get(part.id.as_str()).and_then(|pins| pins.node)
-                else {
-                    continue;
-                };
-                match part.kind {
-                    Kind::Input => {
-                        pins.inputs.insert(part.id.as_str(), (index, 0));
-                    }
-                    Kind::Output => {
-                        pins.outputs.insert(part.id.as_str(), index);
-                    }
-                    _ => {}
-                }
+            let (id, input) = match part {
+                Part::Primitive(part) if part.kind == Kind::Input => (part.id.as_str(), true),
+                Part::Primitive(part) if part.kind == Kind::Output => (part.id.as_str(), false),
+                Part::Bus(part) if part.kind == BusKind::Input => (part.id.as_str(), true),
+                Part::Bus(part) if part.kind == BusKind::Output => (part.id.as_str(), false),
+                _ => continue,
+            };
+            let Some(nodes) = self.parts.get(id).and_then(|pins| pins.nodes.clone()) else {
+                continue;
+            };
+            if input {
+                pins.inputs.insert(id, (nodes, 0));
+            } else {
+                pins.outputs.insert(id, nodes);
             }
         }
         pins

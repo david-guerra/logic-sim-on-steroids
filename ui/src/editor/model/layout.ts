@@ -2,7 +2,7 @@ import type { AuthoringComponent } from "../../../../engine/types";
 import type { Point } from "../../circuit-pins";
 import { PINS } from "../../circuit-pins";
 import { findComponent, type Draft, type PinRef } from "./circuit-edits";
-import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "./subcircuit-pins";
+import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 export type { Point };
 
@@ -24,7 +24,9 @@ export const HANDLE_TOP = -43;
 export function canDrawDraft({ netlist: { components, wires }, positions }: Draft): boolean {
   const parts = new Map(components.map((part) => [part.id, part]));
   if (parts.size !== components.length || components.some((part) => !positions.has(part.id)
-    || (part.type !== "SUBCIRCUIT" && !Object.hasOwn(PINS, part.type)))) return false;
+    || ("width" in part && !validBusWidth(part.width))
+    || (part.type !== "SUBCIRCUIT" && part.type !== "LOW" && !Object.hasOwn(PINS, part.type)
+      && part.type !== "SPLIT" && part.type !== "JOIN"))) return false;
   const drawable = ({ component, pin }: PinRef, direction: PinDescriptor["direction"]) => {
     const part = parts.get(component);
     return part && (part.type === "SUBCIRCUIT"
@@ -55,7 +57,7 @@ export function canvasSize(draft: Draft, definitions: Definitions, viewport: Siz
   let bottom = MIN_CANVAS.height;
   for (const part of draft.netlist.components) {
     const { x, y } = draft.positions.get(part.id)!;
-    const pins = part.type === "SUBCIRCUIT"
+    const pins = part.type === "SUBCIRCUIT" || part.type === "SPLIT" || part.type === "JOIN"
       ? pinsFor(part, definitionOf(part, definitions), paused ? draft.netlist.wires : undefined) : [];
     right = Math.max(right, x + (part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH + 72 : 180));
     bottom = Math.max(bottom, y + 90, ...pins.map(({ offset }) => y + offset.y + 48));

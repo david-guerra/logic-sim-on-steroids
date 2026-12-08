@@ -1,4 +1,4 @@
-import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, Kind, Signal, Signals } from "../../../../engine/types";
+import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Kind } from "../../../../engine/types";
 import { signalFromLevel, UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, pinKey, removeComponent, renameComponent,
@@ -6,7 +6,10 @@ import {
 } from "./circuit-edits";
 import { createCommandQueue, type Follow } from "./command-queue";
 import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
-import { definitionOf, pinsFor, type Definitions, type PinDescriptor } from "./subcircuit-pins";
+import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
+
+const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
+const busValueError = (width: number) => `Enter ${width} bits using 0, 1, or X.`;
 
 /** A pin a pending wire could end on, with the engine's reason for rejecting it, or null when it is valid. */
 export interface WireTarget {
@@ -83,11 +86,24 @@ export interface EditorState extends DefinitionContext {
 
 /** The level carried by this output pin. */
 export function outputLevel(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef) {
-  return part.type === "SUBCIRCUIT" ? levels.pins[pinKey(pin)] : levels.components[index];
+  return part.type === "SUBCIRCUIT" || part.type === "SPLIT" || part.type === "JOIN"
+    ? levels.pins[pinKey(pin)] : levels.components[index];
+}
+
+export function componentValue(levels: Levels, part: AuthoringComponent, index: number): CircuitValue {
+  if (!("width" in part)) return signalFromLevel(levels.components[index]);
+  const value = part.type === "JOIN" ? levels.buses?.pins[`${part.id}.out`] : levels.buses?.components[part.id];
+  return typeof value === "string" ? value : "X".repeat(part.width);
+}
+
+export function outputValue(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef, width = 1): CircuitValue {
+  if (width === 1) return signalFromLevel(outputLevel(levels, part, index, pin));
+  if (part.type === "INPUT") return componentValue(levels, part, index);
+  return levels.buses?.pins[pinKey(pin)] ?? "X".repeat(width);
 }
 
 /** A sentence for the status line describing what the user can do next. */
-export function statusText({ draft, levels, interaction, selection, announcement, simulationProblem }: EditorState): string {
+export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem }: EditorState): string {
   if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
@@ -96,8 +112,9 @@ export function statusText({ draft, levels, interaction, selection, announcement
   if (selection?.kind === "wire") {
     const { from } = selection.wire;
     const index = draft.netlist.components.findIndex(({ id }) => id === from.component);
-    const level = outputLevel(levels, draft.netlist.components[index], index, from);
-    return `${pinKey(from)} → ${wireKey(selection.wire)} carries ${signalFromLevel(level)}.`;
+    const part = draft.netlist.components[index];
+    const width = pinsFor(part, definitionOf(part, definitions)).find(({ id, direction }) => id === from.pin && direction === "output")?.width;
+    return `${pinKey(from)} → ${wireKey(selection.wire)} carries ${outputValue(levels, part, index, from, width)}.`;
   }
   if (selection?.kind === "component") return `${selection.id} selected.`;
   if (draft.netlist.components.length === 0) return "Double-click the canvas or press A to add a component.";
@@ -117,7 +134,7 @@ export interface EditorModel {
   /** Calls `listener` after every change to the state. Returns a function that stops the calls. */
   subscribe(listener: () => void): () => void;
   /** The signal on a component's output, or X when the component is unknown. */
-  signalOf(id: string): Signal;
+  signalOf(id: string): CircuitValue;
   /** Resolves once every command issued so far has finished and the engine has answered every question. */
   settled(): Promise<void>;
   /** Opens a saved draft in a fresh simulation and starts a new edit history. */
@@ -140,7 +157,8 @@ export interface EditorModel {
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
   /** Places a component of `kind` where the picker opened, then opens its ID for editing. */
-  place(kind: Kind): Promise<void>;
+  place(kind: Kind | "LOW"): Promise<void>;
+  placeBus(kind: BusComponent["type"], width: number): Promise<void>;
   /** Places a saved circuit using the definitions resolved for this draft. */
   placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string): Promise<void>;
 
@@ -183,7 +201,9 @@ export interface EditorModel {
   /** Flips an INPUT between 0 and 1. An unknown input becomes 1. */
   toggleInput(id: string): Promise<void>;
   /** Changes the declared initial signal of an INPUT or DFF and records the edit. */
-  setInitial(id: string, initial: Signal): Promise<void>;
+  setInitial(id: string, initial: CircuitValue): Promise<void>;
+  setInputValue(id: string, value: string): Promise<void>;
+  setWidth(id: string, width: number): Promise<void>;
   /** Toggles every CLOCK once and settles the running circuit. */
   stepClock(): Promise<void>;
   /** Starts a fresh simulation from the draft's declared signals. */
@@ -210,6 +230,7 @@ interface Step {
   before: Draft;
   after: Draft;
   renamed?: Rename;
+  busInitialOnly?: true;
 }
 
 const followPin = (follow: Follow, pin: PinRef): PinRef => ({ ...pin, component: follow(pin.component) });
@@ -240,7 +261,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   let draftVersion = 0;
   let refreshRequests = 0;
   /** Keep live inputs available for repair while the paused canvas displays unknown values. */
-  let pausedInputs: Signals | undefined;
+  let pausedInputs: CircuitValues | undefined;
 
   function update(changes: Partial<EditorState>) {
     if (changes.draft) draftVersion++;
@@ -259,14 +280,16 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     }
   }
 
-  function carriedInputs(next: AuthoringCircuit, renamed?: Rename): Signals {
+  function carriedInputs(next: AuthoringCircuit, renamed?: Rename): CircuitValues {
     const previous = new Map(state.draft.netlist.components.map((part, index) => [part.id, { part, index }]));
     return Object.fromEntries(next.components.flatMap((part) => {
       if (part.type !== "INPUT") return [];
       const { id, initial } = part;
       const before = previous.get(id === renamed?.to ? renamed.from : id);
-      if (before?.part.type !== "INPUT" || before.part.initial !== initial) return [];
-      const live = pausedInputs ? pausedInputs[before.part.id] : signalFromLevel(state.levels.components[before.index]);
+      if (before?.part.type !== "INPUT" || before.part.initial !== initial
+        || ("width" in before.part ? before.part.width : 1) !== ("width" in part ? part.width : 1)) return [];
+      const live = pausedInputs ? (Object.hasOwn(pausedInputs, before.part.id) ? pausedInputs[before.part.id] : undefined)
+        : componentValue(state.levels, before.part, before.index);
       return live === undefined ? [] : [[id, live]];
     }));
   }
@@ -274,7 +297,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   async function simulateDraft(
     netlist: AuthoringCircuit,
     context: DefinitionContext,
-    inputs: Signals,
+    inputs: CircuitValues,
     { allowPaused = false, preserveRun = false } = {},
   ): Promise<Pick<EditorState, "levels" | "simulationProblem">> {
     const resolution = resolvedFor(netlist, context);
@@ -296,7 +319,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
 
   function resolvedFor(netlist: AuthoringCircuit, { definitions, rootId }: DefinitionContext): Resolution | undefined {
     const reachable = new Set(linkedCircuitIds(netlist));
-    if (reachable.size === 0) return;
+    if (reachable.size === 0 && !usesBusFormat(netlist)) return;
     const used = new Map<string, AuthoringCircuit>();
     for (const id of reachable) {
       if (id === rootId || !Object.hasOwn(definitions, id)) continue;
@@ -394,10 +417,14 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     if (!step) return;
     update({ interaction: { kind: "idle" } });
     const renamed = step.renamed && (side === "after" ? step.renamed : { from: step.renamed.to, to: step.renamed.from });
-    const reason = await applyDraft(step[side], renamed, state, true);
-    if (reason !== null) {
-      notify(`The editor could not ${side === "before" ? "undo" : "redo"} the last change: ${reason}`, { x: 24, y: 24 });
-      return;
+    if (step.busInitialOnly) {
+      update({ draft: step[side] });
+    } else {
+      const reason = await applyDraft(step[side], renamed, state, true);
+      if (reason !== null) {
+        notify(`The editor could not ${side === "before" ? "undo" : "redo"} the last change: ${reason}`, { x: 24, y: 24 });
+        return;
+      }
     }
     to.push(from.pop()!);
     naming = undefined;
@@ -606,7 +633,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     signalOf(id) {
       const index = state.draft.netlist.components.findIndex((part) => part.id === id);
-      return signalFromLevel(index === -1 ? undefined : state.levels.components[index]);
+      return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index], index);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
     openDraft(draft, context = { definitions: {} }) {
@@ -681,7 +708,16 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run(() => {
         if (state.interaction.kind !== "picking") return;
         const id = defaultId(state.draft, kind);
-        const part = kind === "INPUT" ? { id, type: kind, initial: 0 as const } : { id, type: kind };
+        const part: AuthoringComponent = kind === "LOW" ? { id, type: kind }
+          : kind === "INPUT" ? { id, type: kind, initial: 0 } : { id, type: kind };
+        return placePart(part, state.interaction.at);
+      });
+    },
+    placeBus(kind, width) {
+      return run(() => {
+        if (state.interaction.kind !== "picking" || !validBusWidth(width)) return;
+        const id = defaultId(state.draft, kind);
+        const part = kind === "INPUT" ? { id, type: kind, width, initial: "0".repeat(width) } : { id, type: kind, width };
         return placePart(part, state.interaction.at);
       });
     },
@@ -797,7 +833,8 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run((follow) => {
         const current = follow(id);
         const index = state.draft.netlist.components.findIndex((part) => part.id === current);
-        if (state.draft.netlist.components[index]?.type !== "INPUT") return;
+        const part = state.draft.netlist.components[index];
+        if (part?.type !== "INPUT" || "width" in part) return;
         const next = state.levels.components[index] === 1 ? 0 : 1;
         return simulate(() => engine.setInputs({ [current]: next }), `${current} is ${next}.`, `Could not toggle ${current}`);
       });
@@ -807,9 +844,54 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const { draft } = state;
         const part = findComponent(draft, follow(id));
         if (!part || (part.type !== "INPUT" && part.type !== "DFF") || part.initial === initial) return;
-        const components = draft.netlist.components.map((candidate) => candidate === part ? { ...part, initial } : candidate);
+        const at = belowNameField(part.id);
+        let replacement: AuthoringComponent;
+        if ("width" in part) {
+          if (typeof initial !== "string" || !validBusValue(initial, part.width)) {
+            notify(busValueError(part.width), at);
+            return;
+          }
+          replacement = { ...part, initial };
+        } else {
+          if (initial !== 0 && initial !== 1 && initial !== "X") return;
+          replacement = { ...part, initial };
+        }
+        const components = draft.netlist.components.map((candidate) => candidate === part ? replacement : candidate);
+        const next = { ...draft, netlist: { ...draft.netlist, components } };
+        if ("width" in part) {
+          update({ draft: next });
+          record({ before: draft, after: next, busInitialOnly: true });
+          return;
+        }
+        const reason = await commit(next);
+        if (reason !== null) notify(reason, at);
+      }));
+    },
+    setInputValue(id, value) {
+      return run((follow) => {
+        const part = findComponent(state.draft, follow(id));
+        if (part?.type !== "INPUT" || !("width" in part)) return;
+        if (!validBusValue(value, part.width)) {
+          notify(busValueError(part.width), belowNameField(part.id));
+          return;
+        }
+        return simulate(() => engine.setInputs({ [part.id]: value }), `${part.id} is ${value}.`, `Could not set ${part.id}`);
+      });
+    },
+    setWidth(id, width) {
+      return run((follow) => afterRename(async () => {
+        const { draft } = state;
+        const part = findComponent(draft, follow(id));
+        if (!part || !("width" in part) || part.width === width || !validBusWidth(width)) return;
+        const at = belowNameField(part.id);
+        if (draft.netlist.wires.some(({ from, to }) => from.component === part.id || to.component === part.id)) {
+          notify("Disconnect the component’s wires before changing its width.", at);
+          return;
+        }
+        const replacement = part.type === "INPUT" ? { ...part, width, initial: "0".repeat(width) } : { ...part, width };
+        const components = draft.netlist.components.map((candidate) => candidate === part ? replacement : candidate);
         const reason = await commit({ ...draft, netlist: { ...draft.netlist, components } });
-        if (reason !== null) notify(reason, belowNameField(part.id));
+        if (reason !== null) notify(reason, at);
       }));
     },
     stepClock() {

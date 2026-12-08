@@ -1,5 +1,7 @@
 export type Signal = 0 | 1 | "X";
 export type Signals = Record<string, Signal>;
+export type CircuitValue = Signal | string;
+export type CircuitValues = Record<string, CircuitValue>;
 export type Kind = "INPUT" | "OUTPUT" | "AND" | "OR" | "NOT" | "XOR" | "NAND" | "NOR" | "DFF" | "CLOCK";
 
 export interface Component {
@@ -34,7 +36,15 @@ export interface SubcircuitPlacement {
   circuitId: string;
 }
 
-export type AuthoringComponent = Component | SubcircuitPlacement;
+export type BusComponent =
+  | { id: string; type: "INPUT"; width: number; initial?: string }
+  | { id: string; type: "OUTPUT" | "SPLIT" | "JOIN"; width: number };
+
+export type AuthoringComponent = Component | SubcircuitPlacement | BusComponent | { id: string; type: "LOW" };
+
+export function usesBusFormat({ components }: AuthoringCircuit): boolean {
+  return components.some((part) => "width" in part || ["SPLIT", "JOIN", "LOW"].includes(part.type));
+}
 
 export interface AuthoringCircuit {
   components: AuthoringComponent[];
@@ -47,8 +57,10 @@ export interface ResolvedCircuit {
   definitions: Record<string, AuthoringCircuit>;
 }
 
-export interface Snapshot {
-  outputs: Signals;
-  pin_signals?: Signals;
-  signals: Signals;
+export interface Snapshot<Value = Signal> {
+  outputs: Record<string, Value>;
+  pin_signals?: Record<string, Value>;
+  signals: Record<string, Value>;
 }
+
+export type AuthoredSnapshot = Snapshot<CircuitValue>;

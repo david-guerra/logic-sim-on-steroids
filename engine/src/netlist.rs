@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ops::Range;
 
 pub(crate) const MAX_SHEET_COMPONENTS: usize = 128;
 pub(crate) const MAX_SHEET_WIRES: usize = 256;
@@ -43,6 +44,33 @@ impl From<Signal> for SignalValue {
     }
 }
 
+/// A named value in an authored circuit. Bus strings put the most significant bit first.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(untagged)]
+pub enum CircuitValue {
+    Bit(Signal),
+    Bus(String),
+}
+
+impl CircuitValue {
+    pub(crate) fn bits(&self, width: usize) -> Result<Vec<Signal>, String> {
+        match self {
+            Self::Bit(bit) if width == 1 => Ok(vec![*bit]),
+            Self::Bus(bits) if width > 1 && bits.len() == width => bits
+                .bytes()
+                .rev()
+                .map(|bit| match bit {
+                    b'0' => Ok(Signal::Zero),
+                    b'1' => Ok(Signal::One),
+                    b'X' => Ok(Signal::Unknown),
+                    _ => Err(format!("expected a {width}-bit value using 0, 1, or X")),
+                })
+                .collect(),
+            _ => Err(format!("expected a {width}-bit value")),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum Kind {
@@ -58,12 +86,14 @@ pub(crate) enum Kind {
     Clock,
     #[serde(skip)]
     PassThrough,
+    #[serde(skip)]
+    Low,
 }
 
 impl Kind {
     pub(crate) fn input_pins(self) -> &'static [&'static str] {
         match self {
-            Self::Input | Self::Clock => &[],
+            Self::Input | Self::Clock | Self::Low => &[],
             Self::Not | Self::Output | Self::PassThrough => &["in"],
             Self::Dff => &["d", "clk"],
             _ => &["a", "b"],
@@ -138,10 +168,10 @@ pub(crate) struct ComponentNode {
 
 pub(crate) struct Compiled {
     pub nodes: Vec<ComponentNode>,
-    pub ids: HashMap<String, usize>,
+    pub ids: HashMap<String, Range<usize>>,
     pub gates: Vec<usize>,
     pub flip_flops: Vec<usize>,
-    pub pin_outputs: BTreeMap<String, usize>,
+    pub pin_outputs: BTreeMap<String, Range<usize>>,
 }
 
 pub(crate) fn validate_id(id: &str) -> Result<(), String> {
@@ -170,7 +200,7 @@ impl ComponentNode {
                 "component {id:?}: only INPUT and DFF support initial"
             ));
         }
-        let default = if kind == Kind::Clock {
+        let default = if matches!(kind, Kind::Clock | Kind::Low) {
             Signal::Zero
         } else {
             Signal::Unknown
@@ -229,7 +259,13 @@ impl Netlist {
                 ));
             }
         }
-        Compiled::new(nodes, ids, BTreeMap::new())
+        Compiled::new(
+            nodes,
+            ids.into_iter()
+                .map(|(id, index)| (id, index..index + 1))
+                .collect(),
+            BTreeMap::new(),
+        )
     }
 }
 
@@ -247,19 +283,34 @@ impl Compiled {
                             == candidate.sources.map(|source| source.map(|i| &other.nodes[i].id))
                 })
             })
+            && self.ids.len() == other.ids.len()
+            && self.ids.iter().all(|(id, nodes)| {
+                other
+                    .ids
+                    .get(id)
+                    .is_some_and(|candidate| self.same_slots(nodes, other, candidate))
+            })
             && self.pin_outputs.len() == other.pin_outputs.len()
-            && self.pin_outputs.iter().all(|(pin, &index)| {
+            && self.pin_outputs.iter().all(|(pin, nodes)| {
                 other
                     .pin_outputs
                     .get(pin)
-                    .is_some_and(|&candidate| self.nodes[index].id == other.nodes[candidate].id)
+                    .is_some_and(|candidate| self.same_slots(nodes, other, candidate))
             })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn same_slots(&self, slots: &Range<usize>, other: &Self, other_slots: &Range<usize>) -> bool {
+        slots
+            .clone()
+            .map(|i| &self.nodes[i].id)
+            .eq(other_slots.clone().map(|i| &other.nodes[i].id))
     }
 
     pub(crate) fn new(
         nodes: Vec<ComponentNode>,
-        ids: HashMap<String, usize>,
-        pin_outputs: BTreeMap<String, usize>,
+        ids: HashMap<String, Range<usize>>,
+        pin_outputs: BTreeMap<String, Range<usize>>,
     ) -> Result<Self, String> {
         let (gates, _, remaining) = gate_order(&nodes);
         if let Some(index) = remaining.iter().position(|&count| count > 0) {

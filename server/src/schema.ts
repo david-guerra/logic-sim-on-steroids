@@ -1,6 +1,6 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import netlist from "../../engine/circuit.schema.json";
-import type { AuthoringWire, Circuit, Signals } from "../../engine/types";
+import type { AuthoringWire, Circuit, CircuitValues, Signals } from "../../engine/types";
 
 const circuit = {
   title: netlist.title,
@@ -85,16 +85,29 @@ export const simulateSchema = fromJsonSchema<{ circuit: Circuit; input_sequence:
   properties: { circuit, input_sequence: inputSequence },
 });
 
-export const testCircuitSchema = fromJsonSchema<{ id: string; input_sequence: Signals[]; expected_outputs: Signals[] }>({
+const savedValueSequence = {
+  ...signalSequence,
+  items: {
+    ...signalSequence.items,
+    additionalProperties: {
+      anyOf: [signalSequence.items.additionalProperties, { type: "string", pattern: "^[01X]{2,8}$" }],
+    },
+  },
+};
+
+export const testCircuitSchema = fromJsonSchema<{ id: string; input_sequence: CircuitValues[]; expected_outputs: CircuitValues[] }>({
   type: "object",
   additionalProperties: false,
   required: ["id", "input_sequence", "expected_outputs"],
   properties: {
     id: circuitId,
-    input_sequence: inputSequence,
+    input_sequence: {
+      ...savedValueSequence,
+      description: "One INPUT value map per step. Use 0, 1, or X for a single bit and a string such as 10X0 for a four-bit input.",
+    },
     expected_outputs: {
-      ...signalSequence,
-      description: "One OUTPUT ID to expected signal map per input step. Omit an OUTPUT to skip checking it in that step.",
+      ...savedValueSequence,
+      description: "One expected OUTPUT value map per step, using the same single-bit or bus values as inputs. Omit an OUTPUT to skip it.",
     },
   },
 });

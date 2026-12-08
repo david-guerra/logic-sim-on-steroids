@@ -182,3 +182,164 @@ fn deeply_nested_placements_use_the_same_expansion_limit() {
         .unwrap();
     assert!(error.contains("1,024 components"), "{error}");
 }
+
+#[test]
+fn direct_bus_preserves_bit_order_and_unknowns() {
+    let sheet = json!({
+        "components": [
+            {"id":"a", "type":"INPUT", "width":4, "initial":"10X0"},
+            {"id":"result", "type":"OUTPUT", "width":4}
+        ],
+        "wires": [wire("a", "out", "result", "in")]
+    });
+    let sim = Simulator::from_resolved(
+        serde_json::from_value(json!({
+            "root": sheet, "definitions": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(sim.snapshot_values().outputs).unwrap(),
+        json!({"result":"10X0"})
+    );
+}
+
+#[test]
+fn invalid_bus_update_is_atomic() {
+    let mut sim = Simulator::from_resolved(
+        serde_json::from_value(json!({
+            "root": { "components": [
+                {"id":"a", "type":"INPUT", "width":4, "initial":"0000"},
+                {"id":"b", "type":"INPUT", "initial":0},
+                {"id":"clk", "type":"CLOCK"},
+                {"id":"result", "type":"OUTPUT", "width":4}
+            ], "wires":[wire("a", "out", "result", "in")] }, "definitions": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let update = |values| serde_json::from_value(values).unwrap();
+    assert!(sim
+        .update_values(&update(json!({"a":"101", "b":1})), true)
+        .unwrap_err()
+        .contains("4-bit"));
+    assert_eq!(
+        serde_json::to_value(sim.snapshot_values().signals).unwrap(),
+        json!({"a":"0000", "b":0, "clk":0, "result":"0000"})
+    );
+    assert_eq!(
+        serde_json::to_value(
+            sim.update_values(&update(json!({"a":"0111", "b":1})), true)
+                .unwrap()
+                .outputs
+        )
+        .unwrap(),
+        json!({"result":"0111"})
+    );
+}
+
+#[test]
+fn split_join_maps_low_bit_to_bit0_and_keeps_unknowns_per_bit() {
+    let mut wires = vec![
+        wire("source", "out", "split", "in"),
+        wire("join", "out", "result", "in"),
+    ];
+    for (from, to) in [("bit0", "bit3"), ("bit1", "bit1"), ("bit2", "bit2")] {
+        wires.push(wire("split", from, "join", to));
+    }
+    let sim = Simulator::from_resolved(
+        serde_json::from_value(json!({
+            "root": { "components": [
+                {"id":"source", "type":"INPUT", "width":4, "initial":"0001"},
+                {"id":"split", "type":"SPLIT", "width":4}, {"id":"join", "type":"JOIN", "width":4},
+                {"id":"result", "type":"OUTPUT", "width":4}
+            ], "wires": wires }, "definitions": {}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let snapshot = sim.snapshot_values();
+    assert_eq!(
+        serde_json::to_value(snapshot.outputs).unwrap(),
+        json!({"result":"100X"})
+    );
+    assert_eq!(
+        serde_json::to_value(snapshot.pin_signals).unwrap(),
+        json!({
+            "join.out":"100X", "split.bit0":1, "split.bit1":0, "split.bit2":0, "split.bit3":0
+        })
+    );
+}
+
+#[test]
+fn detects_cycle_on_a_single_lane_across_a_placement() {
+    let hierarchy = |lane: &str| {
+        json!({
+            "root": {"components":[
+                {"id":"child", "type":"SUBCIRCUIT", "circuitId":"buffer"},
+                {"id":"split", "type":"SPLIT", "width":2}, {"id":"join", "type":"JOIN", "width":2}
+            ], "wires":[wire("child", "o", "split", "in"), wire("split", "bit0", "join", lane), wire("join", "out", "child", "i")]},
+            "definitions":{"buffer": {"components":[
+                {"id":"i", "type":"INPUT", "width":2, "initial":"00"}, {"id":"o", "type":"OUTPUT", "width":2}
+            ], "wires":[wire("i", "out", "o", "in")]}}
+        })
+    };
+    let compile = |value| Simulator::from_resolved(serde_json::from_value(value).unwrap());
+    let acyclic = compile(hierarchy("bit1")).unwrap();
+    assert_eq!(
+        serde_json::to_value(acyclic.snapshot_values().pin_signals["child.o"].clone()).unwrap(),
+        "XX"
+    );
+    assert!(compile(hierarchy("bit0"))
+        .err()
+        .unwrap()
+        .contains("combinational cycle"));
+}
+
+#[test]
+fn repeated_bus_placements_count_every_signal_slot() {
+    let components: Vec<_> = (0..64)
+        .map(|id| json!({"id":format!("p{id}"), "type":"SUBCIRCUIT", "circuitId":"wide"}))
+        .collect();
+    let child: Vec<_> = (0..9)
+        .map(|id| json!({"id":format!("i{id}"), "type":"INPUT", "width":8}))
+        .collect();
+    let hierarchy = serde_json::from_value(json!({
+        "root":{"components":components,"wires":[]},
+        "definitions":{"wide":{"components":child,"wires":[]}}
+    }))
+    .unwrap();
+    assert!(Simulator::from_resolved(hierarchy)
+        .err()
+        .unwrap()
+        .contains("4,096 signal slots"));
+}
+
+#[test]
+fn connects_supported_bus_widths_and_rejects_larger_ones() {
+    let compile = |width: usize, initial: &str| {
+        Simulator::from_resolved(
+            serde_json::from_value(json!({
+                "root": {"components":[
+                    {"id":"a", "type":"INPUT", "width":width, "initial":initial},
+                    {"id":"one", "type":"OUTPUT", "width":width},
+                    {"id":"two", "type":"OUTPUT", "width":width}
+                ], "wires":[wire("a", "out", "one", "in"), wire("a", "out", "two", "in")]},
+                "definitions":{}
+            }))
+            .unwrap(),
+        )
+    };
+    for (width, word) in [(2, "01"), (8, "0101XX10")] {
+        let output = compile(width, word).unwrap().snapshot_values().outputs;
+        assert_eq!(
+            serde_json::to_value(output).unwrap(),
+            json!({"one":word,"two":word})
+        );
+    }
+    assert!(compile(9, "000000001")
+        .err()
+        .unwrap()
+        .contains("bus width must be 2 through 8 bits"));
+}

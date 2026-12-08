@@ -15,7 +15,7 @@ interface SavedCircuitIdentity {
 }
 
 export type SavedCircuit = SavedCircuitIdentity & Pick<CircuitContents, "positions"> & (
-  { version: 1; netlist: Circuit } | { version: 2; netlist: AuthoringCircuit }
+  { version: 1; netlist: Circuit } | { version: 2 | 3; netlist: AuthoringCircuit }
 );
 
 export interface SavedCircuitEntry {

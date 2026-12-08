@@ -967,7 +967,7 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
   await click("#add-component");
   const choices = await Promise.all((await findAll("#component-picker [data-place]"))
     .map((item) => item.getAttribute("data-place")));
-  assert.deepEqual(choices.sort(), ["AND", "CLOCK", "DFF", "INPUT", "NAND", "NOR", "NOT", "OR", "OUTPUT", "XOR"]);
+  assert.deepEqual(choices.sort(), ["AND", "BUS_INPUT", "BUS_OUTPUT", "CLOCK", "DFF", "INPUT", "JOIN", "LOW", "NAND", "NOR", "NOT", "OR", "OUTPUT", "SPLIT", "XOR"]);
   await type(Key.ESCAPE);
   await place("CLOCK", "clock", 110, 150);
   await place("DFF", "q0", 350, 150);
@@ -1440,4 +1440,231 @@ test("the bundled MCP viewer toggles inputs and steps the clock in Firefox", { t
   assert.equal(await output.getText(), "1");
   await step.click();
   assert.equal(await output.getText(), "0");
+});
+
+async function openBusWorkspace(t) {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-bus-firefox-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const editor = await openEditor(t);
+  const { driver, find, click, type, point } = editor;
+  const connect = async () => {
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+    await driver.wait(until.elementIsVisible(await find("#workspace-save")), 5000, "paired workspace should be visible");
+    await click("#workspace-close");
+  };
+  const save = async (name) => {
+    await click("#workspace-toggle");
+    await (await find("#circuit-name")).sendKeys(name);
+    await click("#workspace-save");
+    await driver.wait(until.elementTextContains(await find("#workspace-status"), `Saved ${name}`), 5000, `save ${name}`);
+    await click("#workspace-close");
+    return JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
+  };
+  const reopen = async (id) => {
+    await click("#workspace-toggle");
+    await click(`[data-circuit-id="${id}"]`);
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const placeSaved = async (id, name, x, y) => {
+    await driver.actions().move(await point(x, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${id}"]`)), 5000);
+    await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(name, Key.ENTER);
+  };
+  const wire = async (from, output, to, input) => {
+    await click(pin(from, output));
+    await click(pin(to, input));
+    await driver.wait(until.elementLocated(By.css(wireElement(to, input))), 5000, `wire ${from}.${output} to ${to}.${input}`);
+  };
+  const setValue = async (id, label, value) => {
+    await click(`[data-component="${id}"] .component-handle`);
+    const field = await driver.findElement(By.xpath(`//*[@id="selection-actions"]//label[normalize-space(.)="${label}"]/input`));
+    await driver.executeScript("arguments[0].focus(); arguments[0].select()", field);
+    await field.sendKeys(value, Key.ENTER);
+  };
+  const client = new Client({ name: "logic-sim-bus-firefox", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  await connect();
+  return { ...editor, workspace, code, client, connect, save, reopen, placeSaved, wire, setValue };
+}
+
+test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, place, value, save, reopen, wire, setValue, client } = await openBusWorkspace(t);
+  await place("BUS_INPUT", "A", 145, 150);
+  await place("BUS_OUTPUT", "Result", 600, 150);
+  await place("OUTPUT", "scalar", 600, 325);
+  await wire("A", "out", "Result", "in");
+  assert.equal(await (await find(wireElement("Result", "in"))).getAttribute("data-width"), "4");
+  for (const word of ["0111", "10X0"]) {
+    await setValue("A", "Value", word);
+    await driver.wait(async () => await value("Result") === word, 5000, `output should be ${word}`);
+  }
+  await setValue("A", "Value", "101");
+  assert.equal(await value("Result"), "10X0");
+  await click(pin("A", "out"));
+  await click(pin("scalar", "in"));
+  assert.equal((await driver.findElements(By.css(wireElement("scalar", "in")))).length, 0);
+  await setValue("A", "Initial value", "0111");
+  await setValue("A", "Value", "10X0");
+  await click("#reset-simulation");
+  await driver.wait(async () => await value("Result") === "0111", 5000, "reset should restore the initial bus value");
+  const saved = await save("Bus pass-through");
+  assert.equal(saved.version, 3);
+  await reopen(saved.id);
+  assert.equal(await value("Result"), "0111");
+  const result = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{}, { A: "10X0" }], expected_outputs: [{ Result: "0111" }, { Result: "10X0" }],
+  } });
+  assert.ok(result.structuredContent?.passed, JSON.stringify(result));
+});
+
+async function saveAdderForAlu(code) {
+  const save = async (name, components, connections) => {
+    const wires = connections.map(([from, port, to, pin]) => ({ from: { component: from, pin: port }, to: { component: to, pin } }));
+    const positions = Object.fromEntries(components.map(({ id }, index) => [id, { x: 90 + index * 36, y: 120 }]));
+    const response = await fetch("http://127.0.0.1:43167/circuits", {
+      method: "POST",
+      headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, netlist: { components, wires }, positions }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).circuit;
+  };
+  const full = await save("Full adder", [
+    ["a", "INPUT"], ["b", "INPUT"], ["carry_in", "INPUT"], ["xor_ab", "XOR"], ["and_ab", "AND"],
+    ["xor_sum", "XOR"], ["and_carry", "AND"], ["or_carry", "OR"], ["sum", "OUTPUT"], ["carry_out", "OUTPUT"],
+  ].map(([id, type]) => ({ id, type })), [
+    ["a", "out", "xor_ab", "a"], ["b", "out", "xor_ab", "b"], ["a", "out", "and_ab", "a"], ["b", "out", "and_ab", "b"],
+    ["xor_ab", "out", "xor_sum", "a"], ["carry_in", "out", "xor_sum", "b"], ["xor_sum", "out", "sum", "in"],
+    ["xor_ab", "out", "and_carry", "a"], ["carry_in", "out", "and_carry", "b"], ["and_ab", "out", "or_carry", "a"],
+    ["and_carry", "out", "or_carry", "b"], ["or_carry", "out", "carry_out", "in"],
+  ]);
+  const parts = [{ id: "Cin", type: "INPUT" }, { id: "Cout", type: "OUTPUT" }];
+  const wires = [["Cin", "out", "add0", "carry_in"], ["add3", "carry_out", "Cout", "in"]];
+  for (const bit of [0, 1, 2, 3]) {
+    parts.push({ id: `add${bit}`, type: "SUBCIRCUIT", circuitId: full.id },
+      { id: `a${bit}`, type: "INPUT" }, { id: `b${bit}`, type: "INPUT" }, { id: `s${bit}`, type: "OUTPUT" });
+    wires.push([`a${bit}`, "out", `add${bit}`, "a"], [`b${bit}`, "out", `add${bit}`, "b"], [`add${bit}`, "sum", `s${bit}`, "in"]);
+    if (bit) wires.push([`add${bit - 1}`, "carry_out", `add${bit}`, "carry_in"]);
+  }
+  return { full, adder: await save("4-bit adder", parts, wires) };
+}
+
+test("Firefox builds a bus ALU and tests its placement through MCP", { timeout: 120_000 }, async (t) => {
+  const { code, client, driver, find, click, place, placeSaved, wire, value, setValue, save, reopen, connect } = await openBusWorkspace(t);
+  const { full, adder } = await saveAdderForAlu(code);
+  await place("BUS_INPUT", "A", 85, 110);
+  await place("BUS_INPUT", "B", 85, 315);
+  await place("INPUT", "Select", 85, 495);
+  await place("LOW", "zero", 85, 615);
+  await place("SPLIT", "splitA", 245, 110);
+  await place("SPLIT", "splitB", 245, 315);
+  await place("NOT", "add_mode", 245, 530);
+  await placeSaved(adder.id, "adder", 430, 215);
+  await place("JOIN", "join", 1025, 315);
+  await place("BUS_OUTPUT", "Result", 1165, 315);
+  await wire("A", "out", "splitA", "in");
+  await wire("B", "out", "splitB", "in");
+  await wire("Select", "out", "add_mode", "in");
+  await wire("zero", "out", "adder", "Cin");
+  await wire("join", "out", "Result", "in");
+  for (const bit of [0, 1, 2, 3]) {
+    const y = 110 + bit * 130;
+    await place("AND", `and${bit}`, 430, [110, 415, 505, 595][bit]);
+    await place("AND", `sum${bit}`, 610, y);
+    await place("AND", `logic${bit}`, 750, y);
+    await place("OR", `result${bit}`, 890, y);
+    await wire("splitA", `bit${bit}`, "adder", `a${bit}`);
+    await wire("splitB", `bit${bit}`, "adder", `b${bit}`);
+    await wire("splitA", `bit${bit}`, `and${bit}`, "a");
+    await wire("splitB", `bit${bit}`, `and${bit}`, "b");
+    await wire("adder", `s${bit}`, `sum${bit}`, "a");
+    await wire("add_mode", "out", `sum${bit}`, "b");
+    await wire(`and${bit}`, "out", `logic${bit}`, "a");
+    await wire("Select", "out", `logic${bit}`, "b");
+    await wire(`sum${bit}`, "out", `result${bit}`, "a");
+    await wire(`logic${bit}`, "out", `result${bit}`, "b");
+    await wire(`result${bit}`, "out", "join", `bit${bit}`);
+  }
+  const expectValue = (expected) => driver.wait(async () => await value("Result") === expected, 5000, `ALU result should be ${expected}`);
+  const toggle = () => click('[data-component="Select"] .switch-track');
+  await setValue("A", "Value", "0111");
+  await setValue("B", "Value", "0001");
+  await expectValue("1000");
+  await toggle();
+  await expectValue("0001");
+  await setValue("A", "Value", "1111");
+  await toggle();
+  await expectValue("0000");
+  const alu = await save("4-bit ALU");
+  await reopen(alu.id);
+  const run = (id) => client.callTool({ name: "test_circuit", arguments: {
+    id,
+    input_sequence: [{ A: "0111", B: "0001", Select: 0 }, { Select: 1 }, { A: "1111", Select: 0 }],
+    expected_outputs: [{ Result: "1000" }, { Result: "0001" }, { Result: "0000" }],
+  } });
+  const tested = await run(alu.id);
+  assert.ok(tested.structuredContent?.passed, JSON.stringify(tested));
+
+  await driver.navigate().refresh();
+  await connect();
+  await place("BUS_INPUT", "A", 145, 145);
+  await place("BUS_INPUT", "B", 145, 265);
+  await place("INPUT", "Select", 145, 395);
+  await placeSaved(alu.id, "alu", 510, 210);
+  await place("BUS_OUTPUT", "Result", 840, 210);
+  await wire("A", "out", "alu", "A");
+  await wire("B", "out", "alu", "B");
+  await wire("Select", "out", "alu", "Select");
+  await wire("alu", "Result", "Result", "in");
+  const parent = await save("ALU parent");
+  await reopen(parent.id);
+  const nested = await run(parent.id);
+  assert.ok(nested.structuredContent?.passed, JSON.stringify(nested));
+  assert.deepEqual(nested.structuredContent.dependency_revisions, {
+    [alu.id]: alu.revision, [adder.id]: adder.revision, [full.id]: full.revision,
+  });
+  const replaced = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: parent.id, base_revision: parent.revision,
+    from: { component: "Select", pin: "out" }, to: { component: "alu", pin: "A" },
+  } });
+  assert.equal(replaced.isError, true);
+  assert.match(replaced.content[0].text, /1 bits.*4 bits/);
+  assert.equal((await run(parent.id)).structuredContent.revision, parent.revision);
+  assert.equal(await (await find(pin("alu", "Result"))).getAttribute("data-width"), "4");
+});
+
+test("Firefox can reorder individual bus bits and show an undriven lane", { timeout: 45_000 }, async (t) => {
+  const { driver, find, place, type, value, wire, setValue } = await openBusWorkspace(t);
+  await place("BUS_INPUT", "A", 145, 180);
+  await place("SPLIT", "split", 355, 180);
+  await place("JOIN", "join", 595, 180);
+  await place("BUS_OUTPUT", "Result", 825, 180);
+  await wire("A", "out", "split", "in");
+  await wire("join", "out", "Result", "in");
+  for (const bit of [0, 1, 2, 3]) await wire("split", `bit${bit}`, "join", `bit${bit}`);
+  const expectValue = (expected) => driver.wait(async () => await value("Result") === expected, 5000, `bus result should be ${expected}`);
+  const disconnect = async (input) => {
+    const route = await find(wireElement("join", input));
+    await driver.executeScript("arguments[0].focus()", route);
+    await type(Key.ENTER, Key.DELETE);
+    await driver.wait(until.stalenessOf(route), 5000);
+  };
+  await setValue("A", "Value", "0001");
+  await expectValue("0001");
+  await disconnect("bit0");
+  await disconnect("bit3");
+  await wire("split", "bit0", "join", "bit3");
+  await wire("split", "bit3", "join", "bit0");
+  await expectValue("1000");
+  await disconnect("bit0");
+  await expectValue("100X");
 });

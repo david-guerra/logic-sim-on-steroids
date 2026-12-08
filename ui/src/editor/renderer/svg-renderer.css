@@ -29,7 +29,8 @@
 
 .wire-line { stroke: var(--signal); stroke-width: 1.5; fill: none; pointer-events: none; }
 [data-level="1"] > .wire-line { stroke-width: 3; }
-[data-level="X"] > .wire-line { stroke-dasharray: 5 4; }
+[data-level="X"] > .wire-line, [data-unknown] > .wire-line { stroke-dasharray: 5 4; }
+[data-bus] > .wire-line { stroke-width: 4.5; }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
 /* Hover and selection add a halo so a wire's weight keeps meaning its signal. */
 .editor-wires g:hover > .wire-hit { stroke: rgb(128 128 128 / .1); }

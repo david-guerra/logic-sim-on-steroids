@@ -45,9 +45,13 @@ The unsaved version of a circuit being edited in the browser. For an existing sa
 
 A proposed change based on a saved revision that has since been replaced.
 
+**Bus**
+
+A wire carrying several ordered signal bits between pins of the same width. Each bit can be `0`, `1`, or `X`.
+
 **Declared initial signal**
 
-A value of `0`, `1`, or `X` recorded in the netlist for an INPUT or DFF. It sets that component's starting value when a simulation starts or resets.
+A starting value recorded in the netlist for an INPUT or DFF. It can be a single bit or a multi-bit value on a bus input. It applies when a simulation starts or resets.
 
 **Simulation state**
 

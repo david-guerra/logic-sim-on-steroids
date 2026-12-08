@@ -346,3 +346,22 @@ test("repeated nested placements count toward a saved dependent's expansion limi
   assert.equal(oversized.status, 400);
   assert.match((await oversized.json()).error, /expanded circuit exceeds 1,024 components/);
 });
+
+test("a child width change cannot break a saved bus connection", { timeout: 15_000 }, async (t) => {
+  const { request } = await openWorkspace(t);
+  const child = await saveCircuit(request, "child", [{ id: "data", type: "INPUT", width: 4 }]);
+  const parent = await saveCircuit(request, "parent", [
+    { id: "source", type: "INPUT", width: 4 }, placement("child", child.id),
+  ], [wire("source", "out", "child", "data")]);
+  const wrapper = await saveCircuit(request, "wrapper", [
+    { id: "source", type: "INPUT", width: 4 }, placement("parent", parent.id),
+  ], [wire("source", "out", "parent", "source")]);
+  const response = await request(`/circuits/${child.id}`, "PUT", {
+    baseRevision: child.revision, ...circuitContents([{ id: "data", type: "INPUT", width: 2 }]),
+  });
+  assert.equal(response.status, 400);
+  assert.match((await response.json()).error, /Saved circuit .*width mismatch.*4 bits.*2 bits/);
+  for (const saved of [child, parent, wrapper]) {
+    assert.deepEqual((await (await request(`/circuits/${saved.id}`)).json()).circuit, saved);
+  }
+});

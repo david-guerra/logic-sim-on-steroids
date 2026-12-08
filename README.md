@@ -48,13 +48,13 @@ For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial sig
 
 If **Save changes** reports a conflict, your draft stays on the canvas and survives reloads in the same tab. After reconnecting, enter a new name and select **Save draft as new circuit** to give your draft its own ID, or select **Open latest saved revision** and confirm to discard the draft.
 
-Each saved circuit is one UTF-8 JSON file in the circuit workspace with `version`, `id`, `revision`, `netlist`, and `positions`. Flat circuits use format version `1` and the existing netlist format, including declared initial signals. Circuits with linked placements use version `2`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
+Each saved circuit is one UTF-8 JSON file in the circuit workspace with `version`, `id`, `revision`, `netlist`, and `positions`. Format version `1` stores the original flat netlist, including declared initial signals. Version `2` adds linked placements. The browser and companion save circuits with bus components or fixed zero as version `3`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
 
 ### Place a saved circuit
 
 After pairing the editor, open the component picker and choose a combinational circuit from **Saved circuits**. You can place a circuit that itself contains other saved circuits. The picker hides circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
 
-A version `2` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
+A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
 
 Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
@@ -123,6 +123,16 @@ For example, pass this payload to `simulate` to invert a signal across three ste
 ```
 
 The trace reports `Y` as `1`, `0`, then `"X"`.
+
+### Buses in the browser editor
+
+Choose a width from 2 to 8 bits in the component picker, then add a multi-bit input or output. The picker starts at 4 bits. Connect pins of the same width. Bus wires are thicker than one-bit wires. Select a multi-bit input to edit **Value**, then press Enter to apply the whole value. Use **Initial value** to set what the input reads when opening or resetting the circuit. Values use `0`, `1`, and `X`, most significant bit first, as in `10X0`.
+
+Use a split to access individual bits and a join to combine them. Each lane is labeled with its bit number, starting at `0` for the least significant bit. An unplugged join lane reads `X`. The **Fixed zero** component gives a circuit a constant one-bit input without exposing a new pin when nested.
+
+Saved files with the new components use version 3. Multi-bit `INPUT` and `OUTPUT`, `SPLIT`, and `JOIN` carry a `width` field. A multi-bit `INPUT` can declare an exact-width string in `initial`. A split has one `in` bus pin and scalar outputs named `bit0`, `bit1`, and so on. A join has those scalar inputs and one `out` bus pin. `LOW` has one scalar output named `out`. A placed saved circuit exposes its multi-bit inputs and outputs as named bus pins. Version 1 and 2 saves still load through the workspace.
+
+For example, to test a saved circuit with a 4-bit `A` input and `Result` output, pass `input_sequence: [{"A":"0111"},{"A":"10X0"}]` and `expected_outputs: [{"Result":"0111"},{"Result":"10X0"}]` to `test_circuit`. Single-bit test values use `0`, `1`, or `"X"`.
 
 ### Saved-circuit tools
 

@@ -1,4 +1,4 @@
-import type { AuthoringCircuit, Signals, Snapshot } from "../../../../engine/types";
+import type { AuthoredSnapshot, AuthoringCircuit, AuthoringComponent, CircuitValues } from "../../../../engine/types";
 import { levelFromSignal, type CircuitEngine, type Levels, type Resolution } from "./circuit-engine";
 
 /** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
@@ -22,11 +22,22 @@ export function reasonOf(error: unknown) {
   return (error instanceof Error ? error.message : String(error)).replace(/^wire \d+: /, "");
 }
 
-function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: Snapshot): Levels {
-  return {
-    components: Uint8Array.from(netlist.components, ({ id }) => levelFromSignal(signals[id])),
-    pins: Object.fromEntries(Object.entries(pin_signals).map(([pin, signal]) => [pin, levelFromSignal(signal)])),
+function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: AuthoredSnapshot): Levels {
+  const components: Record<string, string> = {};
+  const pins: Record<string, string> = {};
+  const levels = {
+    components: Uint8Array.from(netlist.components, ({ id }) => {
+      const value = signals[id];
+      if (typeof value === "string" && value.length > 1) components[id] = value;
+      return levelFromSignal(value);
+    }),
+    pins: Object.fromEntries(Object.entries(pin_signals).flatMap(([pin, value]) => {
+      if (typeof value !== "string" || value.length === 1) return [[pin, levelFromSignal(value)]];
+      pins[pin] = value;
+      return [];
+    })),
   };
+  return Object.keys(components).length || Object.keys(pins).length ? { ...levels, buses: { components, pins } } : levels;
 }
 
 /** Answers the engine's questions with one running simulation, built by `createSimulator`. */
@@ -42,17 +53,17 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     }
   }
 
-  function update(changes: Signals, advanceClock: boolean) {
+  function update(changes: CircuitValues, advanceClock: boolean) {
     if (!running) throw new Error("there is no circuit to simulate");
     const { netlist, simulator } = running;
     try {
-      return levelsOf(netlist, JSON.parse(simulator.update(JSON.stringify(changes), advanceClock)) as Snapshot);
+      return levelsOf(netlist, JSON.parse(simulator.update(JSON.stringify(changes), advanceClock)) as AuthoredSnapshot);
     } catch (error) {
       throw new Error(reasonOf(error));
     }
   }
 
-  function load(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution, preserveRun = false): Levels {
+  function load(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution, preserveRun = false): Levels {
     // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
     if (netlist.components.length === 0) {
       running?.simulator.free();
@@ -62,13 +73,20 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     let candidate: SimulatorHandle | undefined;
     try {
       // Carried inputs are already present when the simulator records its initial clock levels.
-      const components = netlist.components.map((part) => part.type === "INPUT" && Object.hasOwn(inputs, part.id)
-        ? { ...part, initial: inputs[part.id] }
-        : part);
+      const components = netlist.components.map((part): AuthoringComponent => {
+        if (part.type !== "INPUT" || !Object.hasOwn(inputs, part.id)) return part;
+        const initial = inputs[part.id];
+        if ("width" in part) {
+          if (typeof initial === "string") return { ...part, initial };
+        } else if (initial === 0 || initial === 1 || initial === "X") {
+          return { ...part, initial };
+        }
+        throw new Error(`INPUT ${part.id} expects a ${"width" in part ? part.width : 1}-bit value.`);
+      });
       candidate = createSimulator({ ...netlist, components }, resolution);
       const retained = preserveRun && running?.simulator.same_graph(candidate) ? running.simulator : undefined;
       const simulator = retained ?? candidate;
-      const levels = levelsOf(netlist, JSON.parse(simulator.snapshot()) as Snapshot);
+      const levels = levelsOf(netlist, JSON.parse(simulator.snapshot()) as AuthoredSnapshot);
       if (!retained) {
         running?.simulator.free();
         running = { netlist, simulator };

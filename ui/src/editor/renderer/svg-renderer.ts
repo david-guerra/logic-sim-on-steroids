@@ -1,9 +1,10 @@
-import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, SubcircuitPlacement } from "../../../../engine/types";
+import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, BusComponent, SubcircuitPlacement } from "../../../../engine/types";
 import type { CircuitDefinition } from "../../../../server/src/companion-protocol";
-import { drawPart, paintSignal, svg } from "../../circuit-svg";
-import { signalFromLevel, type Levels } from "../engine/circuit-engine";
+import { drawPart, svg } from "../../circuit-svg";
+import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
-import { outputLevel, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
+import { componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
+import { PORT_OUT } from "../../circuit-pins";
 import { HANDLE_TOP, wireCurve, type Point, type Size } from "../model/layout";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
 import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
@@ -58,17 +59,42 @@ function drawSubcircuit(part: SubcircuitPlacement, definition: CircuitDefinition
     svg("text", { class: "kind-label", x: center, y: -14, "text-anchor": "middle" },
       name.length > 26 ? `${name.slice(0, 25)}…` : name),
   );
-  for (const { id, direction, offset: { x, y }, unavailable } of pins) {
+  for (const { id, direction, offset: { x, y }, unavailable, width } of pins) {
     const input = direction === "input";
     group.append(
       svg("path", { class: unavailable ? "marks unavailable-pin" : "marks", d: `M ${x},${y} h ${input ? 8 : -8}` }),
       svg("text", {
         class: "pin-label linked-pin-label", x: input ? 15 : SUBCIRCUIT_WIDTH - 15, y: y + 3,
         "text-anchor": input ? "start" : "end",
-      }, unavailable ? `${shortId(id)} ?` : shortId(id)),
+      }, unavailable ? `${shortId(id)} ?` : width > 1 ? `${shortId(id)} [${width}]` : shortId(id)),
     );
   }
   return { group, value: undefined, bottom };
+}
+
+function drawBusPart(part: BusComponent | { id: string; type: "LOW" }, pins: PinDescriptor[]) {
+  const center = PORT_OUT / 2;
+  const bottom = Math.max(0, ...pins.map(({ offset }) => offset.y)) + 15;
+  const group = svg("g", {});
+  group.append(
+    svg("title", {}),
+    svg("rect", { class: "body", x: 8, y: -25, width: PORT_OUT - 16, height: bottom + 25, rx: 5 }),
+    svg("text", { class: "id-label", x: center, y: -33, "text-anchor": "middle" }),
+    svg("text", { class: "kind-label", x: center, y: -12, "text-anchor": "middle" }, part.type),
+  );
+  const showValue = part.type === "INPUT" || part.type === "OUTPUT" || part.type === "LOW";
+  const value = showValue ? svg("text", { class: "node-value", x: center, y: 7, "text-anchor": "middle" }) : undefined;
+  if (value) group.append(value);
+  for (const { id, direction, width, offset: { x, y } } of pins) {
+    const input = direction === "input";
+    group.append(svg("path", { class: "marks", d: `M ${x},${y} h ${input ? 8 : -8}` }));
+    const label = id.startsWith("bit") ? id.slice(3) : width > 1 ? String(width) : "";
+    if (label) group.append(svg("text", {
+      class: "pin-label linked-pin-label", x: input ? 14 : PORT_OUT - 14, y: y + (showValue ? -4 : 3),
+      "text-anchor": input ? "start" : "end",
+    }, label));
+  }
+  return { group, value, bottom };
 }
 
 /** Draws the circuit as SVG in `root`. Each component and wire is a focusable element the tests and screen readers use. */
@@ -92,7 +118,8 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   function createPart(part: AuthoringComponent, definition: CircuitDefinition | undefined, pinLayout: PinDescriptor[]): DrawnPart {
     const drawnPart = part.type === "SUBCIRCUIT"
       ? drawSubcircuit(part, definition, pinLayout)
-      : { ...drawPart(symbolLayer, part, { x: 0, y: 0 }), bottom: 45 };
+      : "width" in part || part.type === "LOW" ? drawBusPart(part, pinLayout)
+        : { ...drawPart(symbolLayer, part, { x: 0, y: 0 }), bottom: 45 };
     const { group, value, bottom } = drawnPart;
     const width = part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH - 16 : 93;
     const handle = svg("rect", {
@@ -102,7 +129,7 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
     group.append(handle);
     let toggle: SVGGElement | undefined;
     let toggleTitle: SVGTitleElement | undefined;
-    if (part.type === "INPUT" && value) {
+    if (part.type === "INPUT" && !("width" in part) && value) {
       // The switch sits above the drag handle. A press that moves still drags the input.
       toggle = svg("g", {
         class: "input-switch", role: "switch", tabindex: 0, "aria-checked": "false", "aria-keyshortcuts": "Space T",
@@ -117,9 +144,9 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       group.append(toggle);
     }
     const pins = pinLayout.filter(({ unavailable }) => !unavailable).map((descriptor) => {
-      const { id, offset: { x, y } } = descriptor;
+      const { id, offset: { x, y }, width } = descriptor;
       const port = svg("circle", {
-        class: "editor-pin", "data-pin": id, cx: x, cy: y, r: 5, tabindex: 0, role: "button", "aria-pressed": "false",
+        class: "editor-pin", "data-pin": id, "data-width": width, cx: x, cy: y, r: 5, tabindex: 0, role: "button", "aria-pressed": "false",
       });
       const title = svg("title", {});
       port.append(title);
@@ -148,8 +175,9 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       drawn.toggleTitle!.textContent = `Toggle ${id}`;
     }
     for (const { descriptor, port, title } of drawn.pins) {
-      port.setAttribute("aria-label", `${id}.${descriptor.id} ${descriptor.direction} pin`);
-      title.textContent = `${id}.${descriptor.id}`;
+      const width = descriptor.width > 1 ? `, ${descriptor.width} bits` : "";
+      port.setAttribute("aria-label", `${id}.${descriptor.id} ${descriptor.direction} pin${width}`);
+      title.textContent = `${id}.${descriptor.id}${width}`;
     }
   }
 
@@ -172,7 +200,8 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       const pinLayout = pinsFor(part, definition, paused ? next.wires : undefined);
       const matches = (drawn: DrawnPart | undefined) => drawn?.part.type === part.type
         && drawn.definition === definition && drawn.pinLayout.length === pinLayout.length
-        && drawn.pinLayout.every(({ id, direction }, index) => id === pinLayout[index].id && direction === pinLayout[index].direction);
+        && drawn.pinLayout.every(({ id, direction, width, unavailable }, index) => id === pinLayout[index].id
+          && direction === pinLayout[index].direction && width === pinLayout[index].width && unavailable === pinLayout[index].unavailable);
       let drawn = partsById.get(part.id);
       if (!matches(drawn)) drawn = undefined;
       if (!drawn) {
@@ -229,16 +258,24 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
 
   function paint(levels: Levels) {
     const indexes = new Map(parts.map(({ part }, index) => [part.id, index]));
-    parts.forEach(({ value, toggle }, index) => {
-      const signal = signalFromLevel(levels.components[index]);
-      if (value) paintSignal(value, signal);
+    parts.forEach(({ part, value, toggle }, index) => {
+      const signal = componentValue(levels, part, index);
+      if (value) {
+        value.textContent = String(signal);
+        value.setAttribute("data-level", String(signal));
+      }
       if (!toggle) return;
       toggle.setAttribute("data-level", String(signal));
       toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === 1));
     });
     for (const { wire, group, title, label } of routes.values()) {
       const index = indexes.get(wire.from.component)!;
-      const signal = signalFromLevel(outputLevel(levels, parts[index].part, index, wire.from));
+      const drawn = parts[index];
+      const width = drawn.pinLayout.find(({ id, direction }) => id === wire.from.pin && direction === "output")?.width ?? 1;
+      const signal = outputValue(levels, drawn.part, index, wire.from, width);
+      group.setAttribute("data-width", String(width));
+      group.toggleAttribute("data-bus", width > 1);
+      group.toggleAttribute("data-unknown", String(signal).includes("X"));
       group.setAttribute("data-level", String(signal));
       group.setAttribute("aria-label", `${label}, signal ${signal}`);
       title.textContent = `${label}, signal ${signal}`;

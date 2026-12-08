@@ -28,7 +28,7 @@ impl CircuitSimulator {
     }
 
     pub fn snapshot(&self) -> Result<String, JsError> {
-        encode(&self.0.snapshot())
+        encode(&self.0.snapshot_values())
     }
 
     pub fn same_graph(&self, other: &CircuitSimulator) -> bool {
@@ -39,7 +39,7 @@ impl CircuitSimulator {
         let inputs = decode(input_json, "input updates")?;
         let snapshot = self
             .0
-            .update(&inputs, advance_clock)
+            .update_values(&inputs, advance_clock)
             .map_err(|error| JsError::new(&error))?;
         encode(&snapshot)
     }

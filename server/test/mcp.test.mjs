@@ -298,3 +298,72 @@ test("stdio tests a linked circuit using the current saved child revision", { ti
   assert.match(unavailable.content[0].text, /missing saved circuit.*for subcircuit adder/);
   assert.deepEqual((await inspect()).structuredContent, rewired.structuredContent);
 });
+
+test("stdio saves and tests bus values by width", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-bus-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const netlist = {
+    components: [{ id: "A", type: "INPUT", width: 4, initial: "0000" }, { id: "Result", type: "OUTPUT", width: 4 }],
+    wires: [{ from: { component: "A", pin: "out" }, to: { component: "Result", pin: "in" } }],
+  };
+  const positions = { A: { x: 120, y: 120 }, Result: { x: 420, y: 120 } };
+  const response = await fetch("http://127.0.0.1:43167/circuits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "bus", netlist, positions }),
+  });
+  assert.equal(response.status, 201);
+  const { circuit } = await response.json();
+  assert.equal(circuit.version, 3);
+
+  const client = new Client({ name: "logic-sim-bus-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const { id } = circuit;
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id } });
+  assert.deepEqual(inspected.structuredContent.circuit, { ...circuit, netlist, positions });
+  const run = (input_sequence, expected_outputs) => client.callTool({
+    name: "test_circuit", arguments: { id, input_sequence, expected_outputs },
+  });
+  const trace = await run([{ A: "0111" }, { A: "10X0" }, {}], [{ Result: "0111" }, { Result: "10X0" }, { Result: "0000" }]);
+  assert.ok(!trace.isError, JSON.stringify(trace));
+  assert.deepEqual(trace.structuredContent.failed_steps, [2]);
+  assert.deepEqual(trace.structuredContent.trace.map(({ actual }) => actual.Result), ["0111", "10X0", "10X0"]);
+  for (const [result, pin] of [[await run([{ A: "101" }], [{}]), "A"], [await run([{}], [{ Result: "001" }]), "Result"]]) {
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, new RegExp(`${pin}.*4-bit`));
+  }
+  for (const [name, args] of [["show_circuit", { circuit: netlist }], ["simulate", { circuit: netlist, input_sequence: [{}] }]]) {
+    assert.equal((await client.callTool({ name, arguments: args })).isError, true);
+  }
+  const joinResponse = await fetch("http://127.0.0.1:43167/circuits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "joined bus",
+      netlist: {
+        components: [{ id: "A", type: "INPUT", initial: 0 }, { id: "B", type: "INPUT", initial: 1 },
+          { id: "join", type: "JOIN", width: 2 }, { id: "Result", type: "OUTPUT", width: 2 }],
+        wires: [{ from: { component: "A", pin: "out" }, to: { component: "join", pin: "bit0" } },
+          { from: { component: "join", pin: "out" }, to: { component: "Result", pin: "in" } }],
+      },
+      positions: { ...positions, B: { x: 120, y: 240 }, join: { x: 270, y: 120 } },
+    }),
+  });
+  assert.equal(joinResponse.status, 201);
+  const { circuit: joined } = await joinResponse.json();
+  const rewired = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: joined.id, base_revision: joined.revision,
+    from: { component: "B", pin: "out" }, to: { component: "join", pin: "bit0" },
+  } });
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  const joinedResult = await client.callTool({ name: "test_circuit", arguments: {
+    id: joined.id, input_sequence: [{}], expected_outputs: [{ Result: "X1" }],
+  } });
+  assert.ok(joinedResult.structuredContent?.passed, JSON.stringify(joinedResult));
+
+});

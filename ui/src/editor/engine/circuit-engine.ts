@@ -1,4 +1,4 @@
-import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, Signal, Signals } from "../../../../engine/types";
+import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, CircuitValue, CircuitValues, Signal } from "../../../../engine/types";
 
 /**
  * Signal levels for a netlist's components, in the order the netlist lists them: 0, 1, or {@link UNKNOWN} for X.
@@ -7,6 +7,7 @@ import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, Signal, Signals 
 export interface Levels {
   components: Uint8Array;
   pins: Readonly<Record<string, number>>;
+  buses?: { components: Readonly<Record<string, string>>; pins: Readonly<Record<string, string>> };
 }
 
 export type Resolution = Pick<ResolvedCircuit, "definitions" | "rootId">;
@@ -20,7 +21,7 @@ export function signalFromLevel(level: number | undefined): Signal {
 }
 
 /** The level that stands for a signal. */
-export function levelFromSignal(signal: Signal | undefined) {
+export function levelFromSignal(signal: CircuitValue | undefined) {
   return signal === 0 ? 0 : signal === 1 ? 1 : UNKNOWN;
 }
 
@@ -33,13 +34,13 @@ export interface CircuitEngine {
    * Validates a netlist and replaces the running simulation with a fresh one, using `inputs` as starting values
    * for its INPUT components. An empty netlist stops the simulation. Keeps the running simulation when invalid.
    */
-  load(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution): Promise<Levels>;
+  load(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution): Promise<Levels>;
   /** Loads refreshed definitions, preserving the simulation when the compiled graph is equivalent. */
-  refresh(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution): Promise<Levels>;
+  refresh(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution): Promise<Levels>;
   /** For each candidate wire, the engine's reason for rejecting `netlist` with that wire added, or null when valid. */
   checkWires(netlist: AuthoringCircuit, wires: AuthoringWire[], resolution?: Resolution): Promise<(string | null)[]>;
   /** Sets INPUT values on the running simulation and settles it. */
-  setInputs(changes: Signals): Promise<Levels>;
+  setInputs(changes: CircuitValues): Promise<Levels>;
   /** Toggles all CLOCK components and settles the running simulation. */
   stepClock(): Promise<Levels>;
   dispose(): void;

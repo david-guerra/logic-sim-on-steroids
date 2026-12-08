@@ -749,3 +749,86 @@ test.each(["edit", "open", "refresh"])("an earlier refresh cannot replace a newe
   expect(model.getState().definitions).toBe(definitions);
   expect(model.getState().simulationProblem).toBeUndefined();
 });
+
+test("edits a whole bus value without changing its initial value", async () => {
+  model.openPicker({ x: 120, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  model.openPicker({ x: 380, y: 120 });
+  await model.placeBus("OUTPUT", 4);
+  await model.commitRename();
+  await wire("A", "OUT1", "in");
+  await model.setInputValue("A", "10X0");
+  expect(model.signalOf("OUT1")).toBe("10X0");
+  await model.setInputValue("A", "101");
+  expect(model.signalOf("OUT1")).toBe("10X0");
+  await model.setWidth("A", 2);
+  expect(model.getState().draft.netlist.components[0]).toMatchObject({ width: 4, initial: "0000" });
+  await model.resetSimulation();
+  expect(model.signalOf("OUT1")).toBe("0000");
+  model.select({ kind: "wire", wire: model.getState().draft.netlist.wires[0] });
+  await model.removeSelection();
+  await model.setInputValue("A", "1000");
+  await model.setWidth("A", 2);
+  expect(model.signalOf("A")).toBe("00");
+  await model.undo();
+  expect(model.signalOf("A")).toBe("0000");
+});
+
+test("refresh keeps a mismatched bus wire visible for repair and preserves other live values", async () => {
+  const childPort = (width: number): AuthoringCircuit => ({
+    components: [{ id: "data", type: "INPUT", width }], wires: [],
+  });
+  const netlist: AuthoringCircuit = {
+    components: [
+      { id: "source", type: "INPUT", width: 4, initial: "0000" },
+      { id: "spare", type: "INPUT", width: 2, initial: "00" },
+      { id: "linked", type: "SUBCIRCUIT", circuitId: "child" },
+    ],
+    wires: [link("source", "out", "linked", "data")],
+  };
+  const positions = new Map(netlist.components.map(({ id }, index) => [id, { x: 120 + index * 160, y: 120 }]));
+  await model.openDraft({ netlist, positions }, { definitions: resolvedChild(childPort(4)) });
+  await model.setInputValue("source", "10X0");
+  await model.refreshSubcircuits(async () => resolvedChild(childPort(2), "changed"));
+  expect(model.getState().simulationProblem).toMatch(/width mismatch.*4 bits.*2 bits/);
+  expect(model.getState().draft.netlist).toBe(netlist);
+  model.select({ kind: "wire", wire: netlist.wires[0] });
+  await model.removeSelection();
+  await wire("spare", "linked", "data");
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(model.getState().draft.positions).toBe(positions);
+  expect(model.signalOf("source")).toBe("10X0");
+  expect(model.getState().draft.netlist.wires).toEqual([link("spare", "out", "linked", "data")]);
+});
+
+test("a scalar input named constructor keeps its value in a bus circuit", async () => {
+  await place("INPUT", "constructor", 110, 150);
+  await model.toggleInput("constructor");
+  model.openPicker({ x: 350, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  expect(model.signalOf("constructor")).toBe(1);
+  await place("OUTPUT", "result", 610, 150);
+  await wire("constructor", "result", "in");
+  expect(model.signalOf("result")).toBe(1);
+});
+
+test("changing a bus initial value keeps the running simulation until reset", async () => {
+  model.openPicker({ x: 120, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  await place("CLOCK", "clock", 210, 250);
+  await model.setInputValue("A", "10X0");
+  await model.stepClock();
+  await model.setInitial("A", "0111");
+  expect(model.signalOf("A")).toBe("10X0");
+  expect(model.signalOf("clock")).toBe(1);
+  await model.undo();
+  expect(model.signalOf("A")).toBe("10X0");
+  await model.redo();
+  expect(model.signalOf("clock")).toBe(1);
+  await model.resetSimulation();
+  expect(model.signalOf("A")).toBe("0111");
+  expect(model.signalOf("clock")).toBe(0);
+});
