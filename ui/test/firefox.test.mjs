@@ -563,7 +563,7 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
 
 });
 
-test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000 }, async (t) => {
+test("Firefox builds a linked 4-bit adder that MCP can test and rewire", { timeout: 120_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -586,6 +586,13 @@ test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000
     await driver.wait(until.elementTextContains(status, `Saved ${name}`), 5000);
     await click("#workspace-close");
     return JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
+  };
+  const reopen = async (id) => {
+    await click("#workspace-toggle");
+    const savedCircuit = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${id}"]`)), 5000);
+    await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+    await savedCircuit.click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
   };
   async function wire(from, output, to, input) {
     await click(pin(from, output));
@@ -633,6 +640,7 @@ test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000
     }
   }
   await place("INPUT", "Cin", 100, 635);
+  await place("INPUT", "SpareCin", 255, 635);
   await place("OUTPUT", "Cout", 990, 555);
   await wire("Cin", "out", "adder0", "carry_in");
   await wire("adder3", "carry_out", "Cout", "in");
@@ -655,11 +663,7 @@ test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000
   assert.equal(saved.version, 2);
   assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "SUBCIRCUIT"), [0, 1, 2, 3]
     .map((bit) => ({ id: `adder${bit}`, type: "SUBCIRCUIT", circuitId: fullAdder.id })));
-  await click("#workspace-toggle");
-  const savedCircuit = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${saved.id}"]`)), 5000);
-  await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
-  await savedCircuit.click();
-  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await reopen(saved.id);
   assert.equal(await position("adder2"), moved);
   assert.deepEqual(await routes(), wiring);
   assert.equal(await outputBits(), "00000");
@@ -670,7 +674,8 @@ test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000
     command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
     env: { LOGIC_SIM_PAIRING_CODE: code },
   }));
-  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  const inspect = () => client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  const inspected = await inspect();
   assert.deepEqual(inspected.structuredContent, { name: "4-bit adder", circuit: saved });
   const input_sequence = [{ a0: 1, a1: 1, a2: 1, b0: 1 }, { a3: 1 }, { b0: 0, Cin: 1 }];
   const zeroWithCarry = { s3: 0, s2: 0, s1: 0, s0: 0, Cout: 1 };
@@ -682,6 +687,51 @@ test("Firefox builds a linked 4-bit adder that MCP can test", { timeout: 120_000
     passed: true, failed_steps: [],
     trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
   });
+
+  const edit = {
+    id: saved.id, base_revision: inspected.structuredContent.circuit.revision,
+    from: { component: "SpareCin", pin: "out" }, to: { component: "adder0", pin: "carry_in" },
+  };
+  const rewire = (arguments_) => client.callTool({ name: "replace_wire_driver", arguments: arguments_ });
+  const rewired = await rewire(edit);
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  const { circuit: updated } = rewired.structuredContent;
+  assert.notEqual(updated.revision, saved.revision);
+  assert.deepEqual(updated.positions, saved.positions);
+  const carryWire = updated.netlist.wires.find(({ to }) => to.component === "adder0" && to.pin === "carry_in");
+  assert.deepEqual(carryWire, { from: edit.from, to: edit.to });
+
+  const currentEdit = { ...edit, base_revision: updated.revision };
+  const invalidName = await rewire({ ...currentEdit, to: { component: "adder0", pin: "missing_carry" } });
+  assert.equal(invalidName.isError, true);
+  assert.match(invalidName.content[0].text, /No wire drives adder0\.missing_carry/);
+  const invalidDirection = await rewire({ ...currentEdit, from: { component: "adder0", pin: "a" } });
+  assert.equal(invalidDirection.isError, true);
+  assert.match(invalidDirection.content[0].text, /invalid output pin adder0\.a/);
+  const stale = await rewire({ ...edit, from: { component: "Cin", pin: "out" } });
+  assert.equal(stale.isError, true);
+  assert.equal(stale.structuredContent.code, "save_conflict");
+  assert.equal(stale.structuredContent.current_revision, updated.revision);
+  assert.deepEqual((await inspect()).structuredContent, rewired.structuredContent);
+
+  const rewiredTest = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{ Cin: 1, SpareCin: 0 }, { Cin: 0, SpareCin: 1 }],
+    expected_outputs: [{ s0: 0 }, { s0: 1 }],
+  } });
+  assert.ok(!rewiredTest.isError, JSON.stringify(rewiredTest));
+  assert.equal(rewiredTest.structuredContent.revision, updated.revision);
+  assert.equal(rewiredTest.structuredContent.passed, true, JSON.stringify(rewiredTest.structuredContent.trace));
+
+  await reopen(saved.id);
+  assert.equal(await position("adder2"), moved);
+  assert.deepEqual(await routes(), wiring.map((route) => route === "Cin.out → adder0.carry_in"
+    ? "SpareCin.out → adder0.carry_in" : route));
+  await toggle("Cin");
+  await driver.wait(async () => await value("Cin") === "1", 5000);
+  assert.equal(await outputBits(), "00000", "the former carry input no longer drives the sum");
+  await toggle("Cin");
+  await toggle("SpareCin");
+  await driver.wait(async () => await outputBits() === "00010", 5000, "the replacement carry input drives the sum");
 
   if (process.env.MEASURE_WIRE_TARGETS) {
     // Every input pin on the finished adder is occupied. Add an unwired output as a probe target.

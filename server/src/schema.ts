@@ -1,6 +1,6 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import netlist from "../../engine/circuit.schema.json";
-import type { Circuit, Signals, Wire } from "../../engine/types";
+import type { AuthoringWire, Circuit, Signals } from "../../engine/types";
 
 const circuit = {
   title: netlist.title,
@@ -30,7 +30,16 @@ export const inspectCircuitSchema = fromJsonSchema<{ id: string }>({
   properties: { id: circuitId },
 });
 
-export const replaceWireDriverSchema = fromJsonSchema<Wire & { id: string; base_revision: string }>({
+const componentId = netlist.properties.components.items.properties.id;
+const primitivePins = netlist.properties.wires.items.properties;
+const savedPin = {
+  type: "object",
+  additionalProperties: false,
+  required: ["component", "pin"],
+  properties: { component: componentId, pin: componentId },
+};
+
+export const replaceWireDriverSchema = fromJsonSchema<AuthoringWire & { id: string; base_revision: string }>({
   type: "object",
   additionalProperties: false,
   required: ["id", "base_revision", "from", "to"],
@@ -41,7 +50,14 @@ export const replaceWireDriverSchema = fromJsonSchema<Wire & { id: string; base_
       format: "uuid",
       description: "Saved revision reviewed with inspect_circuit.",
     },
-    ...netlist.properties.wires.items.properties,
+    from: {
+      ...savedPin,
+      description: `${primitivePins.from.properties.pin.description} On a subcircuit, use the referenced circuit's OUTPUT component ID.`,
+    },
+    to: {
+      ...savedPin,
+      description: `${primitivePins.to.properties.pin.description} On a subcircuit, use the referenced circuit's INPUT component ID.`,
+    },
   },
 });
 

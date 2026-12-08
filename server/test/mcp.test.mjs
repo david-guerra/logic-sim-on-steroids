@@ -271,9 +271,19 @@ test("stdio tests a linked circuit using the current saved child revision", { ti
     ? { ...wire, from: { component: "and", pin: "out" } } : wire) }, { baseRevision: child.revision }, child.id);
   await expectTrace(edited.revision, 1);
 
+  const from = { component: "adder", pin: "Carry" };
+  const to = { component: "Result", pin: "in" };
+  const rewired = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: parent.id, base_revision: parent.revision, from, to,
+  } });
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  assert.notEqual(rewired.structuredContent.circuit.revision, parent.revision);
+  const resultWire = rewired.structuredContent.circuit.netlist.wires.find(({ to }) => to.component === "Result");
+  assert.deepEqual(resultWire, { from, to });
+
   await rm(join(workspace, "half-adder.json"));
   const unavailable = await run(1);
   assert.equal(unavailable.isError, true);
   assert.match(unavailable.content[0].text, /missing saved circuit.*for subcircuit adder/);
-  assert.deepEqual((await inspect()).structuredContent, { name: "parent", circuit: parent });
+  assert.deepEqual((await inspect()).structuredContent, rewired.structuredContent);
 });
