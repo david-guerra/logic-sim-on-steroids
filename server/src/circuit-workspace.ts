@@ -24,13 +24,20 @@ const circuitContents = z.object({
 });
 const savedContents = circuitContents.extend({ id: uuid, revision: uuid });
 const savedCircuit = z.discriminatedUnion("version", [
-  savedContents.extend({ version: z.literal(1), netlist: z.custom<Circuit>(hasNetlistShape) }),
+  savedContents.extend({
+    version: z.literal(1),
+    netlist: z.custom<Circuit>((value) => {
+      const parsed = netlistShape.safeParse(value);
+      return parsed.success && parsed.data.components.every(({ type }) => type !== "SUBCIRCUIT");
+    }),
+  }),
   savedContents.extend({ version: z.literal(2) }),
 ]);
 const newCircuit = circuitContents.extend({
   name: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,79}$/, "Use 1–80 letters, numbers, spaces, hyphens or underscores for the name."),
 });
 const circuitUpdate = circuitContents.extend({ baseRevision: uuid });
+const definitionRequest = z.strictObject({ circuitIds: z.array(z.string()), rootId: uuid.optional() });
 
 export class WorkspaceError extends Error {
   constructor(readonly status: number, message: string) {
@@ -42,20 +49,22 @@ function isFileError(error: unknown, ...codes: string[]) {
   return error instanceof Error && "code" in error && codes.some((code) => code === error.code);
 }
 
-type WorkspaceIndex = Map<string, SavedCircuitEntry & { filename: string }>;
+type WorkspaceIndex = Map<string, SavedCircuitEntry & { filename: string; invalidFlat?: boolean }>;
 
-function resolveDefinitions(root: SavedCircuit, circuits: WorkspaceIndex) {
+function referencedIds(netlist: AuthoringCircuit) {
+  return netlist.components.flatMap((part) => part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
+}
+
+function resolveDefinitions(circuitIds: string[], circuits: WorkspaceIndex, rootId?: string) {
   const definitions = new Map<string, CircuitDefinition>();
-  const pending = [root.netlist];
-  for (const netlist of pending) {
-    for (const part of netlist.components) {
-      if (part.type !== "SUBCIRCUIT" || part.circuitId === root.id || definitions.has(part.circuitId)) continue;
-      const saved = circuits.get(part.circuitId);
-      if (!saved) continue; // The compiler reports a missing reference with its placement path.
-      const { name, circuit: { revision, netlist } } = saved;
-      definitions.set(part.circuitId, { name, revision, netlist });
-      pending.push(netlist);
-    }
+  const pending = new Set(circuitIds);
+  for (const id of pending) {
+    if (id === rootId) continue;
+    const saved = circuits.get(id);
+    if (!saved) continue; // The compiler reports a missing reference with its placement path.
+    const { name, circuit: { revision, netlist } } = saved;
+    definitions.set(id, { name, revision, netlist });
+    for (const childId of referencedIds(netlist)) pending.add(childId);
   }
   return Object.fromEntries(definitions);
 }
@@ -119,7 +128,7 @@ export function openWorkspace(directory: string, validators: {
     try {
       if (circuit.version === 1) validators.flat(circuit.netlist);
       else {
-        const definitions = Object.entries(resolveDefinitions(circuit, circuits));
+        const definitions = Object.entries(resolveDefinitions(referencedIds(circuit.netlist), circuits, circuit.id));
         const hierarchy = { root: circuit.netlist, rootId: circuit.id,
           definitions: Object.fromEntries(definitions.map(([id, definition]) => [id, definition.netlist])) };
         validators.resolved(availableOnly ? availableHierarchy(hierarchy) : hierarchy);
@@ -155,7 +164,6 @@ export function openWorkspace(directory: string, validators: {
       const parsed = savedCircuit.safeParse(JSON.parse(await file.readFile("utf8")));
       if (!parsed.success) return;
       validatePositions(parsed.data);
-      if (parsed.data.version === 1 && circuitProblem(parsed.data, new Map()) !== undefined) return;
       return parsed.data;
     } finally {
       await file.close();
@@ -174,15 +182,19 @@ export function openWorkspace(directory: string, validators: {
         throw error;
       }
       if (!circuit) continue;
-      if (circuits.has(circuit.id)) throw new WorkspaceError(409, `More than one file has circuit ID ${circuit.id}.`);
-      circuits.set(circuit.id, { filename: entry.name, name: entry.name.replace(/\.json$/i, ""), circuit });
+      // Retain a readable invalid definition for hierarchy diagnostics. A valid file takes precedence.
+      const invalidFlat = circuit.version === 1 && circuitProblem(circuit, circuits) !== undefined;
+      const existing = circuits.get(circuit.id);
+      if (existing && invalidFlat) continue;
+      if (existing && !existing.invalidFlat) throw new WorkspaceError(409, `More than one file has circuit ID ${circuit.id}.`);
+      circuits.set(circuit.id, { filename: entry.name, name: entry.name.replace(/\.json$/i, ""), circuit, invalidFlat });
     }
     return circuits;
   }
 
   function find(circuits: WorkspaceIndex, id: string) {
     const saved = circuits.get(id);
-    if (!saved) throw new WorkspaceError(404, "The saved circuit was not found.");
+    if (!saved || saved.invalidFlat) throw new WorkspaceError(404, "The saved circuit was not found.");
     return saved;
   }
 
@@ -240,8 +252,8 @@ export function openWorkspace(directory: string, validators: {
 
   async function summaries(rootId?: string, combinationalOnly = false) {
     return [...(await scan()).values()]
-      .filter(({ circuit }) => !combinationalOnly || (circuit.id !== rootId
-        && !hasStatefulParts(circuit.netlist)))
+      .filter(({ circuit, invalidFlat }) => !invalidFlat && (!combinationalOnly || (circuit.id !== rootId
+        && !hasStatefulParts(circuit.netlist))))
       .map(({ name, circuit: { id, revision } }) => ({ name, id, revision }))
       .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
   }
@@ -256,7 +268,11 @@ export function openWorkspace(directory: string, validators: {
     async readResolved(id: string) {
       const circuits = await scan();
       const { name, circuit } = find(circuits, id);
-      return { name, circuit, definitions: resolveDefinitions(circuit, circuits) };
+      return { name, circuit, definitions: resolveDefinitions(referencedIds(circuit.netlist), circuits, id) };
+    },
+    async resolveSubcircuits(body: unknown) {
+      const { circuitIds, rootId } = definitionRequest.parse(body);
+      return resolveDefinitions(circuitIds, await scan(), rootId);
     },
     save(body: unknown, id?: string) {
       const saved = pendingSave.then(() => commit(body, id));

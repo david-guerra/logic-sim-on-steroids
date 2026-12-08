@@ -30,7 +30,9 @@ export function SelectionActions() {
       return { left: x + bodyCenterX(part.type) - width / 2, top: above >= 4 ? above : y + 51 };
     };
   } else if (wire) {
-    const middle = wireMidpoint(pinLocation(draft!, definitions, wire.from), pinLocation(draft!, definitions, wire.to));
+    const middle = wireMidpoint(
+      pinLocation(draft!, definitions, wire.from, "output"), pinLocation(draft!, definitions, wire.to, "input"),
+    );
     place = ({ width, height }) => ({ left: middle.x - width / 2, top: middle.y - 12 - height });
   }
   useOverlayPosition(toolbar, place, bounds);

@@ -1,11 +1,11 @@
 import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, Kind, Signal, Signals } from "../../../../engine/types";
-import { signalFromLevel, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
+import { signalFromLevel, UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, pinKey, removeComponent, renameComponent,
   wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
 import { createCommandQueue, type Follow } from "./command-queue";
-import { bodyCenterX, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
+import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
 import { definitionOf, pinsFor, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 /** A pin a pending wire could end on, with the engine's reason for rejecting it, or null when it is valid. */
@@ -63,10 +63,11 @@ export interface DefinitionContext {
 }
 
 export interface EditorState extends DefinitionContext {
-  /** The browser draft. Every netlist in it has passed the engine's validation. */
+  /** The browser draft, including a linked draft awaiting repair. */
   draft: Draft;
   /** Signal levels for the draft's components, in netlist order. */
   levels: Levels;
+  simulationProblem?: string;
   interaction: Interaction;
   selection: Selection | undefined;
   notice: Notice | undefined;
@@ -86,7 +87,8 @@ export function outputLevel(levels: Levels, part: AuthoringComponent, index: num
 }
 
 /** A sentence for the status line describing what the user can do next. */
-export function statusText({ draft, levels, interaction, selection, announcement }: EditorState): string {
+export function statusText({ draft, levels, interaction, selection, announcement, simulationProblem }: EditorState): string {
+  if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
   if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
@@ -104,7 +106,7 @@ export function statusText({ draft, levels, interaction, selection, announcement
 
 /**
  * The browser editor without its interface: the browser draft, the selection, the current interaction, and the
- * undo history. Every circuit edit goes through it and passes the engine's validation. It has no React or DOM
+ * undo history. It validates circuit edits and lets users repair unresolved drafts. It has no React or DOM
  * dependencies, so the panels and the canvas renderer only read its state and issue its commands.
  *
  * Commands run in the order they are issued. Those that need an engine answer return a promise, and later commands
@@ -120,6 +122,8 @@ export interface EditorModel {
   settled(): Promise<void>;
   /** Opens a saved draft in a fresh simulation and starts a new edit history. */
   openDraft(draft: Draft, context?: DefinitionContext): Promise<void>;
+  /** Resolves the latest definitions for the draft and its edit history. */
+  refreshSubcircuits(resolve: (circuitIds: string[], rootId?: string) => Promise<Definitions>, rootId?: string): Promise<void>;
   /**
    * Returns a function that gives the current ID of a component named now. A gesture that starts on a component
    * uses it to reach that component after a rename that was still being checked when the gesture began.
@@ -210,6 +214,9 @@ interface Step {
 
 const followPin = (follow: Follow, pin: PinRef): PinRef => ({ ...pin, component: follow(pin.component) });
 const samePoint = (a: Point | undefined, b: Point | undefined) => a?.x === b?.x && a?.y === b?.y;
+const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
+const linkedCircuitIds = (netlist: AuthoringCircuit) => netlist.components.flatMap((part) =>
+  part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
 
 /** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
 export function createEditorModel(engine: CircuitEngine): EditorModel {
@@ -230,8 +237,13 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   let lookups: Promise<unknown> = Promise.resolve();
   let notices = 0;
   let focusRequests = 0;
+  let draftVersion = 0;
+  let refreshRequests = 0;
+  /** Keep live inputs available for repair while the paused canvas displays unknown values. */
+  let pausedInputs: Signals | undefined;
 
   function update(changes: Partial<EditorState>) {
+    if (changes.draft) draftVersion++;
     // An announcement lasts until the user selects or starts something else. The steps of a drag do not end it.
     const moveOn = "selection" in changes || ("interaction" in changes && changes.interaction?.kind !== "moving");
     state = { ...state, ...(moveOn && !("announcement" in changes) ? { announcement: undefined } : {}), ...changes };
@@ -239,10 +251,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   }
 
   async function simulate(action: () => Promise<Levels>, announcement: string, failure: string) {
+    if (state.simulationProblem) return;
     try {
       update({ levels: await action(), announcement });
     } catch (error) {
-      update({ announcement: `${failure}: ${error instanceof Error ? error.message : String(error)}` });
+      update({ announcement: `${failure}: ${messageOf(error)}` });
     }
   }
 
@@ -253,16 +266,45 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       const { id, initial } = part;
       const before = previous.get(id === renamed?.to ? renamed.from : id);
       if (before?.part.type !== "INPUT" || before.part.initial !== initial) return [];
-      return [[id, signalFromLevel(state.levels.components[before.index])]];
+      const live = pausedInputs ? pausedInputs[before.part.id] : signalFromLevel(state.levels.components[before.index]);
+      return live === undefined ? [] : [[id, live]];
     }));
   }
 
+  async function simulateDraft(
+    netlist: AuthoringCircuit,
+    context: DefinitionContext,
+    inputs: Signals,
+    { allowPaused = false, preserveRun = false } = {},
+  ): Promise<Pick<EditorState, "levels" | "simulationProblem">> {
+    const resolution = resolvedFor(netlist, context);
+    try {
+      const levels = preserveRun && !state.simulationProblem
+        ? await engine.refresh(netlist, inputs, resolution)
+        : await engine.load(netlist, inputs, resolution);
+      pausedInputs = undefined;
+      return { levels, simulationProblem: undefined };
+    } catch (error) {
+      if (!allowPaused || !resolution) throw error;
+      pausedInputs = inputs;
+      return {
+        levels: { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} },
+        simulationProblem: messageOf(error),
+      };
+    }
+  }
+
   function resolvedFor(netlist: AuthoringCircuit, { definitions, rootId }: DefinitionContext): Resolution | undefined {
-    if (!netlist.components.some(({ type }) => type === "SUBCIRCUIT")) return;
-    return {
-      rootId,
-      definitions: Object.fromEntries(Object.entries(definitions).map(([id, definition]) => [id, definition.netlist])),
-    };
+    const reachable = new Set(linkedCircuitIds(netlist));
+    if (reachable.size === 0) return;
+    const used = new Map<string, AuthoringCircuit>();
+    for (const id of reachable) {
+      if (id === rootId || !Object.hasOwn(definitions, id)) continue;
+      const { netlist: child } = definitions[id];
+      used.set(id, child);
+      for (const childId of linkedCircuitIds(child)) reachable.add(childId);
+    }
+    return { rootId, definitions: Object.fromEntries(used) };
   }
 
   /**
@@ -273,21 +315,22 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     next: Draft,
     renamed?: Rename,
     context: DefinitionContext = state,
+    allowPaused = false,
   ): Promise<string | null> {
     if (next.netlist === state.draft.netlist) {
       update({ draft: next });
       return null;
     }
-    let levels: Levels;
+    let simulation: Awaited<ReturnType<typeof simulateDraft>>;
     try {
-      levels = await engine.load(next.netlist, carriedInputs(next.netlist, renamed), resolvedFor(next.netlist, context));
+      simulation = await simulateDraft(next.netlist, context, carriedInputs(next.netlist, renamed), { allowPaused });
     } catch (error) {
-      return error instanceof Error ? error.message : String(error);
+      return messageOf(error);
     }
     if (renamed) queue.renamed(renamed.from, renamed.to);
     const selection = keptSelection(next, renamed);
     const { definitions, rootId } = context;
-    update({ draft: next, levels, definitions, rootId, ...(selection !== state.selection && { selection }) });
+    update({ draft: next, ...simulation, definitions, rootId, ...(selection !== state.selection && { selection }) });
     return null;
   }
 
@@ -303,9 +346,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   }
 
   /** Validates a circuit edit with the engine and adds it to the history. Returns the engine's reason on rejection. */
-  async function commit(next: Draft, renamed?: Rename, context?: DefinitionContext): Promise<string | null> {
+  async function commit(next: Draft, renamed?: Rename, context?: DefinitionContext, allowPaused = false): Promise<string | null> {
     const before = state.draft;
-    const reason = await applyDraft(next, renamed, context);
+    const reason = await applyDraft(next, renamed, context, allowPaused);
     if (reason === null) record({ before, after: next, renamed });
     return reason;
   }
@@ -343,7 +386,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
 
   /**
    * Puts back the draft from one side of a step, then moves the step to the other stack. The history stays as it
-   * was if the engine refuses, which only happens when the engine itself fails.
+   * was if the engine refuses a flat netlist. Linked history can be repaired if refreshed definitions invalidate it.
    */
   async function travel(from: Step[], to: Step[], side: "before" | "after") {
     drop();
@@ -351,7 +394,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     if (!step) return;
     update({ interaction: { kind: "idle" } });
     const renamed = step.renamed && (side === "after" ? step.renamed : { from: step.renamed.to, to: step.renamed.from });
-    const reason = await applyDraft(step[side], renamed);
+    const reason = await applyDraft(step[side], renamed, state, true);
     if (reason !== null) {
       notify(`The editor could not ${side === "before" ? "undo" : "redo"} the last change: ${reason}`, { x: 24, y: 24 });
       return;
@@ -419,13 +462,18 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   /** Starts a wire from a pin. */
   function startWiring(anchor: PinRef, source: Wiring["source"]) {
     const descriptor = pinFor(anchor);
-    if (!descriptor) return;
+    if (!descriptor || state.simulationProblem) return;
+    const started: Interaction = { kind: "wiring", anchor, direction: descriptor.direction, source, end: locate(anchor), targets: new Map() };
+    update({ interaction: started, selection: undefined, notice: undefined });
+    checkTargets(started);
+  }
+
+  function checkTargets(started: Wiring) {
     const { draft } = state;
+    const { anchor } = started;
     const pins = draft.netlist.components.flatMap((part) => pinsOf(part)
       .map(({ id: pin }) => ({ component: part.id, pin }))
       .filter((pin) => pinKey(pin) !== pinKey(anchor)));
-    const started: Interaction = { kind: "wiring", anchor, direction: descriptor.direction, source, end: locate(anchor), targets: new Map() };
-    update({ interaction: started, selection: undefined, notice: undefined });
     // The verdicts only decorate the pins, so other commands need not wait for them.
     const lookup = engine.checkWires(draft.netlist, pins.map((pin) => wireBetween(started, pin)), resolvedFor(draft.netlist, state)).then((reasons) => {
       const current = wiring();
@@ -435,6 +483,25 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       aim(current.end, current.over);
     }, () => undefined);
     lookups = Promise.all([lookups, lookup]);
+  }
+
+  function applyRefreshedDefinitions(context: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>) {
+    let interaction = state.interaction;
+    const wasWiring = interaction.kind === "wiring";
+    if (interaction.kind === "wiring") {
+      const { anchor } = interaction;
+      const part = findComponent(state.draft, anchor.component);
+      const direction = part && pinsFor(part, definitionOf(part, context.definitions))
+        .find(({ id }) => id === anchor.pin)?.direction;
+      interaction = simulation.simulationProblem || direction !== interaction.direction
+        ? { kind: "idle" }
+        : { ...interaction, anchor: { ...anchor }, targets: new Map(), snapped: undefined };
+    }
+    update({
+      ...context, ...simulation, ...(wasWiring && { interaction, notice: undefined }),
+      announcement: simulation.simulationProblem ? undefined : "Subcircuits refreshed.",
+    });
+    if (interaction.kind === "wiring") checkTargets(interaction);
   }
 
   /** Ends the pending wire on a pin. Without a valid pin the wire is canceled and the circuit stays as it was. */
@@ -545,16 +612,40 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     openDraft(draft, context = { definitions: {} }) {
       return run(async () => {
         const { definitions, rootId } = context;
-        const levels = await engine.load(draft.netlist, {}, resolvedFor(draft.netlist, context));
+        const simulation = await simulateDraft(draft.netlist, context, {}, { allowPaused: canDrawDraft(draft) });
         undoSteps.length = 0;
         redoSteps.length = 0;
         dragStart = undefined;
         naming = undefined;
         update({
-          draft, levels, definitions, rootId, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
+          draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
           canUndo: false, canRedo: false, focus: undefined,
         });
       });
+    },
+    async refreshSubcircuits(resolve, rootId) {
+      const request = ++refreshRequests;
+      const { version, netlist, ids, root } = await run(() => {
+        const { draft } = state;
+        const drafts = [draft, ...[...undoSteps, ...redoSteps].flatMap(({ before, after }) => [before, after])];
+        const ids = new Set(drafts.flatMap(({ netlist }) => linkedCircuitIds(netlist)));
+        return { version: draftVersion, netlist: draft.netlist, ids: [...ids], root: rootId ?? state.rootId };
+      });
+      if (ids.length === 0) return;
+      try {
+        const definitions = await resolve(ids, root);
+        await run(async () => {
+          if (request !== refreshRequests || version !== draftVersion) return;
+          const context = { definitions, rootId: root };
+          const simulation = await simulateDraft(netlist, context, carriedInputs(netlist), { allowPaused: true, preserveRun: true });
+          applyRefreshedDefinitions(context, simulation);
+        });
+      } catch (error) {
+        await run(() => {
+          if (request !== refreshRequests || version !== draftVersion) return;
+          update({ announcement: `Could not refresh subcircuits: ${messageOf(error)}` });
+        });
+      }
     },
     followRenames: () => queue.follower(),
 
@@ -696,7 +787,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const next = selection.kind === "component"
           ? removeComponent(state.draft, selection.id)
           : disconnect(state.draft, selection.wire);
-        if (await commit(next) !== null) return;
+        if (await commit(next, undefined, state, state.simulationProblem !== undefined) !== null) return;
         update({ selection: undefined });
         focus({ kind: "canvas" });
       });

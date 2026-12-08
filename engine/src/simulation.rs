@@ -28,6 +28,11 @@ impl Simulator {
         Ok(Self::start(hierarchy.compile()?))
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn same_graph(&self, other: &Self) -> bool {
+        self.circuit.same_graph(&other.circuit)
+    }
+
     fn start(circuit: Compiled) -> Self {
         let signals = circuit.nodes.iter().map(|node| node.initial).collect();
         let mut sim = Self {

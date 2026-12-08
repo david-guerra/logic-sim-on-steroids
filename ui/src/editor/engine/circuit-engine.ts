@@ -34,6 +34,8 @@ export interface CircuitEngine {
    * for its INPUT components. An empty netlist stops the simulation. Keeps the running simulation when invalid.
    */
   load(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution): Promise<Levels>;
+  /** Loads refreshed definitions, preserving the simulation when the compiled graph is equivalent. */
+  refresh(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution): Promise<Levels>;
   /** For each candidate wire, the engine's reason for rejecting `netlist` with that wire added, or null when valid. */
   checkWires(netlist: AuthoringCircuit, wires: AuthoringWire[], resolution?: Resolution): Promise<(string | null)[]>;
   /** Sets INPUT values on the running simulation and settles it. */

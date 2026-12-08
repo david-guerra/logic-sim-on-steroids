@@ -21,6 +21,7 @@ interface DrawnPart {
   handle: SVGRectElement;
   toggle?: SVGGElement;
   toggleTitle?: SVGTitleElement;
+  pinLayout: PinDescriptor[];
   pins: { descriptor: PinDescriptor; port: SVGCircleElement; title: SVGTitleElement }[];
 }
 
@@ -57,14 +58,14 @@ function drawSubcircuit(part: SubcircuitPlacement, definition: CircuitDefinition
     svg("text", { class: "kind-label", x: center, y: -14, "text-anchor": "middle" },
       name.length > 26 ? `${name.slice(0, 25)}…` : name),
   );
-  for (const { id, direction, offset: { x, y } } of pins) {
+  for (const { id, direction, offset: { x, y }, unavailable } of pins) {
     const input = direction === "input";
     group.append(
-      svg("path", { class: "marks", d: `M ${x},${y} h ${input ? 8 : -8}` }),
+      svg("path", { class: unavailable ? "marks unavailable-pin" : "marks", d: `M ${x},${y} h ${input ? 8 : -8}` }),
       svg("text", {
         class: "pin-label linked-pin-label", x: input ? 15 : SUBCIRCUIT_WIDTH - 15, y: y + 3,
         "text-anchor": input ? "start" : "end",
-      }, shortId(id)),
+      }, unavailable ? `${shortId(id)} ?` : shortId(id)),
     );
   }
   return { group, value: undefined, bottom };
@@ -88,10 +89,9 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   let routes = new Map<string, DrawnWire>();
   let last: EditorState | undefined;
 
-  function createPart(part: AuthoringComponent, definition?: CircuitDefinition): DrawnPart {
-    const descriptors = pinsFor(part, definition);
+  function createPart(part: AuthoringComponent, definition: CircuitDefinition | undefined, pinLayout: PinDescriptor[]): DrawnPart {
     const drawnPart = part.type === "SUBCIRCUIT"
-      ? drawSubcircuit(part, definition, descriptors)
+      ? drawSubcircuit(part, definition, pinLayout)
       : { ...drawPart(symbolLayer, part, { x: 0, y: 0 }), bottom: 45 };
     const { group, value, bottom } = drawnPart;
     const width = part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH - 16 : 93;
@@ -116,7 +116,7 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       value.setAttribute("x", "27");
       group.append(toggle);
     }
-    const pins = descriptors.map((descriptor) => {
+    const pins = pinLayout.filter(({ unavailable }) => !unavailable).map((descriptor) => {
       const { id, offset: { x, y } } = descriptor;
       const port = svg("circle", {
         class: "editor-pin", "data-pin": id, cx: x, cy: y, r: 5, tabindex: 0, role: "button", "aria-pressed": "false",
@@ -127,7 +127,7 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       return { descriptor, port, title };
     });
     const drawn: DrawnPart = {
-      part, definition, at: undefined, group, value, handle, toggle, toggleTitle, pins,
+      part, definition, at: undefined, group, value, handle, toggle, toggleTitle, pins, pinLayout,
       title: group.querySelector<SVGTitleElement>(":scope > title")!,
       label: group.querySelector<SVGTextElement>(".id-label")!,
     };
@@ -164,23 +164,25 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   }
 
   /** Matches the drawn components and wires to a new netlist, keeping the elements of unchanged ones. */
-  function reconcile(next: AuthoringCircuit, definitions: Definitions) {
-    const matches = (drawn: DrawnPart | undefined, part: AuthoringComponent, definition?: CircuitDefinition) =>
-      drawn?.part.type === part.type && drawn.definition === definition;
+  function reconcile(next: AuthoringCircuit, definitions: Definitions, paused: boolean) {
     const previous = netlist;
     const nextIds = new Set(next.components.map(({ id }) => id));
     const nextParts = next.components.map((part, index) => {
       const definition = definitionOf(part, definitions);
+      const pinLayout = pinsFor(part, definition, paused ? next.wires : undefined);
+      const matches = (drawn: DrawnPart | undefined) => drawn?.part.type === part.type
+        && drawn.definition === definition && drawn.pinLayout.length === pinLayout.length
+        && drawn.pinLayout.every(({ id, direction }, index) => id === pinLayout[index].id && direction === pinLayout[index].direction);
       let drawn = partsById.get(part.id);
-      if (!matches(drawn, part, definition)) drawn = undefined;
+      if (!matches(drawn)) drawn = undefined;
       if (!drawn) {
         // A component that left at the same index with the same type was renamed.
         const before = previous.components[index];
         const renamed = before && !nextIds.has(before.id) && before.type === part.type && partsById.get(before.id);
-        if (renamed && matches(renamed, part, definition)) drawn = renamed;
+        if (renamed && matches(renamed)) drawn = renamed;
       }
       if (drawn) writeId(drawn, part);
-      return drawn ?? createPart(part, definition);
+      return drawn ?? createPart(part, definition, pinLayout);
     });
     const kept = new Set(nextParts);
     for (const drawn of parts) if (!kept.has(drawn)) drawn.group.remove();
@@ -198,8 +200,9 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
     netlist = next;
   }
 
-  function locate({ component, pin }: PinRef, positions: Draft["positions"]) {
-    const { descriptor: { offset } } = partsById.get(component)!.pins.find(({ descriptor }) => descriptor.id === pin)!;
+  function locate({ component, pin }: PinRef, positions: Draft["positions"], direction?: PinDescriptor["direction"]) {
+    const { offset } = partsById.get(component)!.pinLayout.find((descriptor) =>
+      descriptor.id === pin && (!direction || descriptor.direction === direction))!;
     const { x, y } = positions.get(component)!;
     return { x: x + offset.x, y: y + offset.y };
   }
@@ -218,7 +221,7 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       const to = positions.get(wire.to.component);
       if (!pinsChanged && from === ends[0] && to === ends[1]) continue;
       route.ends = [from, to];
-      const d = wirePath(locate(wire.from, positions), locate(wire.to, positions));
+      const d = wirePath(locate(wire.from, positions, "output"), locate(wire.to, positions, "input"));
       line.setAttribute("d", d);
       hit.setAttribute("d", d);
     }
@@ -306,12 +309,14 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   return {
     element: root,
     render(state) {
-      const { draft, definitions, levels, interaction, selection, bounds } = state;
+      const { draft, definitions, levels, interaction, selection, bounds, simulationProblem } = state;
       const pinsChanged = definitions !== last?.definitions;
       const structure = pinsChanged || draft.netlist !== last?.draft.netlist;
       if (bounds !== last?.bounds) resize(bounds);
-      if (structure) reconcile(draft.netlist, definitions);
-      if (structure || draft.positions !== last?.draft.positions) reposition(draft.positions, pinsChanged);
+      if (structure) reconcile(draft.netlist, definitions, simulationProblem !== undefined);
+      if (structure || draft.positions !== last?.draft.positions) {
+        reposition(draft.positions, pinsChanged || (structure && Boolean(simulationProblem || last?.simulationProblem)));
+      }
       if (structure || levels !== last?.levels) paint(levels);
       if (structure || interaction !== last?.interaction || draft.positions !== last?.draft.positions) {
         drawInteraction(interaction, draft.positions);

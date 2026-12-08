@@ -13,6 +13,8 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
   const { components } = useEditor((state) => state.draft.netlist);
+  const paused = useEditor((state) => state.simulationProblem !== undefined);
+  const { companion, saved } = view.workspace;
   return (
     <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
       <h1 className="m-0 text-[13px] font-semibold tracking-[-.01em]">Circuit editor</h1>
@@ -37,16 +39,25 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
         </Button>
         <Button
           variant="outline" className={barButton} id="step-clock" aria-keyshortcuts="C"
-          disabled={!components.some(({ type }) => type === "CLOCK")} onClick={() => void view.model.stepClock()}
+          disabled={paused || !components.some(({ type }) => type === "CLOCK")} onClick={() => void view.model.stepClock()}
         >
           Step clock <Kbd className="max-sm:hidden">C</Kbd>
         </Button>
         <Button
           variant="outline" className={barButton} id="reset-simulation" aria-keyshortcuts="R"
-          disabled={components.length === 0} onClick={() => void view.model.resetSimulation()}
+          disabled={paused || components.length === 0} onClick={() => void view.model.resetSimulation()}
         >
           Reset simulation <Kbd className="max-sm:hidden">R</Kbd>
         </Button>
+        {companion && components.some(({ type }) => type === "SUBCIRCUIT") && (
+          <Button
+            variant="outline" className={barButton} id="refresh-subcircuits"
+            title="Load the latest saved subcircuit definitions"
+            onClick={() => void view.model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id ?? view.recoveredBase?.id)}
+          >
+            Refresh subcircuits
+          </Button>
+        )}
         <Button
           variant="outline" className={barButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
           aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}

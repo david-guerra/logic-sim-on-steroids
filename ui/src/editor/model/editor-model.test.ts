@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, test } from "vitest";
 import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
-import type { Circuit, Kind, Wire } from "../../../../engine/types";
+import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
 import { createEditorModel, statusText, type EditorModel } from "./editor-model";
+import type { Definitions } from "./subcircuit-pins";
 
 initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
 
@@ -582,4 +583,169 @@ test("redoing a component deletion clears a selected wire with the draft change"
   });
   await model.redo();
   expect(model.getState().selection).toBeUndefined();
+});
+
+const endpoint = (component: string, pin: string) => ({ component, pin });
+const link = (source: string, output: string, target: string, input: string) =>
+  ({ from: endpoint(source, output), to: endpoint(target, input) });
+
+const child: AuthoringCircuit = {
+  components: [
+    { id: "in", type: "INPUT" }, { id: "invert", type: "NOT" }, { id: "out", type: "OUTPUT" },
+  ],
+  wires: [link("in", "out", "invert", "in"), link("in", "out", "out", "in")],
+};
+
+const resolvedChild = (netlist = child, revision = "original"): Definitions =>
+  ({ child: { name: "Signal driver", netlist, revision } });
+
+const linkedParent: AuthoringCircuit = {
+  components: [
+    { id: "live", type: "INPUT", initial: 0 }, { id: "clock", type: "CLOCK" },
+    { id: "held", type: "DFF", initial: 0 }, { id: "placement", type: "SUBCIRCUIT", circuitId: "child" },
+    { id: "result", type: "OUTPUT" },
+  ],
+  wires: [
+    link("live", "out", "held", "d"), link("clock", "out", "held", "clk"),
+    link("live", "out", "placement", "in"), link("placement", "out", "result", "in"),
+  ],
+};
+
+async function openLinkedParent(definitions = resolvedChild()) {
+  await model.openDraft({
+    netlist: linkedParent,
+    positions: new Map(linkedParent.components.map(({ id }, index) => [id, { x: 100 + 120 * index, y: 120 }])),
+  }, { definitions, rootId: "parent" });
+}
+
+test("refresh preserves a running graph and restarts a changed graph with the parent's live inputs", async () => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  const { draft } = model.getState();
+  const signals = () => ["live", "clock", "held", "result"].map((id) => model.signalOf(id));
+  expect(signals()).toEqual([1, 1, 1, 1]);
+
+  const sameGraph: AuthoringCircuit = {
+    components: [{ id: "in", type: "INPUT", initial: 1 }, child.components[2], child.components[1]],
+    wires: [...child.wires].reverse(),
+  };
+  await model.refreshSubcircuits(async () => resolvedChild(sameGraph, "layout"));
+  expect(signals()).toEqual([1, 1, 1, 1]);
+  expect(model.getState().definitions.child.revision).toBe("layout");
+
+  const changedGraph = { ...child, wires: [child.wires[0], link("invert", "out", "out", "in")] };
+  await model.refreshSubcircuits(async () => resolvedChild(changedGraph, "logic"));
+  expect(signals()).toEqual([1, 0, 0, 0]);
+  expect(model.getState()).toMatchObject({ draft, rootId: "parent", canUndo: true });
+  await model.undo();
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 460, y: 120 });
+  expect(signals()).toEqual([1, 0, 0, 0]);
+});
+
+test("refresh pauses stale wires and removal repairs the draft one wire at a time", async () => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  const { draft } = model.getState();
+  const renamedPorts: AuthoringCircuit = {
+    components: [{ id: "data", type: "INPUT" }, { id: "value", type: "OUTPUT" }],
+    wires: [link("data", "out", "value", "in")],
+  };
+  await model.refreshSubcircuits(async () => resolvedChild(renamedPorts));
+  expect(statusText(model.getState())).toMatch(/paused.*invalid input pin placement.in/i);
+  expect(model.getState().draft).toBe(draft);
+  await model.stepClock();
+  expect(model.signalOf("clock")).toBe("X");
+
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  model.select({ kind: "wire", wire: linkedParent.wires[2] });
+  await model.removeSelection();
+  expect(model.getState().draft.netlist.wires).toHaveLength(3);
+  expect(statusText(model.getState())).toMatch(/paused.*invalid output pin placement.out/i);
+  model.select({ kind: "wire", wire: linkedParent.wires[3] });
+  await model.removeSelection();
+  expect(model.getState().draft.netlist.wires).toHaveLength(2);
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 472, y: 120 });
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 0, 0]);
+  await model.undo();
+  expect(model.getState().draft.netlist.wires).toHaveLength(3);
+  expect(model.getState().simulationProblem).toContain("invalid output pin placement.out");
+  await model.redo();
+  expect(model.getState().simulationProblem).toBeUndefined();
+});
+
+test("an unresolved saved draft stays visible and refresh resumes after the definition returns", async () => {
+  await openLinkedParent({});
+  const { draft } = model.getState();
+  expect(draft.netlist).toBe(linkedParent);
+  expect(statusText(model.getState())).toMatch(/missing saved circuit "child" for subcircuit placement/);
+
+  await model.refreshSubcircuits(async () => resolvedChild());
+  expect(model.signalOf("result")).toBe(0);
+  await model.toggleInput("live");
+  await model.refreshSubcircuits(async () => ({}));
+  expect(model.getState().draft).toBe(draft);
+  expect(model.signalOf("result")).toBe("X");
+  await model.refreshSubcircuits(async () => resolvedChild());
+  expect(model.signalOf("result")).toBe(1);
+});
+
+test("removing a malformed linked definition resumes the rest of the draft", async () => {
+  await openLinkedParent();
+  model.openPicker({ x: 620, y: 240 });
+  await model.placeSubcircuit("other", { other: { name: "Other", revision: "original", netlist: child } });
+  await model.commitRename();
+  const invalidDefinition = {
+    ...child,
+    components: [{ ...child.components[0], invalidField: true }, ...child.components.slice(1)],
+  };
+  await model.refreshSubcircuits(async () => ({
+    ...resolvedChild(), other: { name: "Other", revision: "broken", netlist: invalidDefinition },
+  }));
+  expect(model.getState().simulationProblem).toMatch(/saved circuit "other".*untagged enum Part/);
+  model.select({ kind: "component", id: "SUBCIRCUIT1" });
+  await model.removeSelection();
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(model.signalOf("result")).toBe(0);
+  await model.undo();
+  expect(model.getState().simulationProblem).toContain('saved circuit "other"');
+});
+
+test("opening a corrupt parent with an unknown wire endpoint leaves the previous draft intact", async () => {
+  await openLinkedParent();
+  const { draft } = model.getState();
+  const corrupt = {
+    ...draft,
+    netlist: { ...linkedParent, wires: [link("missing", "out", "result", "in")] },
+  };
+  await expect(model.openDraft(corrupt, { definitions: resolvedChild() })).rejects.toThrow("unknown component missing");
+  expect(model.getState().draft).toBe(draft);
+});
+
+test.each(["edit", "open", "refresh"])("an earlier refresh cannot replace a newer %s", async (action) => {
+  await openLinkedParent();
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let respond!: (definitions: Definitions) => void;
+  const response = new Promise<Definitions>((resolve) => { respond = resolve; });
+  const pending = model.refreshSubcircuits(() => {
+    markStarted();
+    return response;
+  });
+  await started;
+  if (action === "edit") model.nudgeComponent("placement", { x: 1, y: 0 });
+  if (action === "open") await model.openDraft({
+    netlist: { components: [{ id: "other", type: "INPUT", initial: 1 }], wires: [] },
+    positions: new Map([["other", { x: 100, y: 120 }]]),
+  });
+  if (action === "refresh") await model.refreshSubcircuits(async () => resolvedChild(child, "newer"));
+  const { draft, definitions } = model.getState();
+  respond({});
+  await pending;
+  expect(model.getState().draft).toBe(draft);
+  expect(model.getState().definitions).toBe(definitions);
+  expect(model.getState().simulationProblem).toBeUndefined();
 });

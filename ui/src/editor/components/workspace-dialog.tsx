@@ -29,11 +29,11 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
 
   useEffect(() => {
     if (!conflict) return;
-    let lastDraft = model.getState().draft;
+    let { draft, definitions } = model.getState();
     return model.subscribe(() => {
       const state = model.getState();
-      if (state.draft === lastDraft) return;
-      lastDraft = state.draft;
+      if (state.draft === draft && state.definitions === definitions) return;
+      ({ draft, definitions } = state);
       setRecoveryStored(storeConflictingDraft(conflict, state));
     });
   }, [conflict, model]);
@@ -76,6 +76,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       setCircuits(available);
       setCompanion(client);
       setPairingCode("");
+      if (conflict) await model.refreshSubcircuits(client.resolveSubcircuits, conflict.id);
     });
   }
 

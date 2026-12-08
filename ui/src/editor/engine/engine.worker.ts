@@ -8,6 +8,7 @@ const core = createEngineCore(createSimulator);
 function answer({ method, params }: EngineRequest): Levels | (string | null)[] {
   switch (method) {
     case "load": return core.load(...params);
+    case "refresh": return core.refresh(...params);
     case "checkWires": return core.checkWires(...params);
     case "setInputs": return core.setInputs(...params);
     case "stepClock": return core.stepClock(...params);

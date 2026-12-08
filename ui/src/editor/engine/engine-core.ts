@@ -4,6 +4,7 @@ import { levelFromSignal, type CircuitEngine, type Levels, type Resolution } fro
 /** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
 export interface SimulatorHandle {
   snapshot(): string;
+  same_graph(other: SimulatorHandle): boolean;
   update(inputsJson: string, advanceClock: boolean): string;
   free(): void;
 }
@@ -51,35 +52,39 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     }
   }
 
-  return {
-    load(netlist, inputs, resolution) {
-      // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
-      if (netlist.components.length === 0) {
-        running?.simulator.free();
-        running = undefined;
-        return { components: new Uint8Array(), pins: {} };
-      }
-      let simulator: SimulatorHandle;
-      let snapshot: Snapshot;
-      try {
-        // Carried inputs are already present when the simulator records its initial clock levels.
-        const components = netlist.components.map((part) => part.type === "INPUT" && Object.hasOwn(inputs, part.id)
-          ? { ...part, initial: inputs[part.id] }
-          : part);
-        simulator = createSimulator({ ...netlist, components }, resolution);
-      } catch (error) {
-        throw new Error(reasonOf(error));
-      }
-      try {
-        snapshot = JSON.parse(simulator.snapshot()) as Snapshot;
-      } catch (error) {
-        simulator.free();
-        throw new Error(reasonOf(error));
-      }
+  function load(netlist: AuthoringCircuit, inputs: Signals, resolution?: Resolution, preserveRun = false): Levels {
+    // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
+    if (netlist.components.length === 0) {
       running?.simulator.free();
-      running = { netlist, simulator };
-      return levelsOf(netlist, snapshot);
-    },
+      running = undefined;
+      return { components: new Uint8Array(), pins: {} };
+    }
+    let candidate: SimulatorHandle | undefined;
+    try {
+      // Carried inputs are already present when the simulator records its initial clock levels.
+      const components = netlist.components.map((part) => part.type === "INPUT" && Object.hasOwn(inputs, part.id)
+        ? { ...part, initial: inputs[part.id] }
+        : part);
+      candidate = createSimulator({ ...netlist, components }, resolution);
+      const retained = preserveRun && running?.simulator.same_graph(candidate) ? running.simulator : undefined;
+      const simulator = retained ?? candidate;
+      const levels = levelsOf(netlist, JSON.parse(simulator.snapshot()) as Snapshot);
+      if (!retained) {
+        running?.simulator.free();
+        running = { netlist, simulator };
+        candidate = undefined;
+      }
+      return levels;
+    } catch (error) {
+      throw new Error(reasonOf(error));
+    } finally {
+      candidate?.free();
+    }
+  }
+
+  return {
+    load,
+    refresh: (netlist, inputs, resolution) => load(netlist, inputs, resolution, true),
     checkWires(netlist, wires, resolution) {
       return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }, resolution));
     },
@@ -113,6 +118,7 @@ export function createLocalEngine(core: EngineCore): CircuitEngine {
   }
   return {
     load: (...params) => call(() => core.load(...params)),
+    refresh: (...params) => call(() => core.refresh(...params)),
     checkWires: (...params) => call(() => core.checkWires(...params)),
     setInputs: (changes) => call(() => core.setInputs(changes)),
     stepClock: () => call(() => core.stepClock()),

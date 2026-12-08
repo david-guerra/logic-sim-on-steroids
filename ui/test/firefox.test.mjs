@@ -563,7 +563,7 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
 
 });
 
-test("Firefox builds a linked 4-bit adder that MCP can test and rewire", { timeout: 120_000 }, async (t) => {
+test("Firefox builds, rewires, and refreshes a linked 4-bit adder through MCP", { timeout: 120_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
@@ -733,6 +733,49 @@ test("Firefox builds a linked 4-bit adder that MCP can test and rewire", { timeo
   await toggle("SpareCin");
   await driver.wait(async () => await outputBits() === "00010", 5000, "the replacement carry input drives the sum");
 
+  for (const id of ["a0", "a1", "a2", "a3"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "00001", 5000, "15 + 0 + carry gives 0000 with carry 1");
+  const savedWiring = await routes();
+  await focus('[data-component="adder2"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await driver.wait(async () => await position("adder2") !== moved, 5000, "move a placement without saving");
+  const unsavedPosition = await position("adder2");
+  await place("OUTPUT", "draftProbe", 1020, 245);
+  await wire("SpareCin", "out", "draftProbe", "in");
+  const unsavedWiring = await routes();
+  assert.equal(unsavedWiring.length, savedWiring.length + 1);
+
+  const childEdit = { id: fullAdder.id, base_revision: fullAdder.revision, to: { component: "sum", pin: "in" } };
+  const childChanged = await rewire({ ...childEdit, from: { component: "xor_ab", pin: "out" } });
+  assert.ok(!childChanged.isError, JSON.stringify(childChanged));
+  const freshTest = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{ a0: 1, a1: 1, a2: 1, a3: 1, SpareCin: 1 }],
+    expected_outputs: [{ s3: 1, s2: 1, s1: 1, s0: 1, Cout: 1 }],
+  } });
+  assert.ok(!freshTest.isError, JSON.stringify(freshTest));
+  assert.equal(freshTest.structuredContent.passed, true, JSON.stringify(freshTest.structuredContent.trace));
+  assert.equal(freshTest.structuredContent.revision, updated.revision);
+  const newChildRevision = childChanged.structuredContent.circuit.revision;
+  assert.deepEqual(freshTest.structuredContent.dependency_revisions, { [fullAdder.id]: newChildRevision });
+  assert.equal(await outputBits(), "00001");
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await outputBits() === "11111", 5000, "refresh changes all four sum bits");
+  assert.deepEqual(await routes(), unsavedWiring);
+  assert.equal(await position("adder2"), unsavedPosition);
+  const undo = await driver.findElement(By.xpath('//button[normalize-space()="Undo"]'));
+  await undo.click();
+  await driver.wait(async () => (await routes()).length === savedWiring.length, 5000, "refresh keeps the wiring undo step");
+  await undo.click();
+  await driver.wait(async () => (await findAll('[data-component="draftProbe"]')).length === 0, 5000);
+  await undo.click();
+  await driver.wait(async () => await position("adder2") === moved, 5000, "refresh keeps the layout undo step");
+  assert.equal(await outputBits(), "11111");
+
+  const restored = await rewire({ ...childEdit, base_revision: newChildRevision, from: { component: "xor_sum", pin: "out" } });
+  assert.ok(!restored.isError, JSON.stringify(restored));
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await outputBits() === "00001", 5000, "refresh restores the original sum");
+
   if (process.env.MEASURE_WIRE_TARGETS) {
     // Every input pin on the finished adder is occupied. Add an unwired output as a probe target.
     await place("OUTPUT", "probe", 990, 395);
@@ -761,6 +804,93 @@ test("Firefox builds a linked 4-bit adder that MCP can test and rewire", { timeo
     const browserVersion = (await driver.getCapabilities()).get("browserVersion");
     t.diagnostic(`Firefox ${browserVersion}, wire target times in ms: ${samples.map((sample) => sample.toFixed(1)).join(", ")}`);
   }
+
+  const externallyChanged = await rewire({
+    ...currentEdit, from: { component: "Cin", pin: "out" },
+  });
+  assert.ok(!externallyChanged.isError, JSON.stringify(externallyChanged));
+  await click('[data-component="adder2"] .component-handle');
+  await click("#refresh-subcircuits");
+  await driver.wait(until.elementTextContains(await find("#status"), "Subcircuits refreshed"), 5000);
+  assert.deepEqual(await routes(), savedWiring);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000);
+  await click("#workspace-save");
+  await driver.wait(until.elementTextContains(
+    await driver.wait(until.elementLocated(By.id("workspace-error")), 5000), "Save conflict",
+  ), 5000);
+});
+
+test("Firefox opens a broken linked circuit and repairs stale wires individually", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-repair-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const childId = randomUUID();
+  const parentId = randomUUID();
+  const childPath = join(workspace, "Buffer.json");
+  const wire = (source, output, target, input) => ({
+    from: { component: source, pin: output }, to: { component: target, pin: input },
+  });
+  async function saveChild(input, output) {
+    await writeFile(childPath, JSON.stringify({
+      version: 1, id: childId, revision: randomUUID(),
+      positions: { [input]: { x: 100, y: 120 }, [output]: { x: 550, y: 120 } },
+      netlist: {
+        components: [{ id: input, type: "INPUT" }, { id: output, type: "OUTPUT" }],
+        wires: [wire(input, "out", output, "in")],
+      },
+    }));
+  }
+  await writeFile(join(workspace, "Parent.json"), JSON.stringify({
+    version: 2, id: parentId, revision: randomUUID(),
+    positions: { source: { x: 100, y: 160 }, buffer: { x: 350, y: 160 }, result: { x: 700, y: 160 } },
+    netlist: {
+      components: [{ id: "source", type: "INPUT", initial: 1 },
+        { id: "buffer", type: "SUBCIRCUIT", circuitId: childId }, { id: "result", type: "OUTPUT" }],
+      wires: [wire("source", "out", "buffer", "dataIn"), wire("buffer", "dataOut", "result", "in")],
+    },
+  }));
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, type, value } = await openEditor(t);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${parentId}"]`)), 5000);
+  await click(`[data-circuit-id="${parentId}"]`);
+  const status = await find("#status");
+  const expectStatus = (message) => driver.wait(until.elementTextContains(status, message), 5000);
+  const routeSelectors = [wireElement("buffer", "dataIn"), wireElement("result", "in")];
+  const checkVisibleRoutes = async () => {
+    for (const selector of routeSelectors) {
+      assert.match(await (await find(`${selector} .wire-line`)).getAttribute("d"), /^M /);
+    }
+  };
+  await expectStatus(`missing saved circuit "${childId}" for subcircuit buffer`);
+  await checkVisibleRoutes();
+  assert.equal(await value("result"), "X");
+
+  await saveChild("dataIn", "dataOut");
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await value("result") === "1", 5000, "the restored definition resumes simulation");
+
+  await saveChild("replacementIn", "replacementOut");
+  await click("#refresh-subcircuits");
+  await expectStatus("invalid input pin buffer.dataIn");
+  await checkVisibleRoutes();
+  const removeWire = async (selector) => {
+    const route = await find(selector);
+    await driver.executeScript("arguments[0].focus()", route);
+    await type(Key.ENTER);
+    const deleteAction = await find('#selection-actions [data-action="delete"]');
+    await driver.wait(until.elementIsVisible(deleteAction), 5000);
+    await type(Key.DELETE);
+    await driver.wait(until.stalenessOf(route), 5000);
+  };
+  await removeWire(routeSelectors[0]);
+  await expectStatus("invalid output pin buffer.dataOut");
+  await removeWire(routeSelectors[1]);
+  assert.equal((await findAll("[data-wire-to]")).length, 0);
+  assert.equal(await (await find("#reset-simulation")).isEnabled(), true);
+  assert.equal(await value("source"), "1");
 });
 
 test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {

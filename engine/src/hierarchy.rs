@@ -1,8 +1,12 @@
 use crate::netlist::{
     validate_id, validate_sheet_size, Compiled, Component, ComponentNode, Kind, Signal, Wire,
 };
-use serde::Deserialize;
+use serde::{
+    de::{Error, MapAccess, Visitor},
+    Deserialize, Deserializer,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
 
 const MAX_COMPONENTS: usize = 1024;
 const MAX_WIRES: usize = 2048;
@@ -12,7 +16,35 @@ const MAX_WIRES: usize = 2048;
 pub struct ResolvedNetlist {
     root: Sheet,
     root_id: Option<String>,
+    #[serde(deserialize_with = "read_definitions")]
     definitions: HashMap<String, Sheet>,
+}
+
+fn read_definitions<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<String, Sheet>, D::Error> {
+    struct Definitions;
+
+    impl<'de> Visitor<'de> for Definitions {
+        type Value = HashMap<String, Sheet>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("saved circuit definitions keyed by ID")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut entries: A) -> Result<Self::Value, A::Error> {
+            let mut definitions = HashMap::new();
+            while let Some(id) = entries.next_key::<String>()? {
+                let sheet = entries
+                    .next_value()
+                    .map_err(|error| A::Error::custom(format!("saved circuit {id:?}: {error}")))?;
+                definitions.insert(id, sheet);
+            }
+            Ok(definitions)
+        }
+    }
+
+    deserializer.deserialize_map(Definitions)
 }
 
 #[derive(Deserialize)]

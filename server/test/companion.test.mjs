@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rename, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -128,6 +128,18 @@ test("the companion saves linked circuits and resolves one saved definition per 
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).currentRevision, saved.circuit.revision);
   assert.deepEqual(await (await request(parentPath)).json(), saved);
+
+  const invalidChild = { ...halfAdder, wires: [
+    { from: { component: "A", pin: "unknown" }, to: { component: "xor", pin: "a" } },
+  ] };
+  await writeFile(join(workspace, "renamed.json"), JSON.stringify({ ...child, netlist: invalidChild }));
+  const definitions = { [child.id]: { name: "renamed", revision: child.revision, netlist: invalidChild } };
+  const refresh = await request("/subcircuits/resolve", "POST", { circuitIds: [child.id, child.id], rootId: parent.id });
+  assert.equal(refresh.status, 200);
+  assert.deepEqual(await refresh.json(), definitions, "the compiler can diagnose an invalid but readable definition");
+  assert.deepEqual((await (await request(`${parentPath}/resolved`)).json()).definitions, definitions);
+  assert.equal((await request(`/circuits/${child.id}`)).status, 404);
+  assert.ok(!(await (await request("/subcircuits")).json()).some(({ id }) => id === child.id));
 });
 
 test("a child cannot invalidate a saved direct dependent", { timeout: 15_000 }, async (t) => {

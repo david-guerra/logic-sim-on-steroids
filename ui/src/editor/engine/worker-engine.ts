@@ -34,6 +34,7 @@ export function createWorkerEngine(): CircuitEngine {
 
   return {
     load: (...params) => call("load", params),
+    refresh: (...params) => call("refresh", params),
     checkWires: (...params) => call("checkWires", params),
     setInputs: (changes) => call("setInputs", [changes]),
     stepClock: () => call("stepClock", []),

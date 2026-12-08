@@ -56,6 +56,10 @@ After pairing the editor, open the component picker and choose a combinational c
 
 A version `2` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions for those placements. If saving a child would break a saved circuit that places it directly, the workspace reports the affected circuit and rejects the save.
 
+Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
+
+If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
+
 ## Install
 
 ### Claude Desktop

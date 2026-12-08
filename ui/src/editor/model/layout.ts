@@ -1,7 +1,8 @@
 import type { AuthoringComponent } from "../../../../engine/types";
 import type { Point } from "../../circuit-pins";
+import { PINS } from "../../circuit-pins";
 import { findComponent, type Draft, type PinRef } from "./circuit-edits";
-import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions } from "./subcircuit-pins";
+import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 export type { Point };
 
@@ -19,10 +20,26 @@ export function bodyCenterX(type: AuthoringComponent["type"]) {
 /** The top edge of a component's drag handle, which also covers its ID label. */
 export const HANDLE_TOP = -43;
 
+/** A paused draft still needs drawable components and primitive endpoints. */
+export function canDrawDraft({ netlist: { components, wires }, positions }: Draft): boolean {
+  const parts = new Map(components.map((part) => [part.id, part]));
+  if (parts.size !== components.length || components.some((part) => !positions.has(part.id)
+    || (part.type !== "SUBCIRCUIT" && !Object.hasOwn(PINS, part.type)))) return false;
+  const drawable = ({ component, pin }: PinRef, direction: PinDescriptor["direction"]) => {
+    const part = parts.get(component);
+    return part && (part.type === "SUBCIRCUIT"
+      || pinsFor(part).some((descriptor) => descriptor.id === pin && descriptor.direction === direction));
+  };
+  return wires.every(({ from, to }) => drawable(from, "output") && drawable(to, "input"));
+}
+
 /** Where a pin of a component in the draft sits on the canvas. */
-export function pinLocation(draft: Draft, definitions: Definitions, { component, pin }: PinRef): Point {
+export function pinLocation(
+  draft: Draft, definitions: Definitions, { component, pin }: PinRef, direction?: PinDescriptor["direction"],
+): Point {
   const part = findComponent(draft, component)!;
-  const { offset } = pinsFor(part, definitionOf(part, definitions)).find(({ id }) => id === pin)!;
+  const { offset } = pinsFor(part, definitionOf(part, definitions), direction && draft.netlist.wires)
+    .find((descriptor) => descriptor.id === pin && (!direction || descriptor.direction === direction))!;
   const { x, y } = draft.positions.get(component)!;
   return { x: x + offset.x, y: y + offset.y };
 }
@@ -33,12 +50,13 @@ export function clampPosition({ x, y }: Point, { width, height }: Size): Point {
 }
 
 /** The canvas size that fills a viewport and contains every component. */
-export function canvasSize(draft: Draft, definitions: Definitions, viewport: Size): Size {
+export function canvasSize(draft: Draft, definitions: Definitions, viewport: Size, paused: boolean): Size {
   let right = MIN_CANVAS.width;
   let bottom = MIN_CANVAS.height;
   for (const part of draft.netlist.components) {
     const { x, y } = draft.positions.get(part.id)!;
-    const pins = part.type === "SUBCIRCUIT" ? pinsFor(part, definitionOf(part, definitions)) : [];
+    const pins = part.type === "SUBCIRCUIT"
+      ? pinsFor(part, definitionOf(part, definitions), paused ? draft.netlist.wires : undefined) : [];
     right = Math.max(right, x + (part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH + 72 : 180));
     bottom = Math.max(bottom, y + 90, ...pins.map(({ offset }) => y + offset.y + 48));
   }

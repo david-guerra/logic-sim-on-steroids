@@ -234,6 +234,28 @@ impl Netlist {
 }
 
 impl Compiled {
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn same_graph(&self, other: &Self) -> bool {
+        let other_nodes: HashMap<_, _> = other.nodes.iter().map(|node| (&node.id, node)).collect();
+        self.nodes.len() == other.nodes.len()
+            && self.nodes.iter().all(|node| {
+                other_nodes.get(&node.id).is_some_and(|candidate| {
+                    node.kind == candidate.kind
+                        // The caller supplies live root inputs when compiling for Refresh.
+                        && (node.kind == Kind::Input || node.initial == candidate.initial)
+                        && node.sources.map(|source| source.map(|i| &self.nodes[i].id))
+                            == candidate.sources.map(|source| source.map(|i| &other.nodes[i].id))
+                })
+            })
+            && self.pin_outputs.len() == other.pin_outputs.len()
+            && self.pin_outputs.iter().all(|(pin, &index)| {
+                other
+                    .pin_outputs
+                    .get(pin)
+                    .is_some_and(|&candidate| self.nodes[index].id == other.nodes[candidate].id)
+            })
+    }
+
     pub(crate) fn new(
         nodes: Vec<ComponentNode>,
         ids: HashMap<String, usize>,

@@ -83,6 +83,9 @@ export async function startCompanion(workspacePath: string) {
       const rootId = new URLSearchParams(request.url.split("?")[1]).get("rootId") ?? undefined;
       return reply(response, 200, await workspace.listSubcircuits(rootId));
     }
+    if (request.url === "/subcircuits/resolve" && request.method === "POST") {
+      return reply(response, 200, await workspace.resolveSubcircuits(await json(request)));
+    }
     if (request.url === "/circuits" && request.method === "GET") return reply(response, 200, await workspace.list());
     if (request.url === "/circuits" && request.method === "POST") {
       const { saved } = await workspace.save(await json(request));
