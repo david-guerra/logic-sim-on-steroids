@@ -3,6 +3,11 @@ import type { AuthoringCircuit, Circuit } from "../../engine/types";
 export const COMPANION_HOST = "127.0.0.1";
 export const COMPANION_PORT = 43167;
 export const COMPANION_URL = `http://${COMPANION_HOST}:${COMPANION_PORT}`;
+export const WORKSPACE_HEADER = "X-Logic-Sim-Workspace";
+
+export interface WorkspaceIdentity {
+  workspaceId: string;
+}
 
 export interface CircuitContents {
   netlist: AuthoringCircuit;

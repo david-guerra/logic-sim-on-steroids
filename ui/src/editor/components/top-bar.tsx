@@ -63,7 +63,7 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
           <Button
             variant="outline" className={barButton} id="refresh-subcircuits"
             title="Load the latest saved subcircuit definitions"
-            onClick={() => void view.model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id ?? view.recoveredBase?.id)}
+            onClick={() => void view.model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id)}
           >
             Refresh subcircuits
           </Button>

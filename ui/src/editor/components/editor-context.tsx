@@ -1,22 +1,22 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type RefObject } from "react";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { EditorModel, EditorState } from "../model/editor-model";
 import type { Point } from "../model/layout";
-import type { createCompanionClient } from "../workspace/companion-client";
+import type { connectCompanion, SavedCircuitBase } from "../workspace/companion-client";
+import type { RecoveryBase } from "../workspace/draft-recovery";
 
-export type CompanionClient = ReturnType<typeof createCompanionClient>;
+export type CompanionClient = Awaited<ReturnType<typeof connectCompanion>>;
 
 export interface WorkspaceConnection {
   companion: CompanionClient | undefined;
   setCompanion: (client: CompanionClient | undefined) => void;
-  saved: SavedCircuitSummary | undefined;
-  setSaved: (saved: SavedCircuitSummary | undefined) => void;
+  saved: SavedCircuitBase | undefined;
+  setSaved: (saved: SavedCircuitBase | undefined) => void;
 }
 
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
-  recoveredBase?: SavedCircuitSummary;
+  recoveredBase?: RecoveryBase;
   workspace: WorkspaceConnection;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;

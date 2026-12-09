@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
 import firefox from "selenium-webdriver/firefox.js";
-import { startCompanion } from "../../server/test/companion-process.mjs";
+import { launchCompanion, startCompanion } from "../../server/test/companion-process.mjs";
 import { measureDensePlayback } from "./dense-measurement.mjs";
 
 const site = new URL("../../dist/site/", import.meta.url);
@@ -1114,6 +1114,105 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
     ...passed, passed: false, failed_steps: [2],
     trace: passed.trace.with(2, { step: 2, actual: expectations[2], expected: wrong, passed: false }),
   });
+});
+
+test("Firefox keeps the original draft and base revision when a copied workspace is offered", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-original-"));
+  const copy = await mkdtemp(join(tmpdir(), "logic-sim-copy-"));
+  t.after(() => Promise.all([workspace, copy].map((directory) => rm(directory, { recursive: true, force: true }))));
+  const original = {
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 160 } },
+  };
+  const originalFile = join(workspace, "input.json");
+  await writeFile(originalFile, JSON.stringify(original));
+  await cp(workspace, copy, { recursive: true });
+  let companion = await launchCompanion(t, workspace);
+  const { driver, find, findAll, click, type } = await openEditor(t);
+  const button = (label) => driver.wait(until.elementLocated(By.xpath(`//dialog//button[normalize-space(.)="${label}"]`)), 5000);
+  const pair = async () => {
+    const field = await find("#pairing-code");
+    await field.clear();
+    await field.sendKeys(companion.code);
+    await click("#workspace-connect");
+  };
+  const openInput = async () => {
+    await (await button("Open input")).click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const position = () => find('[data-component="A"]').then((part) => part.getAttribute("transform"));
+  const readCopy = async () => JSON.parse(await readFile(join(copy, "input.json"), "utf8"));
+
+  await click("#workspace-toggle");
+  await pair();
+  await openInput();
+  const savedPosition = await position();
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+  await type(Key.ENTER, Key.ARROW_DOWN);
+  const draftPosition = await position();
+  assert.notEqual(draftPosition, savedPosition);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-disconnect")), 5000);
+  await click("#workspace-disconnect");
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await pair();
+  await (await button("Keep draft")).click();
+  assert.equal((await findAll("#workspace-save")).length, 0);
+  assert.deepEqual(await readCopy(), original);
+
+  await click("#workspace-close");
+  assert.equal(await position(), draftPosition);
+  await companion.stop();
+  const newer = { ...original, revision: randomUUID() };
+  await writeFile(originalFile, JSON.stringify(newer));
+  companion = await launchCompanion(t, workspace);
+  await click("#workspace-toggle");
+  await pair();
+  await (await button("Save changes")).click();
+  const conflict = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+  assert.match(await conflict.getText(), /Save conflict/);
+  assert.deepEqual(JSON.parse(await readFile(originalFile, "utf8")), newer);
+  await click("#workspace-disconnect");
+
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await pair();
+  await (await button("Discard and switch")).click();
+  const save = await button("Save circuit");
+  assert.equal(await save.isEnabled(), false);
+  await openInput();
+  assert.equal(await position(), savedPosition);
+  assert.deepEqual(await readCopy(), original);
+});
+
+test("Firefox can keep editing after a companion without workspace identification is refused", { timeout: 90_000 }, async (t) => {
+  const companion = createServer((request, response) => {
+    response.setHeader("Access-Control-Allow-Origin", request.headers.origin);
+    response.setHeader("Access-Control-Allow-Headers", "Authorization");
+    if (request.method === "OPTIONS") return response.writeHead(204).end();
+    response.setHeader("Content-Type", "application/json");
+    if (request.url === "/circuits") return response.end("[]");
+    response.writeHead(404).end(JSON.stringify({ error: "The companion route was not found." }));
+  });
+  await new Promise((resolve, reject) => {
+    companion.once("error", reject);
+    companion.listen(43167, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve, reject) => companion.close((error) => error ? reject(error) : resolve())));
+  const { driver, find, click, place, value } = await openEditor(t);
+  await place("INPUT", "A", 120, 160);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys("old-companion-code");
+  await click("#workspace-connect");
+  const message = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+  assert.match(await message.getText(), /download.*latest.*companion/i);
+  await click("#workspace-close");
+  await click('[data-component="A"] .switch-track');
+  assert.equal(await value("A"), "1");
+  await place("OUTPUT", "Q", 360, 160);
+  assert.equal(await (await find('[data-component="Q"]')).isDisplayed(), true);
 });
 
 test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {

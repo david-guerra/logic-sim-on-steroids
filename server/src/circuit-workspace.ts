@@ -94,7 +94,7 @@ function hasStatefulParts(netlist: AuthoringCircuit) {
   return netlist.components.some(({ type }) => type === "CLOCK" || type === "DFF");
 }
 
-export function openWorkspace(directory: string, validators: {
+export function openWorkspace(directory: string, checkDirectory: () => Promise<void>, validators: {
   flat: (netlist: AuthoringCircuit) => void;
   resolved: (hierarchy: ResolvedCircuit) => void;
   inspect: (hierarchy: ResolvedCircuit) => string[];
@@ -155,6 +155,7 @@ export function openWorkspace(directory: string, validators: {
   }
 
   async function scan() {
+    await checkDirectory();
     const circuits: WorkspaceIndex = new Map();
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
@@ -189,6 +190,7 @@ export function openWorkspace(directory: string, validators: {
     const temporary = join(staging, "circuit.json");
     try {
       await writeFile(temporary, JSON.stringify(circuit) + "\n", { flag: "wx", mode: 0o600, flush: true });
+      await checkDirectory();
       if (creating) await link(temporary, target);
       else await rename(temporary, target);
     } catch (error) {

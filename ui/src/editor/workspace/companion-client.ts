@@ -1,12 +1,16 @@
 import {
   COMPANION_URL, type CircuitContents, type CircuitDefinition, type ResolvedSavedCircuit, type SavedCircuitEntry,
-  type SavedCircuitSummary,
+  type SavedCircuitSummary, WORKSPACE_HEADER, type WorkspaceIdentity,
 } from "../../../../server/src/companion-protocol";
 
 export class SaveConflict extends Error {}
 
-export function createCompanionClient(code: string) {
-  async function request<T>(path: string, method = "GET", data?: object): Promise<T> {
+export type SavedCircuitBase = SavedCircuitSummary & WorkspaceIdentity;
+
+export async function connectCompanion(code: string) {
+  const updateInstructions = "Download the latest companion from the setup page, restart it, and enter its new pairing code.";
+
+  async function request<T>(path: string, method = "GET", data?: object, workspaceId?: string): Promise<T> {
     let response: Response;
     try {
       response = await fetch(COMPANION_URL + path, {
@@ -17,6 +21,7 @@ export function createCompanionClient(code: string) {
         headers: {
           Authorization: `Bearer ${code}`,
           ...(data && { "Content-Type": "application/json" }),
+          ...(workspaceId && { [WORKSPACE_HEADER]: workspaceId }),
         },
         body: data && JSON.stringify(data),
       });
@@ -27,6 +32,7 @@ export function createCompanionClient(code: string) {
       throw new Error("Could not reach the companion. Check that it’s running and Firefox allows device access for this site, then try again.");
     }
     if (!response.ok) {
+      if (path === "/workspace" && response.status === 404) throw new Error(updateInstructions);
       const { error, currentRevision } = await response.json() as { error: string; currentRevision?: string };
       if (response.status === 409 && typeof currentRevision === "string") throw new SaveConflict(error);
       throw new Error(error);
@@ -34,8 +40,13 @@ export function createCompanionClient(code: string) {
     return response.json() as Promise<T>;
   }
 
+  const identity = await request<Partial<WorkspaceIdentity> | null>("/workspace");
+  const workspaceId = identity?.workspaceId;
+  if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error(updateInstructions);
+
   const pathFor = (id: string) => `/circuits/${encodeURIComponent(id)}`;
   return {
+    workspaceId,
     listSubcircuits: (rootId?: string) =>
       request<SavedCircuitSummary[]>(rootId ? `/subcircuits?rootId=${encodeURIComponent(rootId)}` : "/subcircuits"),
     resolveSubcircuits: (circuitIds: string[], rootId?: string) =>
@@ -43,8 +54,8 @@ export function createCompanionClient(code: string) {
     list: () => request<SavedCircuitSummary[]>("/circuits"),
     openResolved: (id: string) => request<ResolvedSavedCircuit>(`${pathFor(id)}/resolved`),
     create: (name: string, contents: CircuitContents) =>
-      request<SavedCircuitEntry>("/circuits", "POST", { name, ...contents }),
-    update: ({ id, revision }: SavedCircuitSummary, contents: CircuitContents) =>
-      request<SavedCircuitEntry>(pathFor(id), "PUT", { baseRevision: revision, ...contents }),
+      request<SavedCircuitEntry>("/circuits", "POST", { name, ...contents }, workspaceId),
+    update: (base: SavedCircuitBase, contents: CircuitContents) =>
+      request<SavedCircuitEntry>(pathFor(base.id), "PUT", { baseRevision: base.revision, ...contents }, base.workspaceId),
   };
 }

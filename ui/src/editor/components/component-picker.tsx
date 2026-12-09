@@ -52,8 +52,9 @@ const byLetter = new Map(choices.map((choice) => [choice.key.toLowerCase(), choi
 
 /** The menu of components, opened at the pointer. A choice lands where the menu opened. */
 export function ComponentPicker() {
-  const { model, recoveredBase, workspace: { companion, saved } } = useEditorView();
-  const rootId = saved?.id ?? recoveredBase?.id;
+  const { model, workspace: { companion, saved } } = useEditorView();
+  const draftRootId = useEditor((state) => state.rootId);
+  const rootId = saved?.id ?? draftRootId;
   const at = useEditor((state) => (state.interaction.kind === "picking" ? state.interaction.at : undefined));
   const bounds = useEditor((state) => state.bounds);
   const menu = useRef<HTMLDivElement>(null);

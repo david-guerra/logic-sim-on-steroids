@@ -6,14 +6,18 @@ import type { Point } from "../model/layout";
 
 const key = "logic-sim-conflicting-draft-v1";
 
+export interface RecoveryBase extends SavedCircuitSummary {
+  workspaceId?: string;
+}
+
 interface RecoveredDraft {
-  base: SavedCircuitSummary;
+  base: RecoveryBase;
   draft: Draft;
   context: DefinitionContext;
 }
 
 interface StoredDraft {
-  base: SavedCircuitSummary;
+  base: RecoveryBase;
   netlist: AuthoringCircuit;
   positions: Record<string, Point>;
   definitions?: DefinitionContext["definitions"];
@@ -30,14 +34,19 @@ export function readConflictingDraft(): RecoveredDraft | undefined {
       const point = layout.get(id);
       return point && Number.isFinite(point.x) && Number.isFinite(point.y);
     })) return;
-    return { base, draft: { netlist, positions: layout }, context: { definitions, rootId: base.id } };
+    const workspaceId = typeof base.workspaceId === "string" ? base.workspaceId : undefined;
+    return {
+      base: { ...base, workspaceId },
+      draft: { netlist, positions: layout },
+      context: { definitions, rootId: workspaceId ? base.id : undefined },
+    };
   } catch {
     return undefined;
   }
 }
 
 export function storeConflictingDraft(
-  base: SavedCircuitSummary,
+  base: RecoveryBase,
   { draft: { netlist, positions }, definitions }: { draft: Draft } & DefinitionContext,
 ): boolean {
   try {

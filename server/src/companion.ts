@@ -1,10 +1,10 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { realpath, stat } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ZodError } from "zod";
 import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
 import wasm from "../../engine/pkg/engine_bg.wasm";
-import { COMPANION_HOST, COMPANION_PORT, COMPANION_URL } from "./companion-protocol";
+import { COMPANION_HOST, COMPANION_PORT, COMPANION_URL, WORKSPACE_HEADER, type WorkspaceIdentity } from "./companion-protocol";
 import { MAX_CIRCUIT_BYTES, openWorkspace, WorkspaceError } from "./circuit-workspace";
 
 const PAGES_ORIGIN = "https://david-guerra.github.io";
@@ -48,15 +48,38 @@ async function json(request: IncomingMessage) {
 
 export async function startCompanion(workspacePath: string) {
   const directory = await realpath(workspacePath);
-  if (!(await stat(directory)).isDirectory()) throw new Error("Choose a directory for the circuit workspace.");
+  const folder = await stat(directory, { bigint: true });
+  if (!folder.isDirectory()) throw new Error("Choose a directory for the circuit workspace.");
+  const identity: WorkspaceIdentity = {
+    workspaceId: createHash("sha256").update(`${folder.dev}:${folder.ino}`).digest("hex"),
+  };
+
+  async function checkDirectory() {
+    const current = await stat(directory, { bigint: true }).catch(() => undefined);
+    if (current?.dev !== folder.dev || current.ino !== folder.ino) {
+      throw new WorkspaceError(409, "The circuit workspace folder changed. Restart the companion and reconnect.");
+    }
+  }
+
   initSync({ module: wasm });
-  const workspace = openWorkspace(directory, {
+  const workspace = openWorkspace(directory, checkDirectory, {
     flat: (netlist) => new CircuitSimulator(JSON.stringify(netlist)).free(),
     resolved: (hierarchy) => CircuitSimulator.from_resolved(JSON.stringify(hierarchy)).free(),
     inspect: (hierarchy) => JSON.parse(CircuitSimulator.inspect_hierarchy(JSON.stringify(hierarchy))) as string[],
   });
   const code = randomBytes(24).toString("base64url");
   const bearer = Buffer.from(`Bearer ${code}`);
+
+  function checkWorkspace(request: IncomingMessage) {
+    const workspaceId = request.headers[WORKSPACE_HEADER.toLowerCase()];
+    if (workspaceId === undefined) {
+      if (request.headers.origin) throw new WorkspaceError(400, "Reload the editor to update it before saving.");
+      return;
+    }
+    if (workspaceId !== identity.workspaceId) {
+      throw new WorkspaceError(409, "This draft belongs to a different circuit workspace.");
+    }
+  }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     if (request.headers.host !== `${COMPANION_HOST}:${COMPANION_PORT}`) {
@@ -71,7 +94,7 @@ export async function startCompanion(workspacePath: string) {
     if (request.method === "OPTIONS" && origin) {
       response.writeHead(204, {
         "Access-Control-Allow-Methods": "GET, POST, PUT",
-        "Access-Control-Allow-Headers": "Authorization, Content-Type",
+        "Access-Control-Allow-Headers": `Authorization, Content-Type, ${WORKSPACE_HEADER}`,
       }).end();
       return;
     }
@@ -79,6 +102,10 @@ export async function startCompanion(workspacePath: string) {
     const authorization = Buffer.from(request.headers.authorization ?? "");
     if (authorization.length !== bearer.length || !timingSafeEqual(authorization, bearer)) {
       throw new WorkspaceError(401, "Enter the pairing code printed by the running companion.");
+    }
+    if (request.url === "/workspace" && request.method === "GET") {
+      await checkDirectory();
+      return reply(response, 200, identity);
     }
     if (request.method === "GET" && (request.url === "/subcircuits" || request.url?.startsWith("/subcircuits?"))) {
       const rootId = new URLSearchParams(request.url.split("?")[1]).get("rootId") ?? undefined;
@@ -89,6 +116,7 @@ export async function startCompanion(workspacePath: string) {
     }
     if (request.url === "/circuits" && request.method === "GET") return reply(response, 200, await workspace.list());
     if (request.url === "/circuits" && request.method === "POST") {
+      checkWorkspace(request);
       const { saved } = await workspace.save(await json(request));
       return reply(response, 201, saved);
     }
@@ -97,6 +125,7 @@ export async function startCompanion(workspacePath: string) {
     const id = /^\/circuits\/([a-f0-9-]+)$/i.exec(request.url ?? "")?.[1];
     if (id && request.method === "GET") return reply(response, 200, await workspace.read(id));
     if (id && request.method === "PUT") {
+      checkWorkspace(request);
       const result = await workspace.save(await json(request), id);
       if (result.saved) return reply(response, 200, result.saved);
       return reply(response, 409, {

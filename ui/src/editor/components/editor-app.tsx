@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
+import type { SavedCircuitBase } from "../workspace/companion-client";
+import type { RecoveryBase } from "../workspace/draft-recovery";
 import { CanvasHint } from "./canvas-hint";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
@@ -75,11 +76,11 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
   }, [view, shortcutsOpen, setShortcutsOpen]);
 }
 
-export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: SavedCircuitSummary }) {
+export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: RecoveryBase }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
   const [companion, setCompanion] = useState<CompanionClient>();
-  const [saved, setSaved] = useState<SavedCircuitSummary>();
+  const [saved, setSaved] = useState<SavedCircuitBase>();
   const view = useMemo<EditorView>(() => ({
     model, recoveredBase, viewport, pointer, workspace: { companion, setCompanion, saved, setSaved },
   }), [model, recoveredBase, companion, saved]);
