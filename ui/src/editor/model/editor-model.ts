@@ -147,6 +147,10 @@ export interface EditorModel {
   settled(): Promise<void>;
   /** Opens a saved draft in a fresh simulation and starts a new edit history. */
   openDraft(draft: Draft, context?: DefinitionContext): Promise<void>;
+  /** Keeps the current circuit edits and history after leaving the canvas. */
+  captureDraft(): Promise<DraftSession>;
+  /** Reopens a retained draft with the latest saved definitions and a fresh paused simulation. */
+  reopenDraft(session: DraftSession, resolve: ResolveSubcircuits, rootId?: string, placementId?: string): Promise<void>;
   /** Opens a saved circuit from a placement, keeping the parent draft and paused run available for Back. */
   openSubcircuit(placementId: string, draft: Draft, context: DefinitionContext): Promise<void>;
   /** Restores the parent using the latest definitions for its draft and edit history. */
@@ -256,6 +260,14 @@ interface Step {
   busInitialOnly?: true;
 }
 
+export interface DraftSession {
+  draft: Draft;
+  selection: EditorState["selection"];
+  inputs: CircuitValues;
+  undoSteps: readonly Step[];
+  redoSteps: readonly Step[];
+}
+
 type ResolveSubcircuits = (circuitIds: string[], rootId?: string) => Promise<Definitions>;
 
 interface ParentDraft {
@@ -272,7 +284,7 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : S
 const linkedCircuitIds = (netlist: AuthoringCircuit) => netlist.components.flatMap((part) =>
   part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
 
-function draftAndHistoryCircuitIds(draft: Draft, undoSteps: Step[], redoSteps: Step[]) {
+function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], redoSteps: readonly Step[]) {
   const drafts = [draft, ...[...undoSteps, ...redoSteps].flatMap(({ before, after }) => [before, after])];
   return [...new Set(drafts.flatMap(({ netlist }) => linkedCircuitIds(netlist)))];
 }
@@ -701,15 +713,45 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     focus({ kind: "canvas" });
   }
 
-  function showOpenedDraft(draft: Draft, { definitions, rootId }: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>) {
-    undoSteps = [];
-    redoSteps = [];
+  function showOpenedDraft(
+    draft: Draft, { definitions, rootId }: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>,
+    session?: DraftSession,
+  ) {
+    undoSteps = [...session?.undoSteps ?? []];
+    redoSteps = [...session?.redoSteps ?? []];
     dragStart = undefined;
     naming = undefined;
     update({
-      draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
-      canUndo: false, canRedo: false, focus: undefined,
+      draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: session?.selection, notice: undefined,
+      canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0, focus: undefined,
     });
+  }
+
+  async function openCircuit(draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession) {
+    const load = () => simulateDraft(draft.netlist, context, session?.inputs ?? {}, { allowPaused: canDrawDraft(draft) });
+    if (placementId === undefined) {
+      const simulation = await load();
+      if (parents.length) {
+        await engine.clearSuspendedRuns();
+        parents.length = 0;
+      }
+      showOpenedDraft(draft, context, simulation, session);
+      return;
+    }
+    const part = findComponent(state.draft, placementId);
+    if (part?.type !== "SUBCIRCUIT" || part.circuitId !== context.rootId) {
+      throw new Error("The selected subcircuit placement changed.");
+    }
+    const parent = { state, placementId, undoSteps, redoSteps, inputs: carriedInputs(state.draft.netlist) };
+    await engine.suspendRun();
+    try {
+      const simulation = await load();
+      parents.push(parent);
+      showOpenedDraft(draft, context, simulation, session);
+    } catch (error) {
+      await engine.resumeRun();
+      throw error;
+    }
   }
 
   return {
@@ -724,13 +766,24 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
     openDraft(draft, context = { definitions: {} }) {
+      return run(() => openCircuit(draft, context));
+    },
+    captureDraft() {
+      pauseClock();
       return run(async () => {
-        const simulation = await simulateDraft(draft.netlist, context, {}, { allowPaused: canDrawDraft(draft) });
-        if (parents.length) {
-          await engine.clearSuspendedRuns();
-          parents.length = 0;
-        }
-        showOpenedDraft(draft, context, simulation);
+        await settleRename();
+        drop();
+        const { draft, selection } = state;
+        return { draft, selection, inputs: carriedInputs(draft.netlist), undoSteps: [...undoSteps], redoSteps: [...redoSteps] };
+      });
+    },
+    reopenDraft(session, resolve, rootId, placementId) {
+      pauseClock();
+      return run(async (follow) => {
+        const { draft, undoSteps, redoSteps } = session;
+        const ids = draftAndHistoryCircuitIds(draft, undoSteps, redoSteps);
+        const definitions = ids.length ? await resolve(ids, rootId) : {};
+        await openCircuit(draft, { definitions, rootId }, placementId === undefined ? undefined : follow(placementId), session);
       });
     },
     openSubcircuit(placementId, draft, context) {
@@ -738,21 +791,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run(async (follow) => {
         await settleRename();
         drop();
-        const id = follow(placementId);
-        const part = findComponent(state.draft, id);
-        if (part?.type !== "SUBCIRCUIT" || part.circuitId !== context.rootId) {
-          throw new Error("The selected subcircuit placement changed.");
-        }
-        const parent = { state, placementId: id, undoSteps, redoSteps, inputs: carriedInputs(state.draft.netlist) };
-        await engine.suspendRun();
-        try {
-          const simulation = await simulateDraft(draft.netlist, context, {}, { allowPaused: canDrawDraft(draft) });
-          parents.push(parent);
-          showOpenedDraft(draft, context, simulation);
-        } catch (error) {
-          await engine.resumeRun();
-          throw error;
-        }
+        await openCircuit(draft, context, follow(placementId));
       });
     },
     returnToParent(resolve, savedParentId) {

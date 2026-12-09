@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { DirectPlacements, ResolvedSavedCircuit, SavedCircuitEntry } from "../../../../server/src/companion-protocol";
 import { findComponent, type Draft } from "../model/circuit-edits";
-import type { DefinitionContext, EditorModel } from "../model/editor-model";
+import type { DraftSession, EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import type { CompanionClient, SavedCircuitBase } from "./companion-client";
 import { clearConflictingDraft, type RecoveryBase } from "./draft-recovery";
 
-interface WorkspaceDraft {
+interface DraftMetadata {
+  circuitId?: string;
   baseline?: Draft;
   saved?: SavedCircuitBase;
   conflict?: RecoveryBase;
@@ -16,14 +17,23 @@ interface WorkspaceDraft {
 }
 
 interface ParentView {
-  draft: WorkspaceDraft;
+  draft: DraftMetadata;
   scroll: Point;
-  dirty: boolean;
+}
+
+interface InactiveDraft extends ParentView {
+  session: DraftSession;
 }
 
 interface CanvasView {
   scroll: Point;
   focused?: HTMLElement | SVGElement;
+}
+
+export interface DraftTarget {
+  id?: string;
+  openLatest?: boolean;
+  missing?: boolean;
 }
 
 export function summary({ name, circuit: { id, revision } }: SavedCircuitEntry) {
@@ -37,14 +47,32 @@ function openedCircuit({ circuit, definitions }: ResolvedSavedCircuit) {
   };
 }
 
+function draftIsDirty(active: DraftMetadata, draft: Draft) {
+  return Boolean(active.conflict) || draft !== active.baseline;
+}
+
+export function detachSavedCircuit(draft: DraftMetadata) {
+  if (!draft.saved || draft.conflict) return draft;
+  return { ...draft, name: draft.saved.name, saved: undefined, baseline: undefined, placements: undefined };
+}
+
+function savedDraft(entry: ResolvedSavedCircuit, client: CompanionClient, baseline: Draft): DraftMetadata {
+  return {
+    circuitId: entry.circuit.id, baseline, name: "", recoveryStored: false, placements: entry.placements,
+    saved: { ...summary(entry), workspaceId: client.workspaceId },
+  };
+}
+
 export function useWorkspaceNavigation(
   model: EditorModel, viewport: RefObject<HTMLDivElement | null>, recoveredBase?: RecoveryBase,
 ) {
   const [companion, setCompanion] = useState<CompanionClient>();
-  const [active, setActive] = useState<WorkspaceDraft>(() => ({
+  const [active, setActive] = useState<DraftMetadata>(() => ({
+    circuitId: recoveredBase?.workspaceId ? recoveredBase.id : undefined,
     baseline: model.getState().draft, name: "", conflict: recoveredBase, recoveryStored: Boolean(recoveredBase),
   }));
   const [parents, setParents] = useState<ParentView[]>([]);
+  const [inactiveDrafts, setInactiveDrafts] = useState<ReadonlyMap<string | undefined, InactiveDraft>>(() => new Map());
   const [pending, setPending] = useState<string>();
   const [navigationError, setNavigationError] = useState<string>();
   const [canvasView, setCanvasView] = useState<CanvasView>();
@@ -61,7 +89,7 @@ export function useWorkspaceNavigation(
   }, [canvasView, model, pending, viewport]);
 
   function isActiveDirty() {
-    return Boolean(active.conflict) || model.getState().draft !== active.baseline;
+    return draftIsDirty(active, model.getState().draft);
   }
 
   async function changeDraft(action: () => Promise<void>) {
@@ -73,20 +101,54 @@ export function useWorkspaceNavigation(
     }
   }
 
-  async function replaceRoot(draft: Draft, context?: DefinitionContext, saved?: SavedCircuitBase) {
-    await changeDraft(() => model.openDraft(draft, context));
-    for (const { conflict } of [active, ...parents.map((view) => view.draft)]) {
+  async function resetWorkspace() {
+    await changeDraft(() => model.openDraft({ netlist: { components: [], wires: [] }, positions: new Map() }));
+    for (const { conflict } of [active, ...Array.from(inactiveDrafts.values(), (view) => view.draft)]) {
       if (conflict) clearConflictingDraft(conflict);
     }
-    setActive({ baseline: model.getState().draft, name: "", saved, recoveryStored: false });
+    setActive({ baseline: model.getState().draft, name: "", recoveryStored: false });
+    setInactiveDrafts(new Map());
     setParents([]);
     setNavigationError(undefined);
   }
 
-  async function openFromCircuits(client: CompanionClient, id: string) {
-    const entry = await client.openResolved(id);
-    const { draft, context } = openedCircuit(entry);
-    await replaceRoot(draft, context, { ...summary(entry), workspaceId: client.workspaceId });
+  async function captureActive() {
+    const { scrollLeft = 0, scrollTop = 0 } = viewport.current ?? {};
+    const session = await model.captureDraft();
+    return { draft: active, session, scroll: { x: scrollLeft, y: scrollTop } };
+  }
+
+  function activateDraft(next: DraftMetadata, previous: InactiveDraft) {
+    const keepPrevious = previous.draft.circuitId !== next.circuitId && draftIsDirty(previous.draft, previous.session.draft);
+    setInactiveDrafts((current) => {
+      if (!keepPrevious && !current.has(next.circuitId)) return current;
+      const drafts = new Map(current);
+      if (keepPrevious) drafts.set(previous.draft.circuitId, previous);
+      drafts.delete(next.circuitId);
+      return drafts;
+    });
+    setActive(next);
+  }
+
+  async function openFromCircuits(client: CompanionClient, { id, openLatest = false, missing = false }: DraftTarget) {
+    const previous = await captureActive();
+    const retained = openLatest ? undefined : id === active.circuitId
+      ? (draftIsDirty(active, previous.session.draft) ? previous : undefined)
+      : inactiveDrafts.get(id);
+    if (retained) {
+      await changeDraft(() => model.reopenDraft(retained.session, client.resolveSubcircuits, id));
+      activateDraft(missing ? detachSavedCircuit(retained.draft) : retained.draft, previous);
+    } else {
+      if (id === undefined) return;
+      const entry = await client.openResolved(id);
+      const { draft, context } = openedCircuit(entry);
+      await changeDraft(() => model.openDraft(draft, context));
+      if (openLatest && active.conflict) clearConflictingDraft(active.conflict);
+      activateDraft(savedDraft(entry, client, model.getState().draft), previous);
+    }
+    setParents([]);
+    setNavigationError(undefined);
+    setCanvasView({ scroll: retained?.scroll ?? { x: 0, y: 0 } });
   }
 
   function navigate(message: string, action: (scroll: Point) => Promise<Point | undefined>) {
@@ -119,27 +181,31 @@ export function useWorkspaceNavigation(
     if (placement?.type !== "SUBCIRCUIT") return false;
     return navigate("Opening saved circuit…", async (scroll) => {
       model.pauseClock();
+      if (active.circuitId === placement.circuitId || parents.some(({ draft }) => draft.circuitId === placement.circuitId)) {
+        throw new Error("This circuit is already open in the current path. Use Back to return to its draft.");
+      }
+      const previous = await captureActive();
       const entry = await companion.openResolved(placement.circuitId);
-      const { draft, context } = openedCircuit(entry);
-      const dirty = isActiveDirty();
-      await changeDraft(() => model.openSubcircuit(placement.id, draft, context));
-      setParents((path) => [...path, { draft: active, scroll, dirty }]);
-      setActive({
-        baseline: model.getState().draft, name: "", recoveryStored: false, placements: entry.placements,
-        saved: { ...summary(entry), workspaceId: companion.workspaceId },
-      });
-      return { x: 0, y: 0 };
+      const retained = inactiveDrafts.get(placement.circuitId);
+      if (retained) {
+        await changeDraft(() => model.reopenDraft(retained.session, companion.resolveSubcircuits, placement.circuitId, placement.id));
+        activateDraft({ ...retained.draft, placements: entry.placements }, previous);
+      } else {
+        const { draft, context } = openedCircuit(entry);
+        await changeDraft(() => model.openSubcircuit(placement.id, draft, context));
+        activateDraft(savedDraft(entry, companion, model.getState().draft), previous);
+      }
+      setParents((path) => [...path, { draft: active, scroll }]);
+      return retained?.scroll ?? { x: 0, y: 0 };
     });
   }
 
   function back() {
     if (!companion || !parent) return;
     navigate("Returning to parent circuit…", async () => {
-      await model.settleRename();
-      if (isActiveDirty() && !window.confirm("Going back discards the unsaved changes in this draft.")) return;
+      const previous = await captureActive();
       await changeDraft(() => model.returnToParent(companion.resolveSubcircuits, parent.draft.saved?.id));
-      if (active.conflict) clearConflictingDraft(active.conflict);
-      setActive(parent.draft);
+      activateDraft(parent.draft, previous);
       setParents((path) => path.slice(0, -1));
       return parent.scroll;
     });
@@ -147,8 +213,8 @@ export function useWorkspaceNavigation(
 
   return {
     companion, setCompanion, active, setActive, saved: active.saved, changingDraft, navigating,
-    isActiveDirty, hasDirtyParent: parents.some(({ dirty }) => dirty),
-    openFromCircuits, replaceRoot, openSelectedSubcircuit, back, pending, navigationError,
+    isActiveDirty, inactiveDrafts,
+    openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, navigationError,
     parentName: parent && (parent.draft.saved?.name ?? parent.draft.conflict?.name ?? "Untitled circuit"),
   };
 }
