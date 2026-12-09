@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import metadata from "../../package.json";
 import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
 import wasm from "../../engine/pkg/engine_bg.wasm";
-import type { Circuit, Signals, Snapshot } from "../../engine/types";
+import type { AuthoringCircuit, Circuit, CircuitValue, CircuitValues, Snapshot } from "../../engine/types";
 import { createWorkspaceClient, SaveConflict } from "./companion-client";
 import { inspectCircuitSchema, replaceWireDriverSchema, showSchema, simulateSchema, testCircuitSchema } from "./schema";
 
@@ -11,8 +11,9 @@ const VIEW_URI = "ui://logic-sim/index.html";
 const PIN_GUIDE = "Use out on INPUT, CLOCK, and gates, q on DFF, a and b on binary gates, in on NOT and OUTPUT, and d and clk on DFF. Set optional initial values on INPUT and DFF only. Signals are 0, 1, or \"X\".";
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
-function withSimulator<T>(circuit: Circuit, run: (simulator: CircuitSimulator) => T): T {
-  const simulator = new CircuitSimulator(JSON.stringify(circuit));
+const flatSimulator = (circuit: Circuit) => new CircuitSimulator(JSON.stringify(circuit));
+
+function withSimulator<T>(simulator: CircuitSimulator, run: (simulator: CircuitSimulator) => T): T {
   try {
     return run(simulator);
   } finally {
@@ -24,15 +25,31 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function simulateTrace(circuit: Circuit, inputSequence: Signals[]) {
-  return withSimulator(circuit, (simulator) => inputSequence.map((inputs, step) => {
+function simulateTrace<Value extends CircuitValue>(simulator: CircuitSimulator, inputSequence: Record<string, Value>[]) {
+  return inputSequence.map((inputs, step) => {
     try {
-      const { outputs } = JSON.parse(simulator.update(JSON.stringify(inputs), true)) as Snapshot;
+      const { outputs } = JSON.parse(simulator.update(JSON.stringify(inputs), true)) as Snapshot<Value>;
       return { step, outputs };
     } catch (error) {
       throw new Error(`input_sequence[${step}]: ${errorMessage(error)}`);
     }
-  }));
+  });
+}
+
+function checkTestValues(netlist: AuthoringCircuit, input: CircuitValues[], expected: CircuitValues[]) {
+  for (const [type, field, sequence] of [["INPUT", "input_sequence", input], ["OUTPUT", "expected_outputs", expected]] as const) {
+    const widths = new Map(netlist.components.flatMap((part) =>
+      part.type === type ? [[part.id, "width" in part ? part.width : 1] as const] : []));
+    for (const [step, values] of sequence.entries()) {
+      for (const [id, value] of Object.entries(values)) {
+        const width = widths.get(id);
+        if (width === undefined) throw new Error(`${field}[${step}]: ${id} is not an ${type}.`);
+        const valid = width === 1 ? value === 0 || value === 1 || value === "X"
+          : typeof value === "string" && value.length === width && /^[01X]+$/.test(value);
+        if (!valid) throw new Error(`${field}[${step}]: ${id} expects a ${width}-bit value.`);
+      }
+    }
+  }
 }
 
 function toolError(error: unknown) {
@@ -60,7 +77,7 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
     annotations: READ_ONLY,
   }, ({ circuit, input_sequence }) => {
     try {
-      return jsonResult({ trace: simulateTrace(circuit, input_sequence) });
+      return jsonResult({ trace: withSimulator(flatSimulator(circuit), (sim) => simulateTrace(sim, input_sequence)) });
     } catch (error) {
       return toolError(error);
     }
@@ -74,7 +91,7 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
     _meta: { ui: { resourceUri: VIEW_URI, visibility: ["model"] } },
   }, ({ circuit }) => {
     try {
-      const initial = withSimulator(circuit, (simulator) => JSON.parse(simulator.snapshot()) as Snapshot);
+      const initial = withSimulator(flatSimulator(circuit), (simulator) => JSON.parse(simulator.snapshot()) as Snapshot);
       const outputs = Object.entries(initial.outputs).map(([id, signal]) => `${id} = ${signal}`);
       const summary = outputs.length ? `Initial outputs: ${outputs.join(", ")}.` : "There are no OUTPUT components.";
       return {
@@ -153,7 +170,7 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
 
     server.registerTool("test_circuit", {
       title: "Test saved circuit",
-      description: "Simulate the current saved revision by circuit ID and compare OUTPUT values after each step. Returns the evaluated revision, actual and expected values, and zero-based failed steps. Each step applies the input changes and advances the clocks as in simulate.",
+      description: "Simulate the current saved revision by circuit ID and compare OUTPUT values after each step. Returns the evaluated revision, any linked dependency revisions, actual and expected values, and zero-based failed steps. Each step applies the input changes and advances the clocks as in simulate.",
       inputSchema: testCircuitSchema,
       annotations: READ_ONLY,
     }, async ({ id, input_sequence, expected_outputs }) => {
@@ -161,20 +178,30 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
         if (input_sequence.length !== expected_outputs.length) {
           throw new Error("Provide one expected_outputs map per input step.");
         }
-        const { circuit } = await workspace.open(id);
+        const { circuit, definitions } = await workspace.openResolved(id);
+        const dependencies = Object.entries(definitions);
+        const simulator = circuit.version === 1 ? flatSimulator(circuit.netlist) : CircuitSimulator.from_resolved(JSON.stringify({
+          root: circuit.netlist, rootId: circuit.id,
+          definitions: Object.fromEntries(dependencies.map(([id, definition]) => [id, definition.netlist])),
+        }));
         const failedSteps: number[] = [];
-        const trace = simulateTrace(circuit.netlist, input_sequence).map(({ step, outputs: actual }) => {
+        const actualTrace = withSimulator(simulator, (sim) => {
+          checkTestValues(circuit.netlist, input_sequence, expected_outputs);
+          return simulateTrace(sim, input_sequence);
+        });
+        const trace = actualTrace.map(({ step, outputs: actual }) => {
           const expected = expected_outputs[step];
-          for (const output of Object.keys(expected)) {
-            if (!Object.hasOwn(actual, output)) {
-              throw new Error(`expected_outputs[${step}]: ${output} is not an OUTPUT.`);
-            }
-          }
           const passed = Object.entries(expected).every(([output, signal]) => actual[output] === signal);
           if (!passed) failedSteps.push(step);
           return { step, actual, expected, passed };
         });
-        return jsonResult({ id: circuit.id, revision: circuit.revision, passed: failedSteps.length === 0, failed_steps: failedSteps, trace });
+        return jsonResult({
+          id: circuit.id, revision: circuit.revision,
+          ...(dependencies.length > 0 && { dependency_revisions: Object.fromEntries(
+            dependencies.map(([id, definition]) => [id, definition.revision]),
+          ) }),
+          passed: failedSteps.length === 0, failed_steps: failedSteps, trace,
+        });
       } catch (error) {
         return toolError(error);
       }

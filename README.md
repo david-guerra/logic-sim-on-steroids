@@ -19,17 +19,23 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, save and reopen a half adder through the companion, inspect and test the same saved circuit through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save circuits, step and reprogram the saved CPU, verify circuits through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
 Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Double-click or right-click the canvas to open the component picker at the pointer, then choose a component. It lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
 
-To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle it. New inputs start at 0. Select a component or wire to see its actions beside it, including **Delete**.
+To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle its live value. New inputs start at `0` and new flip-flops at `X`. Select an INPUT or DFF to set its declared **Initial signal** to `0`, `1`, or `X`.
 
-Every action has a key. Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo any change to the circuit, including a move, and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Toggling an input changes the simulation, not the circuit, so undo leaves it alone. Press `?` to list the shortcuts.
+Press `A` to add a component, `Enter` on a pin to start or finish a wire, `T` to toggle the selected input, `F2` to rename, `Delete` to remove the selection, and `Esc` to cancel. Press `Cmd+Z` or `Ctrl+Z` to undo a circuit or layout edit and add `Shift` to redo. The **Undo** and **Redo** buttons do the same. Press `?` to list the shortcuts.
+
+**Step clock** (`C`) toggles every CLOCK once. **Reset simulation** (`R`) restores declared initial signals and sets all clocks low. Layout edits preserve the running simulation. Netlist edits restart clocks and flip-flops and carry forward live values for inputs whose declarations stayed the same. Input toggles, clock steps, and resets leave the edit history intact.
+
+**Play** steps the clock roughly every half second. Select **Pause** to inspect the current signals, step manually, or resume from there. You can move components and change live inputs during playback. Resetting, opening a circuit, applying a netlist edit, or refreshing a changed or invalid linked circuit stops playback.
 
 For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND. Connect the XOR output to Sum and the AND output to Carry. Toggle A and B to check that Sum is high for exactly one high input and Carry is high for two high inputs.
+
+For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial signals to `0`. Connect a CLOCK to both `clk` pins. Feed `q0.q` through a NOT into `q0.d`. Feed `q0.q` and `q1.q` into an XOR and connect its output to `q1.d`. Wire `q1.q` to an OUTPUT named `high` and `q0.q` to one named `low`. Starting at `00`, eight clock steps give `01, 01, 10, 10, 11, 11, 00, 00`. Once saved, the same count sequence can be tested through MCP with eight empty input maps.
 
 ### Save and reopen a circuit
 
@@ -44,7 +50,47 @@ For a half adder, connect A and B to pins `a` and `b` of both an XOR and an AND.
 
 If **Save changes** reports a conflict, your draft stays on the canvas and survives reloads in the same tab. After reconnecting, enter a new name and select **Save draft as new circuit** to give your draft its own ID, or select **Open latest saved revision** and confirm to discard the draft.
 
-Each saved circuit is one UTF-8 JSON file in the circuit workspace. Format version `1` has the fields `version`, `id`, `revision`, `netlist`, and `positions`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `netlist` uses the existing netlist format, including any declared initial signals. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals. Live inputs and test runs stay in memory.
+Each saved circuit is one UTF-8 JSON file in the circuit workspace with `version`, `id`, `revision`, `netlist`, and `positions`. Format version `1` stores the original flat netlist, including declared initial signals. Version `2` adds linked placements. The browser and companion save circuits with bus components or fixed zero as version `3`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
+
+Each sheet supports up to 256 authored components and 512 wires. The browser editor and saved-circuit tools share these limits. The [dense-sheet example](examples/dense-sheet/) generates a saved circuit at both limits and records the Firefox playback measurements.
+
+### Place a saved circuit
+
+After pairing the editor, open the component picker and choose a combinational circuit from **Saved circuits**. You can place a circuit that itself contains other saved circuits. The picker hides circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
+
+A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
+
+Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
+
+If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
+
+### Run the saved 4-bit CPU
+
+The [CPU example workspace](examples/4-bit-cpu/) contains the CPU, its wired program, and the linked ALU, adders, and selectors. From the repository root, build the local package and copy the saved circuits into a workspace you can edit.
+
+```sh
+npm run build:site
+cpu_workspace=$(mktemp -d)
+cp examples/4-bit-cpu/*.json "$cpu_workspace/"
+npx --yes "--package=$PWD/dist/site/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "$cpu_workspace"
+```
+
+To use the editor from the same build, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site` in a second terminal and open `http://127.0.0.1:8000/editor.html` in desktop Firefox. Select **Circuits**, enter the companion's pairing code, and select **Connect**. Open **4-bit CPU**, select **Reset simulation**, then use **Step clock** to run `LOAD 14 → ADD 5 → AND 6 → HALT`.
+
+| Clock step | Accumulator | PC | Halted |
+| ---: | --- | --- | ---: |
+| 0 (reset) | `0000` | `00` | 0 |
+| 1 (LOAD) | `1110` | `01` | 0 |
+| 3 (ADD) | `0011` | `10` | 0 |
+| 5 (AND) | `0010` | `11` | 0 |
+| 7 (HALT) | `0010` | `11` | 1 |
+| 9 | `0010` | `11` | 1 |
+
+Even clock steps are falling edges and hold all three outputs. In **CPU Program**, each instruction word has a 4-bit operand on lanes 0–3 and a 2-bit opcode on lanes 4–5. The opcodes are `00` for LOAD, `01` for ADD, `10` for AND, and `11` for HALT.
+
+To change the ADD operand, open **CPU Program** from **Circuits**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Circuits → Save changes**, reopen **4-bit CPU**, and reset. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
+
+From a [paired MCP client](#use-the-browsers-circuit-workspace-from-mcp), call `list_circuits` to find the CPU's ID and call `test_circuit` with nine empty input maps and the expected outputs for clock steps 1–9. The trace starts at index 0. After the program edit, the CPU revision stays the same and `dependency_revisions` reports the new program revision.
 
 ## Install
 
@@ -84,7 +130,7 @@ A circuit is an object with `components` and `wires` arrays. See the [JSON schem
 | `NOT` | `in` | `out` |
 | `DFF` | `d`, `clk` | `q` |
 
-Signals are the numbers `0` and `1` or the string `"X"`. Undriven pins read `"X"`. INPUT and DFF values start at `"X"` unless the component sets `initial`. CLOCK starts at `0`. Fan-out is allowed. Each input pin accepts one driver, and feedback must pass through a DFF. The netlist accepts up to 128 components and 256 wires.
+Signals are the numbers `0` and `1` or the string `"X"`. Undriven pins read `"X"`. INPUT and DFF values start at `"X"` unless the component sets `initial`. CLOCK starts at `0`. Fan-out is allowed. Each input pin accepts one driver, and feedback must pass through a DFF. The netlist accepts up to 256 components and 512 wires.
 
 - `simulate(circuit, input_sequence)` starts with a fresh circuit. Each entry in the sequence maps INPUT IDs to values and retains omitted inputs. Use an empty object to step without changing the inputs. Each step toggles every CLOCK, settles the gates, samples DFFs simultaneously on known `0 → 1` clock edges, then settles the outputs. Derived rising edges are processed within the same step. If sequential feedback fails to settle after 256 sampling rounds, the tool reports an error. The result is a `trace` array with zero-based `step` numbers and `outputs` maps. The sequence accepts 1–512 steps.
 - `show_circuit(circuit)` opens the interactive SVG view and returns a text summary of initial outputs. Input buttons set an unknown input to `1`, then toggle between `0` and `1`. The **Step clock** control advances CLOCK components. Toggling an input can drive a DFF clock pin without advancing the CLOCK components.
@@ -110,12 +156,22 @@ For example, pass this payload to `simulate` to invert a signal across three ste
 
 The trace reports `Y` as `1`, `0`, then `"X"`.
 
+### Buses in the browser editor
+
+Choose a width from 2 to 8 bits in the component picker, then add a multi-bit input or output. The picker starts at 4 bits. Connect pins of the same width. Bus wires are thicker than one-bit wires. Select a multi-bit input to edit **Value**, then press Enter to apply the whole value. Use **Initial value** to set what the input reads when opening or resetting the circuit. Values use `0`, `1`, and `X`, most significant bit first, as in `10X0`.
+
+Use a split to access individual bits and a join to combine them. Each lane is labeled with its bit number, starting at `0` for the least significant bit. An unplugged join lane reads `X`. The **Fixed zero** component gives a circuit a constant one-bit input without exposing a new pin when nested.
+
+Saved files with the new components use version 3. Multi-bit `INPUT` and `OUTPUT`, `SPLIT`, and `JOIN` carry a `width` field. A multi-bit `INPUT` can declare an exact-width string in `initial`. A split has one `in` bus pin and scalar outputs named `bit0`, `bit1`, and so on. A join has those scalar inputs and one `out` bus pin. `LOW` has one scalar output named `out`. A placed saved circuit exposes its multi-bit inputs and outputs as named bus pins. Version 1 and 2 saves still load through the workspace.
+
+For example, to test a saved circuit with a 4-bit `A` input and `Result` output, pass `input_sequence: [{"A":"0111"},{"A":"10X0"}]` and `expected_outputs: [{"Result":"0111"},{"Result":"10X0"}]` to `test_circuit`. Single-bit test values use `0`, `1`, or `"X"`.
+
 ### Saved-circuit tools
 
 - `list_circuits()` returns `circuits`, a list of names, stable IDs, and current saved revisions in the paired circuit workspace.
 - `inspect_circuit(id)` returns the file's display name and the saved circuit, including its revision, netlist, and layout. The ID still resolves after a file rename within the workspace.
-- `replace_wire_driver(id, base_revision, from, to)` replaces the source of the existing wire that drives `to`. Both `from` and `to` use the netlist's `{ component, pin }` format. Pass the revision from `inspect_circuit` as `base_revision`. The companion validates the edit and returns the saved circuit with a new revision and its existing layout. A stale edit returns a tool error with `code: "save_conflict"`, the `current_revision`, and the original arguments in `rejected_edit`. Inspect the current circuit before retrying with its revision.
-- `test_circuit(id, input_sequence, expected_outputs)` reads the current saved revision and starts a fresh simulation with the same stepping rules as `simulate`. Provide one map of expected OUTPUT values for each input step. Omit an OUTPUT from the map to skip checking it in that step. The result gives the evaluated `id` and `revision`, an overall `passed` flag, zero-based `failed_steps`, and a `trace` with the actual outputs, expected outputs, and pass status for each step. Testing leaves the saved revision unchanged.
+- `replace_wire_driver(id, base_revision, from, to)` replaces the source of the existing wire that drives `to`. Both `from` and `to` use the netlist's `{ component, pin }` format. For a subcircuit endpoint, use the placement ID as `component` and the referenced circuit's OUTPUT or INPUT component ID as `pin`. Pass the revision from `inspect_circuit` as `base_revision`. The companion validates the edit and returns the saved circuit with a new revision and its existing layout. A stale edit returns a tool error with `code: "save_conflict"`, the `current_revision`, and the original arguments in `rejected_edit`. Inspect the current circuit before retrying with its revision.
+- `test_circuit(id, input_sequence, expected_outputs)` reads the current saved revision and starts a fresh simulation with the same stepping rules as `simulate`. Provide one map of expected OUTPUT values for each input step. Omit an OUTPUT from the map to skip checking it in that step. The result gives the evaluated `id` and `revision`, an overall `passed` flag, zero-based `failed_steps`, and a `trace` with the actual outputs, expected outputs, and pass status for each step. For a linked circuit, `dependency_revisions` maps each referenced circuit ID to the saved revision used throughout the test.
 
 ## Repository
 

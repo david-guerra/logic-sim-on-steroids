@@ -13,3 +13,5 @@ A circuit cannot contain itself directly or through other subcircuits. The compo
 ## Consequences
 
 A circuit's behavior can change while its own revision stays the same. A test trace therefore identifies the revisions of the subcircuits it used as well as the revision of the circuit it tested.
+
+Milestone 3 resolves the latest revisions on open, Refresh, and at the start of an MCP test. Its first release uses the workspace to open a shared saved circuit for editing and blocks saves that would break wires in a saved dependent circuit. The [milestone design](../superpowers/specs/2026-12-07-linked-subcircuit-adder-design.md) describes this first release.

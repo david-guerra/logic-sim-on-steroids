@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { canRunClock } from "../model/editor-model";
 import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceDialog } from "./workspace-dialog";
@@ -12,6 +13,11 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
   const view = useEditorView();
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
+  const { components } = useEditor((state) => state.draft.netlist);
+  const hasSimulationProblem = useEditor((state) => state.simulationProblem !== undefined);
+  const canClock = useEditor(canRunClock);
+  const playing = useEditor((state) => state.playing);
+  const { companion, saved } = view.workspace;
   return (
     <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
       <h1 className="m-0 text-[13px] font-semibold tracking-[-.01em]">Circuit editor</h1>
@@ -34,6 +40,34 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
         >
           Redo
         </Button>
+        <Button
+          variant="outline" className={barButton} id="step-clock" aria-keyshortcuts="C"
+          disabled={!canClock || playing} onClick={() => void view.model.stepClock()}
+        >
+          Step clock <Kbd className="max-sm:hidden">C</Kbd>
+        </Button>
+        <Button
+          variant="outline" className={`${barButton} w-14 px-0${playing ? " border-border-strong bg-accent" : ""}`}
+          id="clock-playback" disabled={!canClock}
+          onClick={playing ? view.model.pauseClock : view.model.playClock}
+        >
+          {playing ? "Pause" : "Play"}
+        </Button>
+        <Button
+          variant="outline" className={barButton} id="reset-simulation" aria-keyshortcuts="R"
+          disabled={hasSimulationProblem || components.length === 0} onClick={() => void view.model.resetSimulation()}
+        >
+          Reset simulation <Kbd className="max-sm:hidden">R</Kbd>
+        </Button>
+        {companion && components.some(({ type }) => type === "SUBCIRCUIT") && (
+          <Button
+            variant="outline" className={barButton} id="refresh-subcircuits"
+            title="Load the latest saved subcircuit definitions"
+            onClick={() => void view.model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id ?? view.recoveredBase?.id)}
+          >
+            Refresh subcircuits
+          </Button>
+        )}
         <Button
           variant="outline" className={barButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
           aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}

@@ -33,9 +33,11 @@ export function createWorkerEngine(): CircuitEngine {
   }
 
   return {
-    load: (netlist, inputs) => call("load", [netlist, inputs]),
-    checkWires: (netlist, wires) => call("checkWires", [netlist, wires]),
+    load: (...params) => call("load", params),
+    refresh: (...params) => call("refresh", params),
+    checkWires: (...params) => call("checkWires", params),
     setInputs: (changes) => call("setInputs", [changes]),
+    stepClock: () => call("stepClock", []),
     dispose: () => worker.terminate(),
   };
 }

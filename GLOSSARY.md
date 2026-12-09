@@ -18,8 +18,16 @@ A circuit persisted with its layout and a stable identity that the browser edito
 
 **Subcircuit**
 
-A placement of a saved circuit inside another circuit, where it acts as one component whose pins are the saved circuit's INPUT and OUTPUT components. It always reflects that circuit's latest saved revision.
+A placement of a saved circuit inside another circuit, where it acts as one component whose pins are the saved circuit's INPUT and OUTPUT components. It follows that circuit's saved revisions.
 _Avoid_: reusable component, chip, module, instance
+
+**Parent circuit**
+
+A circuit that directly contains a particular subcircuit placement.
+
+**Dependent circuit**
+
+A circuit that uses a particular saved circuit through a direct placement or a chain of nested subcircuits.
 
 **Circuit workspace**
 
@@ -37,6 +45,22 @@ The unsaved version of a circuit being edited in the browser. For an existing sa
 
 A proposed change based on a saved revision that has since been replaced.
 
+**Bus**
+
+A wire carrying several ordered signal bits between pins of the same width. Each bit can be `0`, `1`, or `X`.
+
+**Declared initial signal**
+
+A starting value recorded in the netlist for an INPUT or DFF. It can be a single bit or a multi-bit value on a bus input. It applies when a simulation starts or resets.
+
 **Simulation state**
 
 The current signal values in a simulation run, including input values, clock levels, and values held by flip-flops.
+
+**Clock step**
+
+One simulation action that toggles every CLOCK component once and settles the circuit, including flip-flop sampling on known `0 → 1` clock edges.
+
+**Clock playback**
+
+Automatic repetition of clock steps that can be paused and resumed from the current simulation state.

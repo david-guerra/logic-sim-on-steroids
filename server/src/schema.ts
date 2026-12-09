@@ -1,6 +1,6 @@
 import { fromJsonSchema } from "@modelcontextprotocol/server";
 import netlist from "../../engine/circuit.schema.json";
-import type { Circuit, Signals, Wire } from "../../engine/types";
+import type { AuthoringWire, Circuit, CircuitValues, Signals } from "../../engine/types";
 
 const circuit = {
   title: netlist.title,
@@ -30,7 +30,16 @@ export const inspectCircuitSchema = fromJsonSchema<{ id: string }>({
   properties: { id: circuitId },
 });
 
-export const replaceWireDriverSchema = fromJsonSchema<Wire & { id: string; base_revision: string }>({
+const componentId = netlist.properties.components.items.properties.id;
+const primitivePins = netlist.properties.wires.items.properties;
+const savedPin = {
+  type: "object",
+  additionalProperties: false,
+  required: ["component", "pin"],
+  properties: { component: componentId, pin: componentId },
+};
+
+export const replaceWireDriverSchema = fromJsonSchema<AuthoringWire & { id: string; base_revision: string }>({
   type: "object",
   additionalProperties: false,
   required: ["id", "base_revision", "from", "to"],
@@ -41,7 +50,14 @@ export const replaceWireDriverSchema = fromJsonSchema<Wire & { id: string; base_
       format: "uuid",
       description: "Saved revision reviewed with inspect_circuit.",
     },
-    ...netlist.properties.wires.items.properties,
+    from: {
+      ...savedPin,
+      description: `${primitivePins.from.properties.pin.description} On a subcircuit, use the referenced circuit's OUTPUT component ID.`,
+    },
+    to: {
+      ...savedPin,
+      description: `${primitivePins.to.properties.pin.description} On a subcircuit, use the referenced circuit's INPUT component ID.`,
+    },
   },
 });
 
@@ -51,7 +67,7 @@ const signalSequence = {
   maxItems: 512,
   items: {
     type: "object",
-    maxProperties: 128,
+    maxProperties: netlist.properties.components.maxItems,
     propertyNames: { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,31}$" },
     additionalProperties: { enum: [0, 1, "X"] },
   },
@@ -69,16 +85,29 @@ export const simulateSchema = fromJsonSchema<{ circuit: Circuit; input_sequence:
   properties: { circuit, input_sequence: inputSequence },
 });
 
-export const testCircuitSchema = fromJsonSchema<{ id: string; input_sequence: Signals[]; expected_outputs: Signals[] }>({
+const savedValueSequence = {
+  ...signalSequence,
+  items: {
+    ...signalSequence.items,
+    additionalProperties: {
+      anyOf: [signalSequence.items.additionalProperties, { type: "string", pattern: "^[01X]{2,8}$" }],
+    },
+  },
+};
+
+export const testCircuitSchema = fromJsonSchema<{ id: string; input_sequence: CircuitValues[]; expected_outputs: CircuitValues[] }>({
   type: "object",
   additionalProperties: false,
   required: ["id", "input_sequence", "expected_outputs"],
   properties: {
     id: circuitId,
-    input_sequence: inputSequence,
+    input_sequence: {
+      ...savedValueSequence,
+      description: "One INPUT value map per step. Use 0, 1, or X for a single bit and a string such as 10X0 for a four-bit input.",
+    },
     expected_outputs: {
-      ...signalSequence,
-      description: "One OUTPUT ID to expected signal map per input step. Omit an OUTPUT to skip checking it in that step.",
+      ...savedValueSequence,
+      description: "One expected OUTPUT value map per step, using the same single-bit or bus values as inputs. Omit an OUTPUT to skip it.",
     },
   },
 });

@@ -1,4 +1,6 @@
-import { COMPANION_URL, type CircuitContents, type SavedCircuitEntry, type SavedCircuitSummary } from "./companion-protocol";
+import {
+  COMPANION_URL, type CircuitContents, type ResolvedSavedCircuit, type SavedCircuitEntry, type SavedCircuitSummary,
+} from "./companion-protocol";
 
 export class SaveConflict extends Error {
   constructor(readonly currentRevision: string) {
@@ -40,6 +42,7 @@ export function createWorkspaceClient(code: string) {
   return {
     list: () => request<SavedCircuitSummary[]>("/circuits"),
     open: (id: string) => request<SavedCircuitEntry>(circuitPath(id)),
+    openResolved: (id: string) => request<ResolvedSavedCircuit>(`${circuitPath(id)}/resolved`),
     update: (id: string, update: CircuitUpdate) => request<SavedCircuitEntry>(circuitPath(id), update),
   };
 }

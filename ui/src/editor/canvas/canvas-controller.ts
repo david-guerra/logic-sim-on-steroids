@@ -175,7 +175,10 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     focusin(event) {
       // Keyboard wiring previews the wire to whichever pin has focus.
       const pin = pinOf(renderer.hitAt(event));
-      if (pin && wiring()?.source === "keyboard") model.aimWiring(pinLocation(model.getState().draft, pin), pin);
+      if (pin && wiring()?.source === "keyboard") {
+        const { draft, definitions } = model.getState();
+        model.aimWiring(pinLocation(draft, definitions, pin), pin);
+      }
     },
   };
 

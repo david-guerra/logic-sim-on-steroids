@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { attachCanvasController } from "../canvas/canvas-controller";
-import type { Draft } from "../model/circuit-edits";
+import type { EditorState } from "../model/editor-model";
 import { canvasSize } from "../model/layout";
 import { createSvgRenderer } from "../renderer/svg-renderer";
 import { useEditorView } from "./editor-context";
@@ -14,10 +14,10 @@ export function CircuitCanvas() {
   const canvas = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
-    const renderer = createSvgRenderer(canvas.current!);
+    const renderer = createSvgRenderer(canvas.current!, viewport.current!);
     const controller = attachCanvasController(model, renderer);
     pointer.current = controller.pointer;
-    let fittedTo: Draft["positions"] | undefined;
+    let fittedTo: EditorState | undefined;
     let focusRequest: number | undefined;
 
     /** Grows the canvas to fill the viewport and contain every component. */
@@ -25,14 +25,15 @@ export function CircuitCanvas() {
       const scroller = viewport.current;
       if (!scroller) return;
       const viewSize = { width: scroller.clientWidth, height: scroller.clientHeight };
-      model.setBounds(canvasSize(model.getState().draft.positions.values(), viewSize));
+      const { draft, definitions, simulationProblem } = model.getState();
+      model.setBounds(canvasSize(draft, definitions, viewSize, simulationProblem !== undefined));
     }
 
     function draw() {
       const state = model.getState();
       // A drag keeps the canvas size until it ends, so the dragged component stays under the pointer.
-      if (state.interaction.kind !== "moving" && state.draft.positions !== fittedTo) {
-        fittedTo = state.draft.positions;
+      if (state.interaction.kind !== "moving" && (state.draft !== fittedTo?.draft || state.definitions !== fittedTo?.definitions)) {
+        fittedTo = state;
         fit();
       }
       const latest = model.getState();
@@ -51,6 +52,7 @@ export function CircuitCanvas() {
       resizing.disconnect();
       unsubscribe();
       controller.dispose();
+      renderer.dispose();
       pointer.current = () => undefined;
     };
   }, [model, viewport, pointer]);

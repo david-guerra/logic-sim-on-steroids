@@ -1,46 +1,27 @@
-import type { Circuit, Component, Kind, Wire } from "../../../../engine/types";
-import { PINS, type Point } from "../../circuit-pins";
-
-/** The component kinds the browser editor can place. */
-export type EditorKind = "INPUT" | "XOR" | "AND" | "OUTPUT";
+import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, CircuitPinRef } from "../../../../engine/types";
+import type { Point } from "../../circuit-pins";
 
 /** A browser draft: the netlist being edited and its layout, keyed by component ID. */
 export interface Draft {
-  netlist: Circuit;
+  netlist: AuthoringCircuit;
   positions: Map<string, Point>;
 }
 
 /** A component pin, such as `xor.a` or `A.out`. */
-export interface PinRef { component: string; pin: string }
+export type PinRef = CircuitPinRef;
 
 export const pinKey = ({ component, pin }: PinRef) => `${component}.${pin}`;
-export const isOutputPin = (pin: string) => pin === "out";
 
 /** Identifies a wire by the input pin it drives, since each input pin accepts one driver. */
-export function wireKey({ to }: Wire) {
+export function wireKey({ to }: AuthoringWire) {
   return pinKey(to);
-}
-
-/** The pins of an editor component: its input pins, then its output pin. */
-export function pinsOf(type: Kind): string[] {
-  const inputs: readonly string[] = PINS[type];
-  return type === "OUTPUT" ? [...inputs] : [...inputs, "out"];
 }
 
 export function findComponent({ netlist }: Draft, id: string) {
   return netlist.components.find((part) => part.id === id);
 }
 
-/**
- * The wire drawn between two pins, running from the output end to the input end. Pins that point the same way
- * pass through unchanged so the engine rejects them with the same rule it applies to MCP edits.
- */
-export function wireBetween(anchor: PinRef, target: PinRef): Wire {
-  const [from, to] = isOutputPin(anchor.pin) ? [anchor, target] : [target, anchor];
-  return { from: { ...from } as Wire["from"], to: { ...to } as Wire["to"] };
-}
-
-export function defaultId({ netlist }: Draft, kind: EditorKind) {
+export function defaultId({ netlist }: Draft, kind: AuthoringComponent["type"]) {
   const ids = new Set(netlist.components.map(({ id }) => id));
   if (kind === "INPUT") {
     const letter = [..."ABCDEFGH"].find((candidate) => !ids.has(candidate));
@@ -52,7 +33,7 @@ export function defaultId({ netlist }: Draft, kind: EditorKind) {
   return `${prefix}${suffix}`;
 }
 
-export function addComponent({ netlist, positions }: Draft, part: Component, point: Point): Draft {
+export function addComponent({ netlist, positions }: Draft, part: AuthoringComponent, point: Point): Draft {
   return {
     netlist: { ...netlist, components: [...netlist.components, part] },
     positions: new Map(positions).set(part.id, point),
@@ -87,11 +68,11 @@ export function removeComponent({ netlist, positions }: Draft, id: string): Draf
   };
 }
 
-export function connect({ netlist, positions }: Draft, wire: Wire): Draft {
+export function connect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {
   return { netlist: { ...netlist, wires: [...netlist.wires, wire] }, positions };
 }
 
-export function disconnect({ netlist, positions }: Draft, wire: Wire): Draft {
+export function disconnect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {
   const key = wireKey(wire);
   return { netlist: { ...netlist, wires: netlist.wires.filter((candidate) => wireKey(candidate) !== key) }, positions };
 }

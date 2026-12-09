@@ -5,7 +5,7 @@ import type { Point } from "../model/layout";
 import { CanvasHint } from "./canvas-hint";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
-import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
+import { EditorContext, openPickerHere, type CompanionClient, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
 import { RenameField } from "./rename-field";
@@ -34,13 +34,15 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
         void (event.shiftKey ? model.redo() : model.undo());
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || target instanceof HTMLSelectElement) return;
       // Editing keys act on the circuit only while focus is on the canvas, or nowhere in particular.
       const onCanvas = target === document.body || viewport.current?.contains(target as Node) === true;
       const { selection } = model.getState();
       const selectedId = selection?.kind === "component" ? selection.id : undefined;
       if (key === "a" || key === "A") openPickerHere(view);
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
+      else if (key === "c" || key === "C") void model.stepClock();
+      else if (key === "r" || key === "R") void model.resetSimulation();
       else if (!onCanvas) return;
       else if ((key === "t" || key === "T") && selectedId !== undefined) void model.toggleInput(selectedId);
       else if (key === "F2" && selectedId !== undefined) model.startRename(selectedId);
@@ -75,7 +77,11 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
 export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: SavedCircuitSummary }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const view = useMemo<EditorView>(() => ({ model, recoveredBase, viewport, pointer }), [model, recoveredBase]);
+  const [companion, setCompanion] = useState<CompanionClient>();
+  const [saved, setSaved] = useState<SavedCircuitSummary>();
+  const view = useMemo<EditorView>(() => ({
+    model, recoveredBase, viewport, pointer, workspace: { companion, setCompanion, saved, setSaved },
+  }), [model, recoveredBase, companion, saved]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
 

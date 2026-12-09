@@ -4,9 +4,11 @@ import { MOD_KEY } from "./keys";
 
 const shortcuts: [ReactNode, string][] = [
   [<Kbd>A</Kbd>, "Add a component at the pointer"],
-  [<><Kbd>I</Kbd> <Kbd>X</Kbd> <Kbd>A</Kbd> <Kbd>O</Kbd></>, "Choose Input, XOR, AND, or Output in the picker"],
+  [<><Kbd>Arrows</Kbd> or letter</>, "Move through the picker or choose a component by its shown letter"],
   [<><Kbd>Enter</Kbd> or <Kbd>Space</Kbd></>, "Select, toggle a focused switch, or start and finish a wire on a pin"],
   [<Kbd>T</Kbd>, "Toggle the selected or focused input"],
+  [<Kbd>C</Kbd>, "Step clock"],
+  [<Kbd>R</Kbd>, "Reset simulation"],
   [<Kbd>F2</Kbd>, "Rename the selected component"],
   [<Kbd>Arrows</Kbd>, "Move the focused component"],
   [<Kbd>Delete</Kbd>, "Remove the selected component or wire"],

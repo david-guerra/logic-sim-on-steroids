@@ -1,5 +1,6 @@
 import {
-  COMPANION_URL, type CircuitContents, type SavedCircuitEntry, type SavedCircuitSummary,
+  COMPANION_URL, type CircuitContents, type CircuitDefinition, type ResolvedSavedCircuit, type SavedCircuitEntry,
+  type SavedCircuitSummary,
 } from "../../../../server/src/companion-protocol";
 
 export class SaveConflict extends Error {}
@@ -35,8 +36,12 @@ export function createCompanionClient(code: string) {
 
   const pathFor = (id: string) => `/circuits/${encodeURIComponent(id)}`;
   return {
+    listSubcircuits: (rootId?: string) =>
+      request<SavedCircuitSummary[]>(rootId ? `/subcircuits?rootId=${encodeURIComponent(rootId)}` : "/subcircuits"),
+    resolveSubcircuits: (circuitIds: string[], rootId?: string) =>
+      request<Record<string, CircuitDefinition>>("/subcircuits/resolve", "POST", { circuitIds, rootId }),
     list: () => request<SavedCircuitSummary[]>("/circuits"),
-    open: (id: string) => request<SavedCircuitEntry>(pathFor(id)),
+    openResolved: (id: string) => request<ResolvedSavedCircuit>(`${pathFor(id)}/resolved`),
     create: (name: string, contents: CircuitContents) =>
       request<SavedCircuitEntry>("/circuits", "POST", { name, ...contents }),
     update: ({ id, revision }: SavedCircuitSummary, contents: CircuitContents) =>

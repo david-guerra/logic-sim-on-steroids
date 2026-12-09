@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm } from "node:fs/promises";
+import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +99,28 @@ test("a stdio client can simulate and show a half adder", { timeout: 15_000 }, a
     assert.doesNotMatch(view.text, /__reactFiber|react\.(transitional\.)?element/);
   } finally {
     await client.close();
+  }
+});
+
+test("stdio simulates a flat sheet at the component limit with every input set", { timeout: 15_000 }, async (t) => {
+  const client = new Client({ name: "logic-sim-flat-sheet-limit", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [bundledEntry], cwd: tmpdir() }));
+
+  const inputs = Array.from({ length: 255 }, (_, index) => ({ id: `In${index}`, type: "INPUT" }));
+  const circuit = {
+    components: [...inputs, { id: "Last", type: "OUTPUT" }],
+    wires: [{ from: { component: "In254", pin: "out" }, to: { component: "Last", pin: "in" } }],
+  };
+  const input_sequence = [Object.fromEntries(inputs.map(({ id }) => [id, 1]))];
+  const result = await client.callTool({ name: "simulate", arguments: { circuit, input_sequence } });
+  assert.deepEqual(result.structuredContent?.trace, [{ step: 0, outputs: { Last: 1 } }], JSON.stringify(result));
+
+  const { tools } = await client.listTools();
+  for (const name of ["simulate", "show_circuit"]) {
+    const { inputSchema } = tools.find((tool) => tool.name === name);
+    assert.equal(inputSchema.properties.circuit.properties.components.maxItems, 256);
+    assert.equal(inputSchema.properties.circuit.properties.wires.maxItems, 512);
   }
 });
 
@@ -222,4 +244,148 @@ test("stdio lists, inspects, tests, and rewires a saved circuit after its file i
   assert.equal(replies[loser].structuredContent.current_revision, winner.structuredContent.circuit.revision);
   assert.deepEqual(replies[loser].structuredContent.rejected_edit, competingEdits[loser]);
   assert.deepEqual((await inspect()).structuredContent, winner.structuredContent);
+});
+
+test("stdio tests a linked circuit using the current saved child revision", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-linked-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  async function save(netlist, options, id) {
+    const positions = Object.fromEntries(netlist.components.map(({ id }, index) => [id, { x: index * 100, y: 80 }]));
+    const response = await fetch(`http://127.0.0.1:43167/circuits${id ? `/${id}` : ""}`, {
+      method: id ? "PUT" : "POST", headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+      body: JSON.stringify({ ...options, netlist, positions }),
+    });
+    assert.ok(response.ok, await response.clone().text());
+    return (await response.json()).circuit;
+  }
+  const child = await save(halfAdder, { name: "half-adder" });
+  const parent = await save({
+    components: [{ id: "A", type: "INPUT" }, { id: "B", type: "INPUT" },
+      { id: "adder", type: "SUBCIRCUIT", circuitId: child.id }, { id: "Result", type: "OUTPUT" }],
+    wires: [
+      { from: { component: "A", pin: "out" }, to: { component: "adder", pin: "A" } },
+      { from: { component: "B", pin: "out" }, to: { component: "adder", pin: "B" } },
+      { from: { component: "adder", pin: "Sum" }, to: { component: "Result", pin: "in" } },
+    ],
+  }, { name: "parent" });
+
+  const client = new Client({ name: "logic-sim-linked-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(), env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspect = () => client.callTool({ name: "inspect_circuit", arguments: { id: parent.id } });
+  assert.deepEqual((await inspect()).structuredContent, { name: "parent", circuit: parent });
+  const run = (expected) => client.callTool({ name: "test_circuit", arguments: {
+    id: parent.id, input_sequence: [{ A: 1, B: 1 }], expected_outputs: [{ Result: expected }],
+  } });
+  async function expectTrace(revision, result) {
+    const reply = await run(result);
+    assert.ok(!reply.isError, JSON.stringify(reply));
+    assert.deepEqual(reply.structuredContent, {
+      id: parent.id, revision: parent.revision, dependency_revisions: { [child.id]: revision },
+      passed: true, failed_steps: [], trace: [{ step: 0, actual: { Result: result }, expected: { Result: result }, passed: true }],
+    });
+  }
+  await expectTrace(child.revision, 0);
+  const edited = await save({ ...halfAdder, wires: halfAdder.wires.map((wire) => wire.to.component === "Sum"
+    ? { ...wire, from: { component: "and", pin: "out" } } : wire) }, { baseRevision: child.revision }, child.id);
+  await expectTrace(edited.revision, 1);
+
+  const from = { component: "adder", pin: "Carry" };
+  const to = { component: "Result", pin: "in" };
+  const rewired = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: parent.id, base_revision: parent.revision, from, to,
+  } });
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  assert.notEqual(rewired.structuredContent.circuit.revision, parent.revision);
+  const resultWire = rewired.structuredContent.circuit.netlist.wires.find(({ to }) => to.component === "Result");
+  assert.deepEqual(resultWire, { from, to });
+
+  const childPath = join(workspace, "half-adder.json");
+  await writeFile(childPath, JSON.stringify({
+    ...edited, version: 2,
+    netlist: { ...edited.netlist, components: [...edited.netlist.components,
+      { id: "recursive", type: "SUBCIRCUIT", circuitId: parent.id }] },
+    positions: { ...edited.positions, recursive: { x: 100, y: 240 } },
+  }));
+  const recursive = await run(1);
+  assert.equal(recursive.isError, true);
+  assert.match(recursive.content[0].text, /recursive subcircuit reference.*adder\/recursive/);
+
+  await rm(childPath);
+  const unavailable = await run(1);
+  assert.equal(unavailable.isError, true);
+  assert.match(unavailable.content[0].text, /missing saved circuit.*for subcircuit adder/);
+  assert.deepEqual((await inspect()).structuredContent, rewired.structuredContent);
+});
+
+test("stdio saves and tests bus values by width", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-bus-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const netlist = {
+    components: [{ id: "A", type: "INPUT", width: 4, initial: "0000" }, { id: "Result", type: "OUTPUT", width: 4 }],
+    wires: [{ from: { component: "A", pin: "out" }, to: { component: "Result", pin: "in" } }],
+  };
+  const positions = { A: { x: 120, y: 120 }, Result: { x: 420, y: 120 } };
+  const response = await fetch("http://127.0.0.1:43167/circuits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+    body: JSON.stringify({ name: "bus", netlist, positions }),
+  });
+  assert.equal(response.status, 201);
+  const { circuit } = await response.json();
+  assert.equal(circuit.version, 3);
+
+  const client = new Client({ name: "logic-sim-bus-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const { id } = circuit;
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id } });
+  assert.deepEqual(inspected.structuredContent.circuit, { ...circuit, netlist, positions });
+  const run = (input_sequence, expected_outputs) => client.callTool({
+    name: "test_circuit", arguments: { id, input_sequence, expected_outputs },
+  });
+  const trace = await run([{ A: "0111" }, { A: "10X0" }, {}], [{ Result: "0111" }, { Result: "10X0" }, { Result: "0000" }]);
+  assert.ok(!trace.isError, JSON.stringify(trace));
+  assert.deepEqual(trace.structuredContent.failed_steps, [2]);
+  assert.deepEqual(trace.structuredContent.trace.map(({ actual }) => actual.Result), ["0111", "10X0", "10X0"]);
+  for (const [result, pin] of [[await run([{ A: "101" }], [{}]), "A"], [await run([{}], [{ Result: "001" }]), "Result"]]) {
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, new RegExp(`${pin}.*4-bit`));
+  }
+  for (const [name, args] of [["show_circuit", { circuit: netlist }], ["simulate", { circuit: netlist, input_sequence: [{}] }]]) {
+    assert.equal((await client.callTool({ name, arguments: args })).isError, true);
+  }
+  const joinResponse = await fetch("http://127.0.0.1:43167/circuits", {
+    method: "POST",
+    headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      name: "joined bus",
+      netlist: {
+        components: [{ id: "A", type: "INPUT", initial: 0 }, { id: "B", type: "INPUT", initial: 1 },
+          { id: "join", type: "JOIN", width: 2 }, { id: "Result", type: "OUTPUT", width: 2 }],
+        wires: [{ from: { component: "A", pin: "out" }, to: { component: "join", pin: "bit0" } },
+          { from: { component: "join", pin: "out" }, to: { component: "Result", pin: "in" } }],
+      },
+      positions: { ...positions, B: { x: 120, y: 240 }, join: { x: 270, y: 120 } },
+    }),
+  });
+  assert.equal(joinResponse.status, 201);
+  const { circuit: joined } = await joinResponse.json();
+  const rewired = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: joined.id, base_revision: joined.revision,
+    from: { component: "B", pin: "out" }, to: { component: "join", pin: "bit0" },
+  } });
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  const joinedResult = await client.callTool({ name: "test_circuit", arguments: {
+    id: joined.id, input_sequence: [{}], expected_outputs: [{ Result: "X1" }],
+  } });
+  assert.ok(joinedResult.structuredContent?.passed, JSON.stringify(joinedResult));
+
 });

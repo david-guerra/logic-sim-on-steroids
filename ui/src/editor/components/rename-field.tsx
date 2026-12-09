@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { Input } from "@/components/ui/input";
-import { BODY_CENTER, HANDLE_TOP } from "../model/layout";
+import { HANDLE_TOP } from "../model/layout";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
@@ -13,7 +13,7 @@ export function RenameField() {
   const input = useRef<HTMLInputElement>(null);
 
   useOverlayPosition(form, renaming && (({ width }) => ({
-    left: renaming.origin.x + BODY_CENTER.x - width / 2,
+    left: renaming.origin.x + renaming.centerX - width / 2,
     top: renaming.origin.y + HANDLE_TOP - 3,
   })), bounds);
   // Opening the field, or a rejected ID, selects the text so typing replaces it.

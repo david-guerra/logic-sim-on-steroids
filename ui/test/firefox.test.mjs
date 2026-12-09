@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rename, rm } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,14 +12,17 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
 import firefox from "selenium-webdriver/firefox.js";
 import { startCompanion } from "../../server/test/companion-process.mjs";
+import { measureDensePlayback } from "./dense-measurement.mjs";
 
 const site = new URL("../../dist/site/", import.meta.url);
 const prefix = "/logic-sim-on-steroids/";
 
-async function openFirefox(t) {
+async function openFirefox(t, { browserZoom = false } = {}) {
   const options = new firefox.Options();
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
-  const driver = await new Builder().forBrowser("firefox").setFirefoxOptions(options).build();
+  const builder = new Builder().forBrowser("firefox").setFirefoxOptions(options);
+  if (browserZoom) builder.setFirefoxService(new firefox.ServiceBuilder().addArguments("--allow-system-access"));
+  const driver = await builder.build();
   t.after(() => driver.quit());
   await driver.manage().window().setRect({ width: 1240, height: 900 });
   return driver;
@@ -40,9 +44,9 @@ async function servePages(t) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { fromSetupPage = false } = {}) {
+async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}) {
   const url = await servePages(t);
-  const driver = await openFirefox(t);
+  const driver = await openFirefox(t, { browserZoom });
   if (fromSetupPage) {
     await driver.get(url);
     await driver.findElement(By.linkText("Open circuit editor")).click();
@@ -54,16 +58,23 @@ async function openEditor(t, { fromSetupPage = false } = {}) {
   const click = async (selector) => (await find(selector)).click();
   const board = await find("#circuit");
   // Converts canvas coordinates to viewport coordinates for pointer actions.
-  const point = (x, y) => driver.executeScript(`
+  const point = async (x, y) => driver.executeScript(`
     const svg = arguments[0];
     return new DOMPoint(arguments[1], arguments[2]).matrixTransform(svg.getScreenCTM()).toJSON();
-  `, board, x, y).then(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }));
+  `, await find("#circuit"), x, y).then(({ x, y }) => ({ x: Math.round(x), y: Math.round(y) }));
   const centerOf = async (element) => {
     const { x, y, width, height } = await element.getRect();
     return { x: x + width / 2, y: y + height / 2 };
   };
   const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const type = (...keys) => driver.actions().sendKeys(...keys).perform();
+  const chord = (key, ...modifiers) => {
+    const actions = driver.actions();
+    for (const modifier of modifiers) actions.keyDown(modifier);
+    actions.sendKeys(key);
+    for (const modifier of modifiers.reverse()) actions.keyUp(modifier);
+    return actions.perform();
+  };
   // Places a component through the picker. Without an ID it keeps the default.
   async function place(kind, id, x, y) {
     await driver.actions().move(await point(x, y)).doubleClick().perform();
@@ -74,7 +85,7 @@ async function openEditor(t, { fromSetupPage = false } = {}) {
   const drawWire = async (source, target, input) => driver.actions()
     .move(await pinCenter(source, "out")).press().move(await pinCenter(target, input)).release().perform();
   const value = async (id) => (await find(`[data-component="${id}"] .node-value`)).getText();
-  return { driver, find, findAll, click, board, point, centerOf, distance, type, place, pinCenter, drawWire, value };
+  return { driver, find, findAll, click, board, point, centerOf, distance, type, chord, place, pinCenter, drawWire, value };
 }
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
@@ -348,16 +359,9 @@ test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_
 });
 
 test("undo and redo reverse circuit edits from the keyboard and the top bar", { timeout: 90_000 }, async (t) => {
-  const { driver, find, findAll, place, drawWire, value } = await openEditor(t);
+  const { driver, find, findAll, chord, place, drawWire, value } = await openEditor(t);
   // Engine answers arrive from a worker, so checks of simulated results wait for them.
   const eventually = (check, message) => driver.wait(check, 2_000, message);
-  const chord = (...modifiers) => {
-    const actions = driver.actions();
-    for (const key of modifiers) actions.keyDown(key);
-    actions.sendKeys("z");
-    for (const key of modifiers.reverse()) actions.keyUp(key);
-    return actions.perform();
-  };
   const position = () => find('[data-component="Y"]').then((group) => group.getAttribute("transform"));
   await place("INPUT", "", 120, 165);
   await place("OUTPUT", "Y", 420, 165);
@@ -367,13 +371,13 @@ test("undo and redo reverse circuit edits from the keyboard and the top bar", { 
   const moved = await position();
   assert.notEqual(moved, placed);
 
-  await chord(Key.CONTROL);
+  await chord("z", Key.CONTROL);
   assert.equal(await position(), placed, "undo puts a dragged component back");
-  await chord(Key.CONTROL);
+  await chord("z", Key.CONTROL);
   await eventually(async () => (await findAll("[data-wire-to]")).length === 0, "undo removes the wire");
   assert.equal(await value("Y"), "X");
 
-  await chord(Key.SHIFT, Key.CONTROL);
+  await chord("z", Key.SHIFT, Key.CONTROL);
   await eventually(async () => (await findAll(wireElement("Y", "in"))).length === 1, "redo restores the wire");
   assert.equal(await value("Y"), "0");
   await (await find('button[title^="Redo"]')).click();
@@ -451,6 +455,655 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   assert.equal(await value("A"), "1");
   await driver.findElement(By.linkText("Setup")).click();
   await driver.findElement(By.linkText("Open circuit editor"));
+});
+
+test("Firefox places a saved full adder and simulates its named pins", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-linked-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const save = async (name, parts, links) => {
+    const id = randomUUID();
+    const components = parts.map(([id, type, initial]) => ({ id, type, initial }));
+    const wires = links.map(([source, output, target, input]) => ({
+      from: { component: source, pin: output }, to: { component: target, pin: input },
+    }));
+    const positions = Object.fromEntries(components.map(({ id }, index) => [id, { x: 100, y: 80 + index * 36 }]));
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify({
+      version: 1, id, revision: randomUUID(), netlist: { components, wires }, positions,
+    }));
+    return id;
+  };
+  const fullAdder = await save("Full adder", [
+    ["a", "INPUT", 0], ["b", "INPUT", 0], ["carry_in", "INPUT", 0],
+    ["xor_ab", "XOR"], ["xor_sum", "XOR"], ["and_ab", "AND"], ["and_carry", "AND"], ["or_carry", "OR"],
+    ["sum", "OUTPUT"], ["carry_out", "OUTPUT"],
+  ], [
+    ["a", "out", "xor_ab", "a"], ["b", "out", "xor_ab", "b"],
+    ["xor_ab", "out", "xor_sum", "a"], ["carry_in", "out", "xor_sum", "b"],
+    ["a", "out", "and_ab", "a"], ["b", "out", "and_ab", "b"],
+    ["xor_ab", "out", "and_carry", "a"], ["carry_in", "out", "and_carry", "b"],
+    ["and_ab", "out", "or_carry", "a"], ["and_carry", "out", "or_carry", "b"],
+    ["xor_sum", "out", "sum", "in"], ["or_carry", "out", "carry_out", "in"],
+  ]);
+  const named = await save("Pass through", [["out", "INPUT", 0], ["in", "OUTPUT"], ["spare", "OUTPUT"]], [
+    ["out", "out", "in", "in"],
+  ]);
+  const clock = await save("Clock", [["clock", "CLOCK"]], []);
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, place, value, type, point, drawWire } = await openEditor(t);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${fullAdder}"]`)), 5000);
+  await click("#workspace-close");
+
+  await place("INPUT", "A", 100, 145);
+  await place("INPUT", "B", 100, 245);
+  await place("INPUT", "C", 100, 345);
+  await place("OUTPUT", "Sum", 860, 145);
+  await place("OUTPUT", "Carry", 600, 345);
+  const pickerItem = (id) => `#component-picker [data-place="${id}"]`;
+  async function placeSaved(id, name, x, y, keyboard = false) {
+    await driver.actions().move(await point(x, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(pickerItem(id))), 5000);
+    if (keyboard) await type(Key.END, Key.ENTER);
+    else await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(name, Key.ENTER);
+  }
+  await placeSaved(fullAdder, "Adder", 355, 210);
+  assert.equal((await findAll(pickerItem(clock))).length, 0, "stateful circuits are ineligible");
+  for (const [name, direction] of [
+    ["a", "input"], ["b", "input"], ["carry_in", "input"], ["sum", "output"], ["carry_out", "output"],
+  ]) {
+    const control = await find(pin("Adder", name));
+    assert.equal(await control.getAttribute("aria-label"), `Adder.${name} ${direction} pin`);
+    assert.equal(await control.getAttribute("tabindex"), "0");
+  }
+  await placeSaved(named, "Pass", 630, 145, true);
+
+  const keyboardWire = async (source, target) => {
+    for (const [id, name] of [source, target]) {
+      await driver.executeScript("arguments[0].focus()", await find(pin(id, name)));
+      await type(Key.ENTER);
+    }
+  };
+  await keyboardWire(["Pass", "out"], ["Adder", "sum"]);
+  await keyboardWire(["Pass", "in"], ["Sum", "in"]);
+  await keyboardWire(["Adder", "carry_out"], ["Carry", "in"]);
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["X", "X"]);
+
+  await drawWire("A", "Adder", "a");
+  await drawWire("B", "Adder", "b");
+  await drawWire("C", "Adder", "carry_in");
+  await click('[data-component="A"] .switch-track');
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["1", "0"]);
+  await click('[data-component="B"] .switch-track');
+  assert.deepEqual(await Promise.all([value("Sum"), value("Carry")]), ["0", "1"]);
+  assert.equal(await (await find(wireElement("Pass", "out"))).getAttribute("data-level"), "0");
+  assert.equal(await (await find(wireElement("Carry", "in"))).getAttribute("data-level"), "1");
+
+  await click("#workspace-toggle");
+  await click(`[data-circuit-id="${fullAdder}"]`);
+  await driver.findElement(By.xpath('//button[normalize-space()="Discard and open"]')).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await click("#add-component");
+  await driver.wait(until.elementLocated(By.css(pickerItem(named))), 5000);
+  assert.equal((await findAll(pickerItem(fullAdder))).length, 0, "the current saved circuit cannot contain itself");
+  await type(Key.ESCAPE);
+
+  const fullAdderFile = join(workspace, "Full adder.json");
+  const latest = JSON.parse(await readFile(fullAdderFile, "utf8"));
+  await writeFile(fullAdderFile, JSON.stringify({ ...latest, revision: randomUUID() }));
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000);
+  await click("#workspace-save");
+  await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+  await click("#workspace-close");
+  await placeSaved(named, "Recovered", 580, 230);
+  await driver.navigate().refresh();
+  const recoveredPin = await driver.wait(until.elementLocated(By.css(pin("Recovered", "in"))), 5000);
+  assert.equal(await recoveredPin.getAttribute("aria-label"), "Recovered.in output pin");
+
+});
+
+test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", { timeout: 120_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, place, value, type, point } = await openEditor(t);
+  const focus = async (selector) => driver.executeScript("arguments[0].focus()", await find(selector));
+  const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
+  const routes = async () => Promise.all((await findAll("[data-wire-to]"))
+    .map(async (wire) => (await wire.getAttribute("aria-label")).split(", signal ")[0]));
+  const connect = async () => {
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+    await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  };
+  const save = async (name) => {
+    await (await find("#circuit-name")).sendKeys(name);
+    await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000, `${name} can be saved`);
+    await click("#workspace-save");
+    const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+    await driver.wait(until.elementTextContains(status, `Saved ${name}`), 5000);
+    await click("#workspace-close");
+    return JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
+  };
+  const reopen = async (id) => {
+    await click("#workspace-toggle");
+    const savedCircuit = await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${id}"]`)), 5000);
+    await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+    await savedCircuit.click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  async function wire(from, output, to, input) {
+    await click(pin(from, output));
+    await click(pin(to, input));
+    await driver.wait(until.elementLocated(By.css(wireElement(to, input))), 5000);
+  }
+
+  for (const part of [
+    ["INPUT", "a", 100, 145], ["INPUT", "b", 100, 270], ["INPUT", "carry_in", 100, 395],
+    ["XOR", "xor_ab", 310, 145], ["AND", "and_ab", 310, 270], ["AND", "and_carry", 310, 395],
+    ["XOR", "xor_sum", 555, 145], ["OR", "or_carry", 555, 330],
+    ["OUTPUT", "sum", 815, 145], ["OUTPUT", "carry_out", 815, 330],
+  ]) await place(...part);
+  for (const [from, to, input] of [
+    ["a", "xor_ab", "a"], ["b", "xor_ab", "b"], ["xor_ab", "xor_sum", "a"], ["carry_in", "xor_sum", "b"],
+    ["a", "and_ab", "a"], ["b", "and_ab", "b"], ["xor_ab", "and_carry", "a"], ["carry_in", "and_carry", "b"],
+    ["and_ab", "or_carry", "a"], ["and_carry", "or_carry", "b"], ["xor_sum", "sum", "in"], ["or_carry", "carry_out", "in"],
+  ]) await wire(from, "out", to, input);
+  await connect();
+  const fullAdder = await save("Full adder");
+  assert.equal(fullAdder.version, 1);
+
+  await driver.navigate().refresh();
+  await connect();
+  await click("#workspace-close");
+  for (const bit of [0, 1, 2, 3]) {
+    const y = 110 + bit * 150;
+    await place("INPUT", `a${bit}`, 100, y);
+    await place("INPUT", `b${bit}`, 255, y);
+    await place("OUTPUT", `s${bit}`, 820, y);
+    await driver.actions().move(await point(530, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
+    await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(`adder${bit}`, Key.ENTER);
+    await wire(`a${bit}`, "out", `adder${bit}`, "a");
+    await wire(`b${bit}`, "out", `adder${bit}`, "b");
+    await wire(`adder${bit}`, "sum", `s${bit}`, "in");
+    if (bit > 0) {
+      await focus(pin(`adder${bit - 1}`, "carry_out"));
+      await type(Key.ENTER);
+      await focus(pin(`adder${bit}`, "carry_in"));
+      await type(Key.ENTER);
+      await driver.wait(until.elementLocated(By.css(wireElement(`adder${bit}`, "carry_in"))), 5000);
+    }
+  }
+  await place("INPUT", "Cin", 100, 635);
+  await place("INPUT", "SpareCin", 255, 635);
+  await place("OUTPUT", "Cout", 990, 555);
+  await wire("Cin", "out", "adder0", "carry_in");
+  await wire("adder3", "carry_out", "Cout", "in");
+  const wiring = await routes();
+  assert.equal(wiring.length, 17);
+  const outputBits = async () => (await Promise.all(["s3", "s2", "s1", "s0", "Cout"].map(value))).join("");
+  const toggle = (id) => click(`[data-component="${id}"] .switch-track`);
+  for (const id of ["a0", "a1", "a2", "b0"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "10000", 5000, "7 + 1 gives 1000 with carry 0");
+  await toggle("a3");
+  await driver.wait(async () => await outputBits() === "00001", 5000, "15 + 1 gives 0000 with carry 1");
+
+  const original = await position("adder2");
+  await focus('[data-component="adder2"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await driver.wait(async () => await position("adder2") !== original, 5000, "move a placement before saving");
+  const moved = await position("adder2");
+  await click("#workspace-toggle");
+  const saved = await save("4-bit adder");
+  assert.equal(saved.version, 2);
+  assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "SUBCIRCUIT"), [0, 1, 2, 3]
+    .map((bit) => ({ id: `adder${bit}`, type: "SUBCIRCUIT", circuitId: fullAdder.id })));
+  await reopen(saved.id);
+  assert.equal(await position("adder2"), moved);
+  assert.deepEqual(await routes(), wiring);
+  assert.equal(await outputBits(), "00000");
+
+  const client = new Client({ name: "logic-sim-ripple-adder-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspect = () => client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  const inspected = await inspect();
+  assert.deepEqual(inspected.structuredContent, { name: "4-bit adder", circuit: saved });
+  const input_sequence = [{ a0: 1, a1: 1, a2: 1, b0: 1 }, { a3: 1 }, { b0: 0, Cin: 1 }];
+  const zeroWithCarry = { s3: 0, s2: 0, s1: 0, s0: 0, Cout: 1 };
+  const expected_outputs = [{ s3: 1, s2: 0, s1: 0, s0: 0, Cout: 0 }, zeroWithCarry, zeroWithCarry];
+  const result = await client.callTool({ name: "test_circuit", arguments: { id: saved.id, input_sequence, expected_outputs } });
+  assert.ok(!result.isError, JSON.stringify(result));
+  assert.deepEqual(result.structuredContent, {
+    id: saved.id, revision: saved.revision, dependency_revisions: { [fullAdder.id]: fullAdder.revision },
+    passed: true, failed_steps: [],
+    trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+
+  const edit = {
+    id: saved.id, base_revision: inspected.structuredContent.circuit.revision,
+    from: { component: "SpareCin", pin: "out" }, to: { component: "adder0", pin: "carry_in" },
+  };
+  const rewire = (arguments_) => client.callTool({ name: "replace_wire_driver", arguments: arguments_ });
+  const rewired = await rewire(edit);
+  assert.ok(!rewired.isError, JSON.stringify(rewired));
+  const { circuit: updated } = rewired.structuredContent;
+  assert.notEqual(updated.revision, saved.revision);
+  assert.deepEqual(updated.positions, saved.positions);
+  const carryWire = updated.netlist.wires.find(({ to }) => to.component === "adder0" && to.pin === "carry_in");
+  assert.deepEqual(carryWire, { from: edit.from, to: edit.to });
+
+  const currentEdit = { ...edit, base_revision: updated.revision };
+  const invalidName = await rewire({ ...currentEdit, to: { component: "adder0", pin: "missing_carry" } });
+  assert.equal(invalidName.isError, true);
+  assert.match(invalidName.content[0].text, /No wire drives adder0\.missing_carry/);
+  const invalidDirection = await rewire({ ...currentEdit, from: { component: "adder0", pin: "a" } });
+  assert.equal(invalidDirection.isError, true);
+  assert.match(invalidDirection.content[0].text, /invalid output pin adder0\.a/);
+  const stale = await rewire({ ...edit, from: { component: "Cin", pin: "out" } });
+  assert.equal(stale.isError, true);
+  assert.equal(stale.structuredContent.code, "save_conflict");
+  assert.equal(stale.structuredContent.current_revision, updated.revision);
+  assert.deepEqual((await inspect()).structuredContent, rewired.structuredContent);
+
+  const rewiredTest = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{ Cin: 1, SpareCin: 0 }, { Cin: 0, SpareCin: 1 }],
+    expected_outputs: [{ s0: 0 }, { s0: 1 }],
+  } });
+  assert.ok(!rewiredTest.isError, JSON.stringify(rewiredTest));
+  assert.equal(rewiredTest.structuredContent.revision, updated.revision);
+  assert.equal(rewiredTest.structuredContent.passed, true, JSON.stringify(rewiredTest.structuredContent.trace));
+
+  await reopen(saved.id);
+  assert.equal(await position("adder2"), moved);
+  assert.deepEqual(await routes(), wiring.map((route) => route === "Cin.out → adder0.carry_in"
+    ? "SpareCin.out → adder0.carry_in" : route));
+  await toggle("Cin");
+  await driver.wait(async () => await value("Cin") === "1", 5000);
+  assert.equal(await outputBits(), "00000", "the former carry input no longer drives the sum");
+  await toggle("Cin");
+  await toggle("SpareCin");
+  await driver.wait(async () => await outputBits() === "00010", 5000, "the replacement carry input drives the sum");
+
+  for (const id of ["a0", "a1", "a2", "a3"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "00001", 5000, "15 + 0 + carry gives 0000 with carry 1");
+  const savedWiring = await routes();
+  await focus('[data-component="adder2"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await driver.wait(async () => await position("adder2") !== moved, 5000, "move a placement without saving");
+  const unsavedPosition = await position("adder2");
+  await place("OUTPUT", "draftProbe", 1020, 245);
+  await wire("SpareCin", "out", "draftProbe", "in");
+  const unsavedWiring = await routes();
+  assert.equal(unsavedWiring.length, savedWiring.length + 1);
+
+  const childEdit = { id: fullAdder.id, base_revision: fullAdder.revision, to: { component: "sum", pin: "in" } };
+  const childChanged = await rewire({ ...childEdit, from: { component: "xor_ab", pin: "out" } });
+  assert.ok(!childChanged.isError, JSON.stringify(childChanged));
+  const freshTest = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{ a0: 1, a1: 1, a2: 1, a3: 1, SpareCin: 1 }],
+    expected_outputs: [{ s3: 1, s2: 1, s1: 1, s0: 1, Cout: 1 }],
+  } });
+  assert.ok(!freshTest.isError, JSON.stringify(freshTest));
+  assert.equal(freshTest.structuredContent.passed, true, JSON.stringify(freshTest.structuredContent.trace));
+  assert.equal(freshTest.structuredContent.revision, updated.revision);
+  const newChildRevision = childChanged.structuredContent.circuit.revision;
+  assert.deepEqual(freshTest.structuredContent.dependency_revisions, { [fullAdder.id]: newChildRevision });
+  assert.equal(await outputBits(), "00001");
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await outputBits() === "11111", 5000, "refresh changes all four sum bits");
+  assert.deepEqual(await routes(), unsavedWiring);
+  assert.equal(await position("adder2"), unsavedPosition);
+  const undo = await driver.findElement(By.xpath('//button[normalize-space()="Undo"]'));
+  await undo.click();
+  await driver.wait(async () => (await routes()).length === savedWiring.length, 5000, "refresh keeps the wiring undo step");
+  await undo.click();
+  await driver.wait(async () => (await findAll('[data-component="draftProbe"]')).length === 0, 5000);
+  await undo.click();
+  await driver.wait(async () => await position("adder2") === moved, 5000, "refresh keeps the layout undo step");
+  assert.equal(await outputBits(), "11111");
+
+  const restored = await rewire({ ...childEdit, base_revision: newChildRevision, from: { component: "xor_sum", pin: "out" } });
+  assert.ok(!restored.isError, JSON.stringify(restored));
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await outputBits() === "00001", 5000, "refresh restores the original sum");
+
+  if (process.env.MEASURE_WIRE_TARGETS) {
+    // Every input pin on the finished adder is occupied. Add an unwired output as a probe target.
+    await place("OUTPUT", "probe", 990, 395);
+    const source = pin("adder3", "carry_out");
+    const target = pin("probe", "in");
+    const samples = [];
+    for (let index = 0; index < 9; index++) {
+      await driver.executeScript(`
+        const [source, target] = arguments;
+        window.wireTargetMs = null;
+        source.addEventListener("pointerdown", () => {
+          const started = performance.now();
+          const observer = new MutationObserver(() => {
+            if (target.dataset.target !== "compatible") return;
+            observer.disconnect();
+            requestAnimationFrame(() => { window.wireTargetMs = performance.now() - started; });
+          });
+          observer.observe(target, { attributes: true, attributeFilter: ["data-target"] });
+        }, { capture: true, once: true });
+      `, await find(source), await find(target));
+      await click(source);
+      samples.push(await driver.wait(() => driver.executeScript("return window.wireTargetMs"), 5000));
+      await type(Key.ESCAPE);
+      await driver.wait(async () => (await findAll(target + '[data-target="compatible"]')).length === 0, 5000);
+    }
+    const browserVersion = (await driver.getCapabilities()).get("browserVersion");
+    t.diagnostic(`Firefox ${browserVersion}, wire target times in ms: ${samples.map((sample) => sample.toFixed(1)).join(", ")}`);
+  }
+
+  await driver.navigate().refresh();
+  await connect();
+  await click("#workspace-close");
+  const leftInputs = ["a0", "a1", "a2", "a3", "Cin"];
+  const rightInputs = ["b0", "b1", "b2", "b3", "SpareCin"];
+  const outputs = ["s0", "s1", "s2", "s3", "Cout"];
+  for (let row = 0; row < outputs.length; row++) {
+    const y = 110 + row * 120;
+    await place("INPUT", leftInputs[row], 100, y);
+    await place("INPUT", rightInputs[row], 255, y);
+    await place("OUTPUT", outputs[row], 920, y);
+  }
+  await driver.actions().move(await point(530, 240)).doubleClick().perform();
+  const adderChoice = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${saved.id}"]`)), 5000);
+  await adderChoice.click();
+  await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+  await type("ripple", Key.ENTER);
+  const exposed = async () => Promise.all((await findAll('[data-component="ripple"] [data-pin]'))
+    .map((element) => element.getAttribute("aria-label")));
+  const inputs = [...leftInputs, ...rightInputs];
+  const pinLabels = [
+    ...inputs.map((id) => `ripple.${id} input pin`), ...outputs.map((id) => `ripple.${id} output pin`),
+  ].sort();
+  assert.deepEqual((await exposed()).sort(), pinLabels);
+  for (const id of inputs) await wire(id, "out", "ripple", id);
+  for (const id of outputs) await wire("ripple", id, id, "in");
+  const nestedWiring = await routes();
+  await click("#workspace-toggle");
+  const nested = await save("Nested adder");
+  assert.equal(nested.version, 2);
+  assert.deepEqual(nested.netlist.components.find(({ id }) => id === "ripple"), {
+    id: "ripple", type: "SUBCIRCUIT", circuitId: saved.id,
+  });
+  await reopen(nested.id);
+  assert.deepEqual((await exposed()).sort(), pinLabels);
+  assert.deepEqual(await routes(), nestedWiring);
+  for (const id of ["a0", "a1", "a2", "b0"]) await toggle(id);
+  await driver.wait(async () => await outputBits() === "10000", 5000, "nested 7 + 1 gives 1000 with carry 0");
+  const nestedResult = await client.callTool({ name: "test_circuit", arguments: {
+    id: nested.id, input_sequence: [input_sequence[0], input_sequence[1], { b0: 0, SpareCin: 1 }], expected_outputs,
+  } });
+  assert.ok(!nestedResult.isError, JSON.stringify(nestedResult));
+  assert.deepEqual(nestedResult.structuredContent, {
+    id: nested.id, revision: nested.revision,
+    dependency_revisions: { [saved.id]: updated.revision, [fullAdder.id]: restored.structuredContent.circuit.revision },
+    passed: true, failed_steps: [],
+    trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+
+  await reopen(saved.id);
+  await driver.actions().move(await point(665, 635)).doubleClick().perform();
+  await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
+  assert.equal((await findAll(`#component-picker [data-place="${nested.id}"]`)).length, 0);
+  await type(Key.ESCAPE);
+  const externallyChanged = await rewire({
+    ...currentEdit, from: { component: "Cin", pin: "out" },
+  });
+  assert.ok(!externallyChanged.isError, JSON.stringify(externallyChanged));
+  await click('[data-component="adder2"] .component-handle');
+  await click("#refresh-subcircuits");
+  await driver.wait(until.elementTextContains(await find("#status"), "Subcircuits refreshed"), 5000);
+  assert.deepEqual(await routes(), savedWiring);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000);
+  await click("#workspace-save");
+  await driver.wait(until.elementTextContains(
+    await driver.wait(until.elementLocated(By.id("workspace-error")), 5000), "Save conflict",
+  ), 5000);
+});
+
+test("Firefox opens a broken linked circuit and repairs stale wires individually", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-repair-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const childId = randomUUID();
+  const parentId = randomUUID();
+  const childPath = join(workspace, "Buffer.json");
+  const wire = (source, output, target, input) => ({
+    from: { component: source, pin: output }, to: { component: target, pin: input },
+  });
+  async function saveChild(input, output) {
+    await writeFile(childPath, JSON.stringify({
+      version: 1, id: childId, revision: randomUUID(),
+      positions: { [input]: { x: 100, y: 120 }, [output]: { x: 550, y: 120 } },
+      netlist: {
+        components: [{ id: input, type: "INPUT" }, { id: output, type: "OUTPUT" }],
+        wires: [wire(input, "out", output, "in")],
+      },
+    }));
+  }
+  await writeFile(join(workspace, "Parent.json"), JSON.stringify({
+    version: 2, id: parentId, revision: randomUUID(),
+    positions: { source: { x: 100, y: 160 }, buffer: { x: 350, y: 160 }, result: { x: 700, y: 160 } },
+    netlist: {
+      components: [{ id: "source", type: "INPUT", initial: 1 },
+        { id: "buffer", type: "SUBCIRCUIT", circuitId: childId }, { id: "result", type: "OUTPUT" }],
+      wires: [wire("source", "out", "buffer", "dataIn"), wire("buffer", "dataOut", "result", "in")],
+    },
+  }));
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, click, type, value } = await openEditor(t);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css(`[data-circuit-id="${parentId}"]`)), 5000);
+  await click(`[data-circuit-id="${parentId}"]`);
+  const status = await find("#status");
+  const expectStatus = (message) => driver.wait(until.elementTextContains(status, message), 5000);
+  const routeSelectors = [wireElement("buffer", "dataIn"), wireElement("result", "in")];
+  const checkVisibleRoutes = async () => {
+    for (const selector of routeSelectors) {
+      assert.match(await (await find(`${selector} .wire-line`)).getAttribute("d"), /^M /);
+    }
+  };
+  await expectStatus(`missing saved circuit "${childId}" for subcircuit buffer`);
+  await checkVisibleRoutes();
+  assert.equal(await value("result"), "X");
+
+  await saveChild("dataIn", "dataOut");
+  await click("#refresh-subcircuits");
+  await driver.wait(async () => await value("result") === "1", 5000, "the restored definition resumes simulation");
+
+  await saveChild("replacementIn", "replacementOut");
+  await click("#refresh-subcircuits");
+  await expectStatus("invalid input pin buffer.dataIn");
+  await checkVisibleRoutes();
+  const removeWire = async (selector) => {
+    const route = await find(selector);
+    await driver.executeScript("arguments[0].focus()", route);
+    await type(Key.ENTER);
+    const deleteAction = await find('#selection-actions [data-action="delete"]');
+    await driver.wait(until.elementIsVisible(deleteAction), 5000);
+    await type(Key.DELETE);
+    await driver.wait(until.stalenessOf(route), 5000);
+  };
+  await removeWire(routeSelectors[0]);
+  await expectStatus("invalid output pin buffer.dataOut");
+  await removeWire(routeSelectors[1]);
+  assert.equal((await findAll("[data-wire-to]")).length, 0);
+  assert.equal(await (await find("#reset-simulation")).isEnabled(), true);
+  assert.equal(await value("source"), "1");
+});
+
+test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, place, value, type, chord, drawWire } = await openEditor(t);
+  const handle = (id) => `[data-component="${id}"] .component-handle`;
+  const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
+  const readCount = async () => (await Promise.all(["clock", "high", "low"].map(value))).join("");
+  const expectCount = (signals) => driver.wait(async () => await readCount() === signals, 5000, `clock and count should be ${signals}`);
+  const initialField = () => find("#selection-actions select");
+  const expectInitial = (signal) => driver.wait(
+    async () => await (await initialField()).getAttribute("value") === signal, 5000, `initial signal should be ${signal}`,
+  );
+  const editInitial = async (id, value) => {
+    await click(handle(id));
+    await click(`#selection-actions select option[value="${value}"]`);
+    await expectInitial(value);
+  };
+
+  assert.equal(await (await find("#step-clock")).isEnabled(), false);
+  await click("#add-component");
+  const choices = await Promise.all((await findAll("#component-picker [data-place]"))
+    .map((item) => item.getAttribute("data-place")));
+  assert.deepEqual(choices.sort(), ["AND", "BUS_INPUT", "BUS_OUTPUT", "CLOCK", "DFF", "INPUT", "JOIN", "LOW", "NAND", "NOR", "NOT", "OR", "OUTPUT", "SPLIT", "XOR"]);
+  await type(Key.ESCAPE);
+  await place("CLOCK", "clock", 110, 150);
+  await place("DFF", "q0", 350, 150);
+  await place("DFF", "q1", 350, 330);
+  await place("NOT", "invert", 110, 255);
+  await place("XOR", "xor", 110, 410);
+  await place("OUTPUT", "low", 620, 150);
+  await place("OUTPUT", "high", 620, 330);
+  assert.equal(await value("q0"), "X");
+  await editInitial("q0", "1");
+  await editInitial("q0", "X");
+  await driver.executeScript("arguments[0].focus()", await initialField());
+  await chord("z", Key.CONTROL);
+  await expectInitial("1");
+  await chord("z", Key.CONTROL, Key.SHIFT);
+  await expectInitial("X");
+  await editInitial("q0", "0");
+  await editInitial("q1", "0");
+
+  await drawWire("clock", "q0", "clk");
+  await drawWire("clock", "q1", "clk");
+  await drawWire("invert", "q0", "d");
+  await drawWire("xor", "q1", "d");
+  for (const [source, target, input] of [
+    ["q0", "invert", "in"], ["q0", "xor", "a"], ["q1", "xor", "b"], ["q0", "low", "in"], ["q1", "high", "in"],
+  ]) {
+    await click(pin(source, "q"));
+    await click(pin(target, input));
+  }
+  const routes = async () => Promise.all((await findAll("[data-wire-to]"))
+    .map(async (wire) => (await wire.getAttribute("aria-label")).split(", signal ")[0]));
+  const wiring = await routes();
+  assert.equal(wiring.length, 9);
+  await expectCount("000");
+
+  const counts = ["101", "001", "110", "010", "111", "011", "100", "000"];
+  for (const [index, signals] of counts.entries()) {
+    if (index % 2 === 0) await click("#step-clock");
+    else await type("c");
+    await expectCount(signals);
+    assert.equal(await (await find(wireElement("q0", "clk"))).getAttribute("data-level"), signals[0]);
+  }
+
+  for (const signals of counts.slice(0, 3)) {
+    await click("#step-clock");
+    await expectCount(signals);
+  }
+  const original = await position("xor");
+  await click(handle("xor"));
+  await type(Key.ARROW_RIGHT);
+  assert.notEqual(await position("xor"), original);
+  await expectCount("110");
+  await click('button[title^="Undo"]');
+  assert.equal(await position("xor"), original);
+  await expectCount("110");
+  await click('button[title^="Redo"]');
+  await expectCount("110");
+  const moved = await position("xor");
+  assert.notEqual(moved, original);
+
+  await driver.actions().doubleClick(await find(handle("invert"))).perform();
+  await type("invert2", Key.ENTER);
+  await expectCount("000");
+  await click("#step-clock");
+  await expectCount("101");
+  await click("#reset-simulation");
+  await expectCount("000");
+  await click('button[title^="Undo"]');
+  await driver.wait(until.elementLocated(By.css(handle("invert"))), 5000);
+  assert.deepEqual(await routes(), wiring);
+  await click("#step-clock");
+  await expectCount("101");
+  await type("r");
+  await expectCount("000");
+  await click("#step-clock");
+  await expectCount("101");
+
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-counter-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const code = await startCompanion(t, workspace);
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await name.sendKeys("counter");
+  await click("#workspace-save");
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  await driver.wait(until.elementTextContains(status, "Saved counter"), 5000);
+  const saved = JSON.parse(await readFile(join(workspace, "counter.json"), "utf8"));
+  await click("#workspace-close");
+  await expectCount("101");
+  await click("#workspace-toggle");
+  const savedCircuit = await find(`[data-circuit-id="${saved.id}"]`);
+  await driver.wait(until.elementIsEnabled(savedCircuit), 5000);
+  await savedCircuit.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await expectCount("000");
+  assert.equal(await position("xor"), moved);
+  assert.deepEqual(await routes(), wiring);
+  for (const id of ["q0", "q1"]) {
+    await click(handle(id));
+    await expectInitial("0");
+  }
+
+  const client = new Client({ name: "logic-sim-counter-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: saved.id } });
+  assert.deepEqual(inspected.structuredContent, { name: "counter", circuit: saved });
+  assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "DFF"), [
+    { id: "q0", type: "DFF", initial: 0 }, { id: "q1", type: "DFF", initial: 0 },
+  ]);
+  const testCircuit = async (expected_outputs) => {
+    const result = await client.callTool({
+      name: "test_circuit", arguments: { id: saved.id, input_sequence: counts.map(() => ({})), expected_outputs },
+    });
+    assert.ok(!result.isError, JSON.stringify(result));
+    return result.structuredContent;
+  };
+  const expectations = counts.map(([, high, low]) => ({ high: Number(high), low: Number(low) }));
+  const passed = await testCircuit(expectations);
+  assert.deepEqual(passed, {
+    id: saved.id, revision: saved.revision, passed: true, failed_steps: [],
+    trace: expectations.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
+  });
+  const wrong = { high: 0, low: 0 };
+  assert.deepEqual(await testCircuit(expectations.with(2, wrong)), {
+    ...passed, passed: false, failed_steps: [2],
+    trace: passed.trace.with(2, { step: 2, actual: expectations[2], expected: wrong, passed: false }),
+  });
 });
 
 test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {
@@ -790,4 +1443,448 @@ test("the bundled MCP viewer toggles inputs and steps the clock in Firefox", { t
   assert.equal(await output.getText(), "1");
   await step.click();
   assert.equal(await output.getText(), "0");
+});
+
+async function openSharedEditor(t, sourceWorkspace, options) {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-workspace-firefox-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  if (sourceWorkspace) await cp(sourceWorkspace, workspace, { recursive: true });
+  const code = await startCompanion(t, workspace);
+  const editor = await openEditor(t, options);
+  const { driver, find, click, type, point } = editor;
+  const readCircuit = async (name) => JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
+  const connect = async () => {
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+    await driver.wait(until.elementIsVisible(await find("#workspace-save")), 5000, "paired workspace should be visible");
+    await click("#workspace-close");
+  };
+  const save = async (name, { updating = false } = {}) => {
+    await click("#workspace-toggle");
+    if (!updating) await (await find("#circuit-name")).sendKeys(name);
+    await click("#workspace-save");
+    const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+    await driver.wait(until.elementTextContains(status, `Saved ${name}`), 5000, `save ${name}`);
+    await click("#workspace-close");
+    return readCircuit(name);
+  };
+  const reopen = async (id) => {
+    await click("#workspace-toggle");
+    await click(`[data-circuit-id="${id}"]`);
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const placeSaved = async (id, name, x, y) => {
+    await driver.actions().move(await point(x, y)).doubleClick().perform();
+    const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${id}"]`)), 5000);
+    await item.click();
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+    await type(name, Key.ENTER);
+  };
+  const wire = async (from, output, to, input) => {
+    await click(pin(from, output));
+    await click(pin(to, input));
+    await driver.wait(until.elementLocated(By.css(wireElement(to, input))), 5000, `wire ${from}.${output} to ${to}.${input}`);
+  };
+  const disconnect = async (id, input) => {
+    const route = await find(wireElement(id, input));
+    await driver.executeScript("arguments[0].focus()", route);
+    await type(Key.ENTER, Key.DELETE);
+    await driver.wait(until.stalenessOf(route), 5000);
+  };
+  const setValue = async (id, label, value) => {
+    await click(`[data-component="${id}"] .component-handle`);
+    const field = await driver.findElement(By.xpath(`//*[@id="selection-actions"]//label[normalize-space(.)="${label}"]/input`));
+    await driver.executeScript("arguments[0].focus(); arguments[0].select()", field);
+    await field.sendKeys(value, Key.ENTER);
+  };
+  const client = new Client({ name: "logic-sim-workspace-firefox", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  await connect();
+  return { ...editor, code, client, connect, save, reopen, readCircuit, placeSaved, wire, disconnect, setValue };
+}
+
+test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, place, value, save, reopen, wire, setValue, client } = await openSharedEditor(t);
+  await place("BUS_INPUT", "A", 145, 150);
+  await place("BUS_OUTPUT", "Result", 600, 150);
+  await place("OUTPUT", "scalar", 600, 325);
+  await wire("A", "out", "Result", "in");
+  assert.equal(await (await find(wireElement("Result", "in"))).getAttribute("data-width"), "4");
+  for (const word of ["0111", "10X0"]) {
+    await setValue("A", "Value", word);
+    await driver.wait(async () => await value("Result") === word, 5000, `output should be ${word}`);
+  }
+  await setValue("A", "Value", "101");
+  assert.equal(await value("Result"), "10X0");
+  await click(pin("A", "out"));
+  await click(pin("scalar", "in"));
+  assert.equal((await driver.findElements(By.css(wireElement("scalar", "in")))).length, 0);
+  await setValue("A", "Initial value", "0111");
+  await setValue("A", "Value", "10X0");
+  await click("#reset-simulation");
+  await driver.wait(async () => await value("Result") === "0111", 5000, "reset should restore the initial bus value");
+  const saved = await save("Bus pass-through");
+  assert.equal(saved.version, 3);
+  await reopen(saved.id);
+  assert.equal(await value("Result"), "0111");
+  const result = await client.callTool({ name: "test_circuit", arguments: {
+    id: saved.id, input_sequence: [{}, { A: "10X0" }], expected_outputs: [{ Result: "0111" }, { Result: "10X0" }],
+  } });
+  assert.ok(result.structuredContent?.passed, JSON.stringify(result));
+});
+
+async function saveAdderForAlu(code) {
+  const save = async (name, components, connections) => {
+    const wires = connections.map(([from, port, to, pin]) => ({ from: { component: from, pin: port }, to: { component: to, pin } }));
+    const positions = Object.fromEntries(components.map(({ id }, index) => [id, { x: 90 + index * 36, y: 120 }]));
+    const response = await fetch("http://127.0.0.1:43167/circuits", {
+      method: "POST",
+      headers: { authorization: `Bearer ${code}`, "content-type": "application/json" },
+      body: JSON.stringify({ name, netlist: { components, wires }, positions }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json()).circuit;
+  };
+  const full = await save("Full adder", [
+    ["a", "INPUT"], ["b", "INPUT"], ["carry_in", "INPUT"], ["xor_ab", "XOR"], ["and_ab", "AND"],
+    ["xor_sum", "XOR"], ["and_carry", "AND"], ["or_carry", "OR"], ["sum", "OUTPUT"], ["carry_out", "OUTPUT"],
+  ].map(([id, type]) => ({ id, type })), [
+    ["a", "out", "xor_ab", "a"], ["b", "out", "xor_ab", "b"], ["a", "out", "and_ab", "a"], ["b", "out", "and_ab", "b"],
+    ["xor_ab", "out", "xor_sum", "a"], ["carry_in", "out", "xor_sum", "b"], ["xor_sum", "out", "sum", "in"],
+    ["xor_ab", "out", "and_carry", "a"], ["carry_in", "out", "and_carry", "b"], ["and_ab", "out", "or_carry", "a"],
+    ["and_carry", "out", "or_carry", "b"], ["or_carry", "out", "carry_out", "in"],
+  ]);
+  const parts = [{ id: "Cin", type: "INPUT" }, { id: "Cout", type: "OUTPUT" }];
+  const wires = [["Cin", "out", "add0", "carry_in"], ["add3", "carry_out", "Cout", "in"]];
+  for (const bit of [0, 1, 2, 3]) {
+    parts.push({ id: `add${bit}`, type: "SUBCIRCUIT", circuitId: full.id },
+      { id: `a${bit}`, type: "INPUT" }, { id: `b${bit}`, type: "INPUT" }, { id: `s${bit}`, type: "OUTPUT" });
+    wires.push([`a${bit}`, "out", `add${bit}`, "a"], [`b${bit}`, "out", `add${bit}`, "b"], [`add${bit}`, "sum", `s${bit}`, "in"]);
+    if (bit) wires.push([`add${bit - 1}`, "carry_out", `add${bit}`, "carry_in"]);
+  }
+  return { full, adder: await save("4-bit adder", parts, wires) };
+}
+
+test("Firefox builds a bus ALU and tests its placement through MCP", { timeout: 120_000 }, async (t) => {
+  const { code, client, driver, find, click, place, placeSaved, wire, value, setValue, save, reopen, connect } = await openSharedEditor(t);
+  const { full, adder } = await saveAdderForAlu(code);
+  await place("BUS_INPUT", "A", 85, 110);
+  await place("BUS_INPUT", "B", 85, 315);
+  await place("INPUT", "Select", 85, 495);
+  await place("LOW", "zero", 85, 615);
+  await place("SPLIT", "splitA", 245, 110);
+  await place("SPLIT", "splitB", 245, 315);
+  await place("NOT", "add_mode", 245, 530);
+  await placeSaved(adder.id, "adder", 430, 215);
+  await place("JOIN", "join", 1025, 315);
+  await place("BUS_OUTPUT", "Result", 1165, 315);
+  await wire("A", "out", "splitA", "in");
+  await wire("B", "out", "splitB", "in");
+  await wire("Select", "out", "add_mode", "in");
+  await wire("zero", "out", "adder", "Cin");
+  await wire("join", "out", "Result", "in");
+  for (const bit of [0, 1, 2, 3]) {
+    const y = 110 + bit * 130;
+    await place("AND", `and${bit}`, 430, [110, 415, 505, 595][bit]);
+    await place("AND", `sum${bit}`, 610, y);
+    await place("AND", `logic${bit}`, 750, y);
+    await place("OR", `result${bit}`, 890, y);
+    await wire("splitA", `bit${bit}`, "adder", `a${bit}`);
+    await wire("splitB", `bit${bit}`, "adder", `b${bit}`);
+    await wire("splitA", `bit${bit}`, `and${bit}`, "a");
+    await wire("splitB", `bit${bit}`, `and${bit}`, "b");
+    await wire("adder", `s${bit}`, `sum${bit}`, "a");
+    await wire("add_mode", "out", `sum${bit}`, "b");
+    await wire(`and${bit}`, "out", `logic${bit}`, "a");
+    await wire("Select", "out", `logic${bit}`, "b");
+    await wire(`sum${bit}`, "out", `result${bit}`, "a");
+    await wire(`logic${bit}`, "out", `result${bit}`, "b");
+    await wire(`result${bit}`, "out", "join", `bit${bit}`);
+  }
+  const expectValue = (expected) => driver.wait(async () => await value("Result") === expected, 5000, `ALU result should be ${expected}`);
+  const toggle = () => click('[data-component="Select"] .switch-track');
+  await setValue("A", "Value", "0111");
+  await setValue("B", "Value", "0001");
+  await expectValue("1000");
+  await toggle();
+  await expectValue("0001");
+  await setValue("A", "Value", "1111");
+  await toggle();
+  await expectValue("0000");
+  const alu = await save("4-bit ALU");
+  await reopen(alu.id);
+  const run = (id) => client.callTool({ name: "test_circuit", arguments: {
+    id,
+    input_sequence: [{ A: "0111", B: "0001", Select: 0 }, { Select: 1 }, { A: "1111", Select: 0 }],
+    expected_outputs: [{ Result: "1000" }, { Result: "0001" }, { Result: "0000" }],
+  } });
+  const tested = await run(alu.id);
+  assert.ok(tested.structuredContent?.passed, JSON.stringify(tested));
+
+  await driver.navigate().refresh();
+  await connect();
+  await place("BUS_INPUT", "A", 145, 145);
+  await place("BUS_INPUT", "B", 145, 265);
+  await place("INPUT", "Select", 145, 395);
+  await placeSaved(alu.id, "alu", 510, 210);
+  await place("BUS_OUTPUT", "Result", 840, 210);
+  await wire("A", "out", "alu", "A");
+  await wire("B", "out", "alu", "B");
+  await wire("Select", "out", "alu", "Select");
+  await wire("alu", "Result", "Result", "in");
+  const parent = await save("ALU parent");
+  await reopen(parent.id);
+  const nested = await run(parent.id);
+  assert.ok(nested.structuredContent?.passed, JSON.stringify(nested));
+  assert.deepEqual(nested.structuredContent.dependency_revisions, {
+    [alu.id]: alu.revision, [adder.id]: adder.revision, [full.id]: full.revision,
+  });
+  const replaced = await client.callTool({ name: "replace_wire_driver", arguments: {
+    id: parent.id, base_revision: parent.revision,
+    from: { component: "Select", pin: "out" }, to: { component: "alu", pin: "A" },
+  } });
+  assert.equal(replaced.isError, true);
+  assert.match(replaced.content[0].text, /1 bits.*4 bits/);
+  assert.equal((await run(parent.id)).structuredContent.revision, parent.revision);
+  assert.equal(await (await find(pin("alu", "Result"))).getAttribute("data-width"), "4");
+});
+
+test("Firefox can reorder individual bus bits and show an undriven lane", { timeout: 45_000 }, async (t) => {
+  const { driver, place, value, wire, disconnect, setValue } = await openSharedEditor(t);
+  await place("BUS_INPUT", "A", 145, 180);
+  await place("SPLIT", "split", 355, 180);
+  await place("JOIN", "join", 595, 180);
+  await place("BUS_OUTPUT", "Result", 825, 180);
+  await wire("A", "out", "split", "in");
+  await wire("join", "out", "Result", "in");
+  for (const bit of [0, 1, 2, 3]) await wire("split", `bit${bit}`, "join", `bit${bit}`);
+  const expectValue = (expected) => driver.wait(async () => await value("Result") === expected, 5000, `bus result should be ${expected}`);
+  await setValue("A", "Value", "0001");
+  await expectValue("0001");
+  await disconnect("join", "bit0");
+  await disconnect("join", "bit3");
+  await wire("split", "bit0", "join", "bit3");
+  await wire("split", "bit3", "join", "bit0");
+  await expectValue("1000");
+  await disconnect("join", "bit0");
+  await expectValue("100X");
+});
+
+test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifies both programs", { timeout: 90_000 }, async (t) => {
+  const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
+  const { driver, find, click, type, chord, value, reopen, wire, disconnect, client, readCircuit, save } = await openSharedEditor(t, example);
+  const cpu = await readCircuit("4-bit CPU");
+  const program = await readCircuit("CPU Program");
+  const reset = { Accumulator: "0000", PC: "00", Halted: 0 };
+  const trace = (afterAdd, afterAnd) => [
+    { Accumulator: "1110", PC: "01", Halted: 0 },
+    { Accumulator: "1110", PC: "01", Halted: 0 },
+    { Accumulator: afterAdd, PC: "10", Halted: 0 },
+    { Accumulator: afterAdd, PC: "10", Halted: 0 },
+    { Accumulator: afterAnd, PC: "11", Halted: 0 },
+    { Accumulator: afterAnd, PC: "11", Halted: 0 },
+    { Accumulator: afterAnd, PC: "11", Halted: 1 },
+    { Accumulator: afterAnd, PC: "11", Halted: 1 },
+    { Accumulator: afterAnd, PC: "11", Halted: 1 },
+  ];
+
+  const expectState = ({ Accumulator, PC, Halted }, step) => driver.wait(async () => {
+    const state = await Promise.all(["Clock", "Accumulator", "PC", "Halted"].map(value));
+    return state.join(" ") === `${step % 2} ${Accumulator} ${PC} ${Halted}`;
+  }, 5000, `clock step ${step} should show Accumulator=${Accumulator}, PC=${PC}, Halted=${Halted}`, 25);
+  const stepThrough = async (expectations) => {
+    await click("#reset-simulation");
+    await expectState(reset, 0);
+    for (const [index, expected] of expectations.entries()) {
+      await click("#step-clock");
+      await expectState(expected, index + 1);
+    }
+  };
+  const testCircuit = async (expectations, programRevision) => {
+    const result = await client.callTool({ name: "test_circuit", arguments: {
+      id: cpu.id, input_sequence: expectations.map(() => ({})), expected_outputs: expectations,
+    } });
+    const tested = result.structuredContent;
+    assert.ok(tested?.passed, JSON.stringify(result));
+    assert.equal(tested.id, cpu.id);
+    assert.equal(tested.revision, cpu.revision);
+    assert.equal(tested.dependency_revisions[program.id], programRevision);
+    assert.deepEqual(tested.trace, expectations.map((expected, step) => ({ step, actual: expected, expected, passed: true })));
+  };
+
+  await reopen(cpu.id);
+  const originalTrace = trace("0011", "0010");
+  await stepThrough(originalTrace);
+  await testCircuit(originalTrace, program.revision);
+  await click("#reset-simulation");
+  await expectState(reset, 0);
+
+  const playback = await find("#clock-playback");
+  const manualStep = await find("#step-clock");
+  await chord(Key.TAB, Key.SHIFT);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "clock-playback");
+  await type(Key.SPACE);
+  assert.equal(await playback.getText(), "Pause");
+  assert.equal(await manualStep.isEnabled(), false);
+  await expectState(originalTrace[0], 1);
+  await type(Key.SPACE);
+  assert.equal(await playback.getText(), "Play");
+  assert.equal(await manualStep.isEnabled(), true);
+  await driver.sleep(650);
+  await expectState(originalTrace[0], 1);
+  await manualStep.click();
+  await expectState(originalTrace[1], 2);
+
+  await playback.click();
+  await expectState(originalTrace[6], 7);
+  await expectState(originalTrace[7], 8);
+  await expectState(originalTrace[8], 9);
+  assert.equal(await playback.getText(), "Pause");
+  await click("#reset-simulation");
+  assert.equal(await playback.getText(), "Play");
+  await driver.sleep(650);
+  await expectState(reset, 0);
+
+  await reopen(program.id);
+  await disconnect("AddWord", "bit0");
+  await wire("Zero", "out", "AddWord", "bit0");
+  await disconnect("AddWord", "bit1");
+  await wire("One", "out", "AddWord", "bit1");
+  const updated = await save("CPU Program", { updating: true });
+  assert.equal(updated.id, program.id);
+  assert.notEqual(updated.revision, program.revision);
+
+  await reopen(cpu.id);
+  const updatedTrace = trace("0100", "0100");
+  await stepThrough(updatedTrace);
+  await testCircuit(updatedTrace, updated.revision);
+  await playback.click();
+  await reopen(program.id);
+  assert.equal(await playback.getText(), "Play");
+  assert.equal(await playback.isEnabled(), false);
+});
+
+const denseTrace = ["X110011", "X101010", "X101101", "X000100"];
+const denseLimit = /a circuit needs 1–256 components and at most 512 wires/;
+
+function generateDenseSheet(size) {
+  const generator = fileURLToPath(new URL("../../examples/dense-sheet/generate.mjs", import.meta.url));
+  return JSON.parse(execFileSync(process.execPath, [generator, size], { encoding: "utf8" }));
+}
+
+async function writeDenseWorkspace(t, circuits) {
+  const directory = await mkdtemp(join(tmpdir(), "logic-sim-dense-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  for (const [name, circuit] of Object.entries(circuits)) {
+    await writeFile(join(directory, `${name}.json`), JSON.stringify(circuit));
+  }
+  return directory;
+}
+
+test("Firefox saves and steps the dense sheet and MCP applies the same sheet bounds", { timeout: 45_000 }, async (t) => {
+  const target = generateDenseSheet("target");
+  const tooManyComponents = {
+    ...target, id: randomUUID(), positions: { ...target.positions, Spare: { x: 32, y: 310 } },
+    netlist: { ...target.netlist, components: [...target.netlist.components, { id: "Spare", type: "INPUT" }] },
+  };
+  const tooManyWires = {
+    ...target, id: randomUUID(), netlist: { ...target.netlist, wires: [...target.netlist.wires, {
+      from: { component: "Clock1", pin: "out" }, to: { component: "Join1", pin: "bit6" },
+    }] },
+  };
+  const directory = await writeDenseWorkspace(t, { Dense: target, tooManyComponents, tooManyWires });
+  const { driver, find, findAll, click, type, value, reopen, save, client } = await openSharedEditor(t, directory);
+  const expectedOutputs = denseTrace.map((word) => ({ Result1: word, Result32: word }));
+  const testCircuit = (id) => client.callTool({ name: "test_circuit", arguments: {
+    id, input_sequence: denseTrace.map(() => ({})), expected_outputs: expectedOutputs,
+  } });
+  const state = (word) => driver.wait(async () => await value("Result1") === word, 5000, `Result1 should show ${word}`, 25);
+
+  await reopen(target.id);
+  await state("X000100");
+  assert.equal((await findAll("[data-component]")).length, 256);
+  assert.equal((await findAll("[data-wire-to]")).length, 512);
+  const farHandle = '[data-component="Clock4"] .component-handle';
+  await driver.executeScript(`
+    document.querySelector('#canvas-scroll').scrollTo(0, 0);
+    document.querySelector('[data-component="Result3"] [data-pin="in"]').focus({ preventScroll: true });
+  `);
+  assert.ok(await driver.executeScript(`
+    return document.querySelector(arguments[0]).getBoundingClientRect().left > innerWidth;
+  `, farHandle), "the next component starts beyond the viewport");
+  await type(Key.TAB);
+  await driver.wait(() => driver.executeScript(`
+    const handle = document.querySelector(arguments[0]);
+    return document.activeElement === handle && handle.getBoundingClientRect().right <= innerWidth
+      && getComputedStyle(handle.parentElement).opacity === '1';
+  `, farHandle), 5000, "Tab brings the offscreen component into view");
+  await driver.executeScript("document.querySelector('#canvas-scroll').scrollTo(0, 0);");
+  await click('[data-component="Clock1"] .component-handle');
+  await type(Key.ARROW_RIGHT);
+  await click("#step-clock");
+  await state(denseTrace[0]);
+  const saved = await save("Dense", { updating: true });
+  assert.equal(saved.id, target.id);
+  assert.notEqual(saved.revision, target.revision);
+  assert.notDeepEqual(saved.positions.Clock1, target.positions.Clock1);
+  assert.deepEqual(saved.netlist, target.netlist);
+
+  await reopen(saved.id);
+  await state("X000100");
+  assert.equal(await (await find('[data-component="Clock1"]')).getAttribute("transform"),
+    `translate(${saved.positions.Clock1.x},${saved.positions.Clock1.y})`);
+  for (const word of denseTrace) {
+    await click("#step-clock");
+    await state(word);
+  }
+  const result = await testCircuit(saved.id);
+  assert.ok(result.structuredContent?.passed, JSON.stringify(result));
+  assert.equal(result.structuredContent.revision, saved.revision);
+  assert.deepEqual(result.structuredContent.trace.map(({ actual }) => ({ Result1: actual.Result1, Result32: actual.Result32 })), expectedOutputs);
+
+  for (const { id } of [tooManyComponents, tooManyWires]) {
+    await reopen(id);
+    assert.match(await (await find("#status")).getText(), denseLimit);
+    assert.equal(await (await find("#step-clock")).isEnabled(), false);
+    const rejected = await testCircuit(id);
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, denseLimit);
+  }
+});
+
+const measurement = process.env.DENSE_SHEET_MEASURE;
+test("Firefox measures dense-sheet playback", { skip: !measurement, timeout: 120_000 }, async (t) => {
+  assert.ok(measurement === "baseline" || measurement === "target", "choose baseline or target");
+  const target = generateDenseSheet("target");
+  const sheet = measurement === "baseline" ? generateDenseSheet("baseline") : target;
+  // Keep the largest component count and leave room for one eligible wire on both sheets.
+  const workload = { ...sheet, id: randomUUID(), netlist: { ...sheet.netlist, wires: sheet.netlist.wires.slice(0, -1) } };
+  const circuits = { Cap: sheet, Workload: workload, ...(measurement === "baseline" && { Dense: target }) };
+  const directory = await writeDenseWorkspace(t, circuits);
+  const editor = await openSharedEditor(t, directory, { browserZoom: true });
+  const { find, reopen, client } = editor;
+  if (measurement === "baseline") {
+    await reopen(target.id);
+    const message = await (await find("#status")).getText();
+    const oldLimit = /a circuit needs 1–128 components and at most 256 wires/;
+    assert.match(message, oldLimit);
+    const rejected = await client.callTool({ name: "test_circuit", arguments: {
+      id: target.id, input_sequence: [{}], expected_outputs: [{}],
+    } });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.content[0].text, oldLimit);
+    t.diagnostic(`Target rejected in Firefox and MCP: ${message}`);
+  }
+  const timings = await measureDensePlayback(t, editor, sheet, workload);
+  if (measurement === "target") {
+    for (const [interaction, limit] of Object.entries({ wire: 100, pause: 100, pan: 33, zoom: 33 })) {
+      const p95 = timings[interaction];
+      assert.ok(p95 <= limit, `${interaction} p95 ${p95.toFixed(1)} ms exceeds ${limit} ms`);
+    }
+  }
 });

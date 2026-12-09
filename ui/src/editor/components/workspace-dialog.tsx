@@ -12,14 +12,12 @@ function summary({ name, circuit: { id, revision } }: SavedCircuitEntry): SavedC
 }
 
 export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }) {
-  const { model, recoveredBase } = useEditorView();
+  const { model, recoveredBase, workspace: { companion, setCompanion, saved, setSaved } } = useEditorView();
   const hasComponents = useEditor((state) => state.draft.netlist.components.length > 0);
   const dialog = useRef<HTMLDialogElement>(null);
   const savedDraft = useRef<Draft | undefined>(model.getState().draft);
-  const [companion, setCompanion] = useState<ReturnType<typeof createCompanionClient>>();
   const [pairingCode, setPairingCode] = useState("");
   const [name, setName] = useState("");
-  const [saved, setSaved] = useState<SavedCircuitSummary>();
   const [conflict, setConflict] = useState(recoveredBase);
   const [recoveryStored, setRecoveryStored] = useState(Boolean(recoveredBase));
   const [circuits, setCircuits] = useState<SavedCircuitSummary[]>([]);
@@ -31,12 +29,12 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
 
   useEffect(() => {
     if (!conflict) return;
-    let lastDraft = model.getState().draft;
+    let { draft, definitions } = model.getState();
     return model.subscribe(() => {
-      const { draft } = model.getState();
-      if (draft === lastDraft) return;
-      lastDraft = draft;
-      setRecoveryStored(storeConflictingDraft(conflict, draft));
+      const state = model.getState();
+      if (state.draft === draft && state.definitions === definitions) return;
+      ({ draft, definitions } = state);
+      setRecoveryStored(storeConflictingDraft(conflict, state));
     });
   }, [conflict, model]);
 
@@ -78,6 +76,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       setCircuits(available);
       setCompanion(client);
       setPairingCode("");
+      if (conflict) await model.refreshSubcircuits(client.resolveSubcircuits, conflict.id);
     });
   }
 
@@ -85,14 +84,16 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
     if (!companion) return;
     void perform(async () => {
       await model.settleRename();
-      const draft = model.getState().draft;
-      const contents = { netlist: draft.netlist, positions: Object.fromEntries(draft.positions) };
+      const state = model.getState();
+      const { draft } = state;
+      const { netlist } = draft;
+      const contents = { netlist, positions: Object.fromEntries(draft.positions) };
       let entry: SavedCircuitEntry;
       try {
         entry = updating ? await companion.update(updating, contents) : await companion.create(name, contents);
       } catch (error) {
         if (!(error instanceof SaveConflict) || !updating) throw error;
-        setRecoveryStored(storeConflictingDraft(updating, draft));
+        setRecoveryStored(storeConflictingDraft(updating, state));
         setConflict(updating);
         setName("");
         setOpenTarget(undefined);
@@ -112,9 +113,9 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   function open(target: SavedCircuitSummary) {
     if (!companion) return;
     void perform(async () => {
-      const entry = await companion.open(target.id);
-      const { netlist, positions } = entry.circuit;
-      await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) });
+      const entry = await companion.openResolved(target.id);
+      const { id, netlist, positions } = entry.circuit;
+      await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) }, { definitions: entry.definitions, rootId: id });
       savedDraft.current = model.getState().draft;
       setSaved(summary(entry));
       finishRecovery();
@@ -153,7 +154,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
             <p id={feedback?.kind === "error" ? undefined : "workspace-error"} role="status" className="break-words">
               Save conflict. {conflict.name} changed in the workspace. {recoveryStored
                 ? "Your draft stays in this tab when you reload."
-                : "Your draft is open. Browser storage is unavailable, so keep this tab open."}
+                : "Keep this tab open to retain your current draft."}
             </p>
             {latest ? (
               <Button variant="outline" size="sm" className="justify-self-start" disabled={busy} onClick={() => choose(latest)}>

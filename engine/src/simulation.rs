@@ -1,6 +1,8 @@
-use crate::netlist::{Compiled, Kind, Netlist, Signal};
+use crate::hierarchy::ResolvedNetlist;
+use crate::netlist::{CircuitValue, Compiled, Kind, Netlist, Signal};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 const MAX_EDGE_ROUNDS: usize = 256;
 
@@ -11,14 +13,28 @@ pub struct Simulator {
 }
 
 #[derive(Debug, Serialize)]
-pub struct Snapshot {
-    pub outputs: BTreeMap<String, Signal>,
-    pub signals: BTreeMap<String, Signal>,
+pub struct Snapshot<Value = Signal> {
+    pub outputs: BTreeMap<String, Value>,
+    pub signals: BTreeMap<String, Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub pin_signals: BTreeMap<String, Value>,
 }
 
 impl Simulator {
     pub fn new(netlist: Netlist) -> Result<Self, String> {
-        let circuit = netlist.compile()?;
+        Ok(Self::start(netlist.compile()?))
+    }
+
+    pub fn from_resolved(hierarchy: ResolvedNetlist) -> Result<Self, String> {
+        Ok(Self::start(hierarchy.compile()?))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn same_graph(&self, other: &Self) -> bool {
+        self.circuit.same_graph(&other.circuit)
+    }
+
+    fn start(circuit: Compiled) -> Self {
         let signals = circuit.nodes.iter().map(|node| node.initial).collect();
         let mut sim = Self {
             circuit,
@@ -32,7 +48,7 @@ impl Simulator {
             .iter()
             .map(|&index| sim.read(index, 1))
             .collect();
-        Ok(sim)
+        sim
     }
 
     pub fn update(
@@ -40,20 +56,47 @@ impl Simulator {
         updates: &BTreeMap<String, Signal>,
         advance_clock: bool,
     ) -> Result<Snapshot, String> {
-        for id in updates.keys() {
-            let index = self
+        let updates = updates
+            .iter()
+            .map(|(id, &value)| (id.clone(), CircuitValue::Bit(value)))
+            .collect();
+        self.apply_updates(&updates, advance_clock)?;
+        Ok(self.snapshot())
+    }
+
+    pub fn update_values(
+        &mut self,
+        updates: &BTreeMap<String, CircuitValue>,
+        advance_clock: bool,
+    ) -> Result<Snapshot<CircuitValue>, String> {
+        self.apply_updates(updates, advance_clock)?;
+        Ok(self.snapshot_values())
+    }
+
+    fn apply_updates(
+        &mut self,
+        updates: &BTreeMap<String, CircuitValue>,
+        advance_clock: bool,
+    ) -> Result<(), String> {
+        let mut changes = Vec::new();
+        for (id, value) in updates {
+            let slots = self
                 .circuit
                 .ids
                 .get(id)
                 .ok_or_else(|| format!("unknown INPUT {id:?}"))?;
-            if self.circuit.nodes[*index].kind != Kind::Input {
+            if self.circuit.nodes[slots.start].kind != Kind::Input {
                 return Err(format!("component {id:?} is not an INPUT"));
             }
+            let bits = value
+                .bits(slots.len())
+                .map_err(|error| format!("INPUT {id:?}: {error}"))?;
+            changes.extend(slots.clone().zip(bits));
         }
         let saved_signals = self.signals.clone();
         let saved_clocks = self.previous_clocks.clone();
-        for (id, value) in updates {
-            self.signals[self.circuit.ids[id]] = *value;
+        for (slot, value) in changes {
+            self.signals[slot] = value;
         }
         if advance_clock {
             for (index, node) in self.circuit.nodes.iter().enumerate() {
@@ -66,7 +109,7 @@ impl Simulator {
         for _ in 0..MAX_EDGE_ROUNDS {
             self.settle();
             if !self.sample_flip_flops() {
-                return Ok(self.snapshot());
+                return Ok(());
             }
         }
 
@@ -94,21 +137,64 @@ impl Simulator {
         changed
     }
 
+    /// Reads the single-bit interface. For authored buses, use [`Self::snapshot_values`].
     pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_with(|slots, output| self.signal_at(slots.start, output))
+    }
+
+    /// Reads named outputs and signals, including full values at authored bus pins.
+    pub fn snapshot_values(&self) -> Snapshot<CircuitValue> {
+        self.snapshot_with(|slots, output| {
+            if slots.len() == 1 {
+                CircuitValue::Bit(self.signal_at(slots.start, output))
+            } else {
+                let bits = slots
+                    .clone()
+                    .rev()
+                    .map(|index| match self.signal_at(index, output) {
+                        Signal::Zero => '0',
+                        Signal::One => '1',
+                        Signal::Unknown => 'X',
+                    })
+                    .collect();
+                CircuitValue::Bus(bits)
+            }
+        })
+    }
+
+    fn snapshot_with<Value: Clone>(
+        &self,
+        value_at: impl Fn(&Range<usize>, bool) -> Value,
+    ) -> Snapshot<Value> {
         let mut outputs = BTreeMap::new();
         let mut signals = BTreeMap::new();
-        for (index, node) in self.circuit.nodes.iter().enumerate() {
-            let value = if node.kind == Kind::Output {
-                self.read(index, 0)
-            } else {
-                self.signals[index]
-            };
-            signals.insert(node.id.clone(), value);
-            if node.kind == Kind::Output {
-                outputs.insert(node.id.clone(), value);
+        for (id, slots) in &self.circuit.ids {
+            let output = self.circuit.nodes[slots.start].kind == Kind::Output;
+            let value = value_at(slots, output);
+            if output {
+                outputs.insert(id.clone(), value.clone());
             }
+            signals.insert(id.clone(), value);
         }
-        Snapshot { outputs, signals }
+        let pin_signals = self
+            .circuit
+            .pin_outputs
+            .iter()
+            .map(|(pin, slots)| (pin.clone(), value_at(slots, false)))
+            .collect();
+        Snapshot {
+            outputs,
+            signals,
+            pin_signals,
+        }
+    }
+
+    fn signal_at(&self, index: usize, output: bool) -> Signal {
+        if output {
+            self.read(index, 0)
+        } else {
+            self.signals[index]
+        }
     }
 
     fn read(&self, index: usize, pin: usize) -> Signal {
@@ -163,6 +249,7 @@ fn gate(kind: Kind, a: Signal, b: Signal) -> Signal {
             }
         }
         Kind::Not => invert(a),
+        Kind::PassThrough => a,
         Kind::Xor => match (a, b) {
             (Unknown, _) | (_, Unknown) => Unknown,
             _ if a == b => Zero,

@@ -1,20 +1,23 @@
-import { readFileSync } from "node:fs";
-import { beforeEach, describe, expect, test } from "vitest";
-import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
-import type { EditorKind } from "./circuit-edits";
+import type { CircuitEngine } from "../engine/circuit-engine";
+import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
 import { createEditorModel, statusText, type EditorModel } from "./editor-model";
-
-initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
+import type { Definitions } from "./subcircuit-pins";
 
 let model: EditorModel;
+let engine: CircuitEngine;
 
 beforeEach(() => {
-  const engine = createLocalEngine(createEngineCore((netlist) => new CircuitSimulator(JSON.stringify(netlist))));
+  engine = createLocalEngine(createEngineCore());
   model = createEditorModel(engine);
 });
 
-async function place(kind: EditorKind, id: string | undefined, x: number, y: number) {
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function place(kind: Kind, id: string | undefined, x: number, y: number) {
   model.openPicker({ x, y });
   await model.place(kind);
   if (id) model.editName(id);
@@ -110,6 +113,162 @@ describe("placing without a double-click", () => {
 });
 
 describe("wiring and simulating", () => {
+  test("a DFF has an unknown starting signal and wires from q to a gate and back to d", async () => {
+    await place("DFF", "memory", 180, 165);
+    await place("NOT", "invert", 410, 165);
+    expect(model.signalOf("memory")).toBe("X");
+
+    await model.activatePin({ component: "invert", pin: "in" });
+    await model.activatePin({ component: "memory", pin: "q" });
+    await wire("invert", "memory", "d");
+
+    expect(model.getState().draft.netlist.wires).toEqual([
+      { from: { component: "memory", pin: "q" }, to: { component: "invert", pin: "in" } },
+      { from: { component: "invert", pin: "out" }, to: { component: "memory", pin: "d" } },
+    ]);
+  });
+
+  test("clock steps settle a flip-flop on rising edges and advance all clocks together", async () => {
+    await place("CLOCK", "clock", 110, 165);
+    await place("CLOCK", "other", 110, 330);
+    await place("DFF", "memory", 410, 165);
+    await place("NOT", "invert", 410, 330);
+    await model.setInitial("memory", 0);
+    await wire("clock", "memory", "clk");
+    await model.activatePin({ component: "memory", pin: "q" });
+    await model.activatePin({ component: "invert", pin: "in" });
+    await wire("invert", "memory", "d");
+    const signals = () => ["clock", "other", "memory"].map((id) => model.signalOf(id));
+    const draft = model.getState().draft;
+
+    expect(signals()).toEqual([0, 0, 0]);
+    await model.stepClock();
+    expect(signals()).toEqual([1, 1, 1]);
+    await model.stepClock();
+    expect(signals()).toEqual([0, 0, 1]);
+    await model.stepClock();
+    expect(signals()).toEqual([1, 1, 0]);
+    expect(model.getState().draft).toBe(draft);
+  });
+
+  test("pausing a slow automatic clock step lets it finish without queuing further steps", async () => {
+    await place("CLOCK", "clock", 110, 165);
+    vi.useFakeTimers();
+    const step = engine.stepClock;
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const steps = vi.spyOn(engine, "stepClock").mockImplementationOnce(async () => {
+      await delayed;
+      return step();
+    });
+
+    model.playClock();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(steps).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(steps).toHaveBeenCalledTimes(1);
+    expect(model.signalOf("clock")).toBe(0);
+
+    model.pauseClock();
+    expect(model.getState().playing).toBe(false);
+    release();
+    await vi.advanceTimersByTimeAsync(1500);
+    await model.settled();
+    expect(model.signalOf("clock")).toBe(1);
+    expect(steps).toHaveBeenCalledTimes(1);
+
+    const manual = model.stepClock();
+    await vi.advanceTimersByTimeAsync(1);
+    await manual;
+    expect(model.signalOf("clock")).toBe(0);
+    model.playClock();
+    await vi.advanceTimersByTimeAsync(501);
+    expect(model.signalOf("clock")).toBe(1);
+    model.pauseClock();
+  });
+
+  test("a netlist edit carries a renamed input at its live value without clocking a fresh flip-flop", async () => {
+    await place("INPUT", "pulse", 120, 165);
+    await place("INPUT", "data", 120, 330);
+    await place("CLOCK", "clock", 340, 330);
+    await place("DFF", "memory", 560, 165);
+    await model.setInitial("data", 1);
+    await model.setInitial("memory", 0);
+    await wire("pulse", "memory", "clk");
+    await wire("data", "memory", "d");
+
+    await model.toggleInput("pulse");
+    expect([model.signalOf("pulse"), model.signalOf("memory"), model.signalOf("clock")]).toEqual([1, 1, 0]);
+    await model.stepClock();
+    model.startRename("pulse");
+    model.editName("renamed");
+    await model.commitRename();
+    expect([model.signalOf("renamed"), model.signalOf("memory"), model.signalOf("clock")]).toEqual([1, 0, 0]);
+
+    await model.setInitial("renamed", "X");
+    expect(model.signalOf("renamed")).toBe("X");
+    await model.undo();
+    expect(model.signalOf("renamed")).toBe(0);
+    await model.redo();
+    expect(model.signalOf("renamed")).toBe("X");
+  });
+
+  test("reset restores declared signals and low clocks without changing the draft or edit history", async () => {
+    await place("INPUT", "data", 110, 165);
+    await place("CLOCK", "clock", 110, 330);
+    await place("DFF", "memory", 410, 165);
+    await model.setInitial("data", 1);
+    await model.setInitial("memory", 1);
+    await wire("clock", "memory", "clk");
+    await wire("data", "memory", "d");
+    await model.setInitial("memory", 0);
+    await model.stepClock();
+    await model.toggleInput("data");
+    const signals = () => ["data", "clock", "memory"].map((id) => model.signalOf(id));
+    const draft = model.getState().draft;
+    expect(signals()).toEqual([0, 1, 1]);
+
+    await model.resetSimulation();
+    expect(signals()).toEqual([1, 0, 0]);
+    expect(model.getState().draft).toBe(draft);
+    await model.undo();
+    expect(signals()).toEqual([1, 0, 1]);
+    await model.redo();
+    expect(signals()).toEqual([1, 0, 0]);
+  });
+
+  test("an input driving unstable sequential feedback reports the error and keeps the previous signals", async () => {
+    const components: Circuit["components"] = [
+      { id: "pulse", type: "INPUT", initial: 0 },
+      { id: "first", type: "DFF", initial: 0 }, { id: "second", type: "DFF", initial: 0 },
+      { id: "flip_first", type: "NOT" }, { id: "flip_second", type: "NOT" },
+      { id: "different", type: "XOR" }, { id: "same", type: "NOT" },
+      { id: "enable_first", type: "AND" }, { id: "enable_second", type: "AND" },
+    ];
+    const connections: [string, Wire["from"]["pin"], string, Wire["to"]["pin"]][] = [
+      ["first", "q", "flip_first", "in"], ["flip_first", "out", "first", "d"],
+      ["second", "q", "flip_second", "in"], ["flip_second", "out", "second", "d"],
+      ["first", "q", "different", "a"], ["second", "q", "different", "b"], ["different", "out", "same", "in"],
+      ["pulse", "out", "enable_first", "a"], ["same", "out", "enable_first", "b"], ["enable_first", "out", "first", "clk"],
+      ["pulse", "out", "enable_second", "a"], ["different", "out", "enable_second", "b"], ["enable_second", "out", "second", "clk"],
+    ];
+    await model.openDraft({
+      netlist: {
+        components,
+        wires: connections.map(([source, output, target, input]) => ({
+          from: { component: source, pin: output }, to: { component: target, pin: input },
+        })),
+      },
+      positions: new Map(components.map(({ id }, index) => [
+        id, { x: 120 * (index % 3 + 1), y: 120 * (Math.floor(index / 3) + 1) },
+      ])),
+    });
+
+    await model.toggleInput("pulse");
+    expect(statusText(model.getState())).toMatch(/did not stabilize/);
+    expect(["pulse", "first", "second"].map((id) => model.signalOf(id))).toEqual([0, 0, 0]);
+  });
+
   test("a half adder built on the canvas follows its truth table", async () => {
     await buildHalfAdder();
     expect(model.getState().draft.netlist.wires).toHaveLength(6);
@@ -147,6 +306,18 @@ describe("wire targets and rejected wires", () => {
       .toEqual(["compatible", "compatible", "compatible"]);
     expect(verdict("B", "out")).toBe("blocked");
     expect(verdict("A", "out")).toBeUndefined();
+  });
+
+  test("starting from an input checks each driver independently and rejects feedback", async () => {
+    await place("NOT", "invert", 540, 330);
+    await wire("xor", "invert", "in");
+    await model.startWiring({ component: "xor", pin: "a" }, "pointer");
+    await model.settled();
+
+    expect([verdict("A", "out"), verdict("B", "out")]).toEqual(["compatible", "compatible"]);
+    const { interaction } = model.getState();
+    if (interaction.kind !== "wiring") throw new Error("no wire is being drawn");
+    expect(interaction.targets.get("invert.out")?.reason).toContain("combinational cycle");
   });
 
   test("a second driver for an input pin is rejected and leaves the circuit as it was", async () => {
@@ -389,4 +560,409 @@ describe("the status line", () => {
     model.select(undefined);
     expect(status()).toBe("Drag a component to move it. Drag from a pin to wire it.");
   });
+});
+
+test("wires linked pins by their actual direction and keeps their output levels separate", async () => {
+  const definition = {
+    name: "Named pass-through",
+    revision: "saved-revision",
+    netlist: {
+      components: [{ id: "out", type: "INPUT", initial: 1 }, { id: "reference", type: "INPUT" },
+        { id: "in", type: "OUTPUT" }, { id: "zero", type: "OUTPUT" }],
+      wires: [
+        { from: { component: "out", pin: "out" }, to: { component: "in", pin: "in" } },
+        { from: { component: "reference", pin: "out" }, to: { component: "zero", pin: "in" } },
+      ],
+    },
+  } as const;
+  const resolution = {
+    pass: { ...definition, netlist: { components: [...definition.netlist.components], wires: [...definition.netlist.wires] } },
+  };
+  model.openPicker({ x: 290, y: 120 });
+  await model.placeSubcircuit("pass", resolution);
+  await model.commitRename();
+  model.openPicker({ x: 520, y: 120 });
+  await model.placeSubcircuit("pass", resolution);
+  await model.commitRename();
+  await model.undo();
+  expect(model.getState().draft.netlist.components.map(({ id }) => id)).toEqual(["SUBCIRCUIT1"]);
+  await model.redo();
+  await place("INPUT", "high", 100, 160);
+  await place("INPUT", "low", 100, 260);
+  await place("OUTPUT", "value", 760, 160);
+  await place("OUTPUT", "zero", 760, 260);
+
+  await wire("high", "SUBCIRCUIT1", "out");
+  await wire("low", "SUBCIRCUIT2", "reference");
+  await model.toggleInput("high");
+  const source = { component: "SUBCIRCUIT1", pin: "in" };
+  const target = { component: "SUBCIRCUIT2", pin: "out" };
+  await model.activatePin(target);
+  await model.settled();
+  const preview = model.getState().interaction;
+  expect(preview.kind === "wiring" && preview.targets.get("SUBCIRCUIT1.in")?.reason).toBeNull();
+  await model.activatePin(source);
+  expect(model.getState().draft.netlist.wires).toContainEqual({ from: source, to: target });
+
+  await model.activatePin({ component: "SUBCIRCUIT2", pin: "in" });
+  await model.activatePin({ component: "value", pin: "in" });
+  await model.activatePin({ component: "SUBCIRCUIT2", pin: "zero" });
+  await model.activatePin({ component: "zero", pin: "in" });
+  expect([model.signalOf("value"), model.signalOf("zero")]).toEqual([1, 0]);
+  expect(statusText(model.getState())).toContain("SUBCIRCUIT2.zero → zero.in carries 0");
+  await model.activatePin({ component: "low", pin: "out" });
+  await model.settled();
+  const duplicate = model.getState().interaction;
+  expect(duplicate.kind === "wiring" && duplicate.targets.get("SUBCIRCUIT2.out")?.reason).toContain("multiple drivers");
+});
+
+test("redoing a component deletion clears a selected wire with the draft change", async () => {
+  await place("INPUT", "source", 100, 150);
+  await place("OUTPUT", "target", 300, 150);
+  await wire("source", "target", "in");
+  model.select({ kind: "component", id: "source" });
+  await model.removeSelection();
+  await model.undo();
+  const restored = model.getState().draft.netlist.wires[0];
+  model.select({ kind: "wire", wire: restored });
+  model.subscribe(() => {
+    const { draft, selection } = model.getState();
+    if (selection?.kind === "wire") expect(draft.netlist.wires).toContain(selection.wire);
+  });
+  await model.redo();
+  expect(model.getState().selection).toBeUndefined();
+});
+
+const endpoint = (component: string, pin: string) => ({ component, pin });
+const link = (source: string, output: string, target: string, input: string) =>
+  ({ from: endpoint(source, output), to: endpoint(target, input) });
+
+const child: AuthoringCircuit = {
+  components: [
+    { id: "in", type: "INPUT" }, { id: "invert", type: "NOT" }, { id: "out", type: "OUTPUT" },
+  ],
+  wires: [link("in", "out", "invert", "in"), link("in", "out", "out", "in")],
+};
+
+const resolvedChild = (netlist = child, revision = "original"): Definitions =>
+  ({ child: { name: "Signal driver", netlist, revision } });
+
+const linkedParent: AuthoringCircuit = {
+  components: [
+    { id: "live", type: "INPUT", initial: 0 }, { id: "clock", type: "CLOCK" },
+    { id: "held", type: "DFF", initial: 0 }, { id: "placement", type: "SUBCIRCUIT", circuitId: "child" },
+    { id: "result", type: "OUTPUT" },
+  ],
+  wires: [
+    link("live", "out", "held", "d"), link("clock", "out", "held", "clk"),
+    link("live", "out", "placement", "in"), link("placement", "out", "result", "in"),
+  ],
+};
+
+async function openLinkedParent(definitions = resolvedChild()) {
+  await model.openDraft({
+    netlist: linkedParent,
+    positions: new Map(linkedParent.components.map(({ id }, index) => [id, { x: 100 + 120 * index, y: 120 }])),
+  }, { definitions, rootId: "parent" });
+}
+
+test("live inputs and layout changes preserve playback until a netlist edit is applied", async () => {
+  await openLinkedParent();
+  vi.useFakeTimers();
+
+  model.playClock();
+  const toggle = model.toggleInput("live");
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  await vi.advanceTimersByTimeAsync(501);
+  await toggle;
+  expect(model.getState().playing).toBe(true);
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 472, y: 120 });
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 1, 1]);
+
+  const edit = model.setInitial("held", 1);
+  await vi.advanceTimersByTimeAsync(1);
+  await edit;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 0, 1]);
+});
+
+test.each(["reset", "open"])("%s stops playback and starts with a low clock", async (action) => {
+  await openLinkedParent();
+  const { draft, definitions } = model.getState();
+  vi.useFakeTimers();
+
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(501);
+  expect(model.signalOf("clock")).toBe(1);
+  const command = action === "reset" ? model.resetSimulation() : model.openDraft(draft, { definitions });
+  await vi.advanceTimersByTimeAsync(1);
+  await command;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(model.signalOf("clock")).toBe(0);
+});
+
+test("reset cancels Play pressed before the new simulation is ready", async () => {
+  await place("CLOCK", "clock", 110, 165);
+  vi.useFakeTimers();
+
+  const reset = model.resetSimulation();
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(750);
+  await reset;
+
+  expect(model.getState().playing).toBe(false);
+  expect(model.signalOf("clock")).toBe(0);
+});
+
+test.each(["changed", "invalid"])("refresh keeps playback on an equivalent graph and stops it when the graph is %s", async (change) => {
+  await openLinkedParent();
+  vi.useFakeTimers();
+  model.playClock();
+  const equivalent = model.refreshSubcircuits(async () => resolvedChild({ ...child, wires: [...child.wires].reverse() }, "layout"));
+  await vi.advanceTimersByTimeAsync(1);
+  await equivalent;
+  expect(model.getState().playing).toBe(true);
+  const replacement = model.refreshSubcircuits(async () => change === "changed"
+    ? resolvedChild({ ...child, wires: [child.wires[0], link("invert", "out", "out", "in")] }, "logic")
+    : {});
+  await vi.advanceTimersByTimeAsync(1);
+  await replacement;
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(750);
+  expect(model.signalOf("clock")).toBe(change === "changed" ? 0 : "X");
+});
+
+test("a simulation error stops playback and appears while a wire is being drawn", async () => {
+  await openLinkedParent();
+  await model.startWiring(endpoint("clock", "out"), "keyboard");
+  await model.settled();
+  vi.useFakeTimers();
+  const steps = vi.spyOn(engine, "stepClock").mockRejectedValueOnce(new Error("signals did not stabilize"));
+
+  model.playClock();
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(model.getState().playing).toBe(false);
+  expect(model.getState().interaction.kind).toBe("wiring");
+  expect(statusText(model.getState())).toBe("Clock step failed: signals did not stabilize");
+  expect(steps).toHaveBeenCalledTimes(1);
+  model.backOut();
+  model.openPicker({ x: 120, y: 240 });
+  expect(statusText(model.getState())).toBe("Choose a component to place it at the pointer.");
+});
+
+test("refresh preserves a running graph and restarts a changed graph with the parent's live inputs", async () => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  const { draft } = model.getState();
+  const signals = () => ["live", "clock", "held", "result"].map((id) => model.signalOf(id));
+  expect(signals()).toEqual([1, 1, 1, 1]);
+
+  const sameGraph: AuthoringCircuit = {
+    components: [{ id: "in", type: "INPUT", initial: 1 }, child.components[2], child.components[1]],
+    wires: [...child.wires].reverse(),
+  };
+  await model.refreshSubcircuits(async () => resolvedChild(sameGraph, "layout"));
+  expect(signals()).toEqual([1, 1, 1, 1]);
+  expect(model.getState().definitions.child.revision).toBe("layout");
+
+  const changedGraph = { ...child, wires: [child.wires[0], link("invert", "out", "out", "in")] };
+  await model.refreshSubcircuits(async () => resolvedChild(changedGraph, "logic"));
+  expect(signals()).toEqual([1, 0, 0, 0]);
+  expect(model.getState()).toMatchObject({ draft, rootId: "parent", canUndo: true });
+  await model.undo();
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 460, y: 120 });
+  expect(signals()).toEqual([1, 0, 0, 0]);
+});
+
+test("refresh pauses stale wires and removal repairs the draft one wire at a time", async () => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  const { draft } = model.getState();
+  const renamedPorts: AuthoringCircuit = {
+    components: [{ id: "data", type: "INPUT" }, { id: "value", type: "OUTPUT" }],
+    wires: [link("data", "out", "value", "in")],
+  };
+  await model.refreshSubcircuits(async () => resolvedChild(renamedPorts));
+  expect(statusText(model.getState())).toMatch(/paused.*invalid input pin placement.in/i);
+  expect(model.getState().draft).toBe(draft);
+  await model.stepClock();
+  expect(model.signalOf("clock")).toBe("X");
+
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  model.select({ kind: "wire", wire: linkedParent.wires[2] });
+  await model.removeSelection();
+  expect(model.getState().draft.netlist.wires).toHaveLength(3);
+  expect(statusText(model.getState())).toMatch(/paused.*invalid output pin placement.out/i);
+  model.select({ kind: "wire", wire: linkedParent.wires[3] });
+  await model.removeSelection();
+  expect(model.getState().draft.netlist.wires).toHaveLength(2);
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 472, y: 120 });
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(["live", "clock", "held"].map((id) => model.signalOf(id))).toEqual([1, 0, 0]);
+  await model.undo();
+  expect(model.getState().draft.netlist.wires).toHaveLength(3);
+  expect(model.getState().simulationProblem).toContain("invalid output pin placement.out");
+  await model.redo();
+  expect(model.getState().simulationProblem).toBeUndefined();
+});
+
+test("an unresolved saved draft stays visible and refresh resumes after the definition returns", async () => {
+  await openLinkedParent({});
+  const { draft } = model.getState();
+  expect(draft.netlist).toBe(linkedParent);
+  expect(statusText(model.getState())).toMatch(/missing saved circuit "child" for subcircuit placement/);
+
+  await model.refreshSubcircuits(async () => resolvedChild());
+  expect(model.signalOf("result")).toBe(0);
+  await model.toggleInput("live");
+  await model.refreshSubcircuits(async () => ({}));
+  expect(model.getState().draft).toBe(draft);
+  expect(model.signalOf("result")).toBe("X");
+  await model.refreshSubcircuits(async () => resolvedChild());
+  expect(model.signalOf("result")).toBe(1);
+});
+
+test("removing a malformed linked definition resumes the rest of the draft", async () => {
+  await openLinkedParent();
+  model.openPicker({ x: 620, y: 240 });
+  await model.placeSubcircuit("other", { other: { name: "Other", revision: "original", netlist: child } });
+  await model.commitRename();
+  const invalidDefinition = {
+    ...child,
+    components: [{ ...child.components[0], invalidField: true }, ...child.components.slice(1)],
+  };
+  await model.refreshSubcircuits(async () => ({
+    ...resolvedChild(), other: { name: "Other", revision: "broken", netlist: invalidDefinition },
+  }));
+  expect(model.getState().simulationProblem).toMatch(/saved circuit "other".*untagged enum Part/);
+  model.select({ kind: "component", id: "SUBCIRCUIT1" });
+  await model.removeSelection();
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(model.signalOf("result")).toBe(0);
+  await model.undo();
+  expect(model.getState().simulationProblem).toContain('saved circuit "other"');
+});
+
+test("opening a corrupt parent with an unknown wire endpoint leaves the previous draft intact", async () => {
+  await openLinkedParent();
+  const { draft } = model.getState();
+  const corrupt = {
+    ...draft,
+    netlist: { ...linkedParent, wires: [link("missing", "out", "result", "in")] },
+  };
+  await expect(model.openDraft(corrupt, { definitions: resolvedChild() })).rejects.toThrow("unknown component missing");
+  expect(model.getState().draft).toBe(draft);
+});
+
+test.each(["edit", "open", "refresh"])("an earlier refresh cannot replace a newer %s", async (action) => {
+  await openLinkedParent();
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let respond!: (definitions: Definitions) => void;
+  const response = new Promise<Definitions>((resolve) => { respond = resolve; });
+  const pending = model.refreshSubcircuits(() => {
+    markStarted();
+    return response;
+  });
+  await started;
+  if (action === "edit") model.nudgeComponent("placement", { x: 1, y: 0 });
+  if (action === "open") await model.openDraft({
+    netlist: { components: [{ id: "other", type: "INPUT", initial: 1 }], wires: [] },
+    positions: new Map([["other", { x: 100, y: 120 }]]),
+  });
+  if (action === "refresh") await model.refreshSubcircuits(async () => resolvedChild(child, "newer"));
+  const { draft, definitions } = model.getState();
+  respond({});
+  await pending;
+  expect(model.getState().draft).toBe(draft);
+  expect(model.getState().definitions).toBe(definitions);
+  expect(model.getState().simulationProblem).toBeUndefined();
+});
+
+test("edits a whole bus value without changing its initial value", async () => {
+  model.openPicker({ x: 120, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  model.openPicker({ x: 380, y: 120 });
+  await model.placeBus("OUTPUT", 4);
+  await model.commitRename();
+  await wire("A", "OUT1", "in");
+  await model.setInputValue("A", "10X0");
+  expect(model.signalOf("OUT1")).toBe("10X0");
+  await model.setInputValue("A", "101");
+  expect(model.signalOf("OUT1")).toBe("10X0");
+  await model.setWidth("A", 2);
+  expect(model.getState().draft.netlist.components[0]).toMatchObject({ width: 4, initial: "0000" });
+  await model.resetSimulation();
+  expect(model.signalOf("OUT1")).toBe("0000");
+  model.select({ kind: "wire", wire: model.getState().draft.netlist.wires[0] });
+  await model.removeSelection();
+  await model.setInputValue("A", "1000");
+  await model.setWidth("A", 2);
+  expect(model.signalOf("A")).toBe("00");
+  await model.undo();
+  expect(model.signalOf("A")).toBe("0000");
+});
+
+test("refresh keeps a mismatched bus wire visible for repair and preserves other live values", async () => {
+  const childPort = (width: number): AuthoringCircuit => ({
+    components: [{ id: "data", type: "INPUT", width }], wires: [],
+  });
+  const netlist: AuthoringCircuit = {
+    components: [
+      { id: "source", type: "INPUT", width: 4, initial: "0000" },
+      { id: "spare", type: "INPUT", width: 2, initial: "00" },
+      { id: "linked", type: "SUBCIRCUIT", circuitId: "child" },
+    ],
+    wires: [link("source", "out", "linked", "data")],
+  };
+  const positions = new Map(netlist.components.map(({ id }, index) => [id, { x: 120 + index * 160, y: 120 }]));
+  await model.openDraft({ netlist, positions }, { definitions: resolvedChild(childPort(4)) });
+  await model.setInputValue("source", "10X0");
+  await model.refreshSubcircuits(async () => resolvedChild(childPort(2), "changed"));
+  expect(model.getState().simulationProblem).toMatch(/width mismatch.*4 bits.*2 bits/);
+  expect(model.getState().draft.netlist).toBe(netlist);
+  model.select({ kind: "wire", wire: netlist.wires[0] });
+  await model.removeSelection();
+  await wire("spare", "linked", "data");
+  expect(model.getState().simulationProblem).toBeUndefined();
+  expect(model.getState().draft.positions).toBe(positions);
+  expect(model.signalOf("source")).toBe("10X0");
+  expect(model.getState().draft.netlist.wires).toEqual([link("spare", "out", "linked", "data")]);
+});
+
+test("a scalar input named constructor keeps its value in a bus circuit", async () => {
+  await place("INPUT", "constructor", 110, 150);
+  await model.toggleInput("constructor");
+  model.openPicker({ x: 350, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  expect(model.signalOf("constructor")).toBe(1);
+  await place("OUTPUT", "result", 610, 150);
+  await wire("constructor", "result", "in");
+  expect(model.signalOf("result")).toBe(1);
+});
+
+test("changing a bus initial value keeps the running simulation until reset", async () => {
+  model.openPicker({ x: 120, y: 120 });
+  await model.placeBus("INPUT", 4);
+  await model.commitRename();
+  await place("CLOCK", "clock", 210, 250);
+  await model.setInputValue("A", "10X0");
+  await model.stepClock();
+  await model.setInitial("A", "0111");
+  expect(model.signalOf("A")).toBe("10X0");
+  expect(model.signalOf("clock")).toBe(1);
+  await model.undo();
+  expect(model.signalOf("A")).toBe("10X0");
+  await model.redo();
+  expect(model.signalOf("clock")).toBe(1);
+  await model.resetSimulation();
+  expect(model.signalOf("A")).toBe("0111");
+  expect(model.signalOf("clock")).toBe(0);
 });

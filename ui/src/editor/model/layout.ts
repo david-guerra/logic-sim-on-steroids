@@ -1,6 +1,8 @@
-import type { Component } from "../../../../engine/types";
-import { PORT_OUT, pinY, type Point } from "../../circuit-pins";
-import { findComponent, isOutputPin, type Draft, type PinRef } from "./circuit-edits";
+import type { AuthoringComponent } from "../../../../engine/types";
+import type { Point } from "../../circuit-pins";
+import { PINS } from "../../circuit-pins";
+import { findComponent, type Draft, type PinRef } from "./circuit-edits";
+import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 export type { Point };
 
@@ -11,19 +13,37 @@ export interface Size { width: number; height: number }
 export const MIN_CANVAS: Size = { width: 960, height: 480 };
 
 /** Where a component's body center sits relative to its origin (its first input pin). */
-export const BODY_CENTER: Point = { x: 54, y: 0 };
+export function bodyCenterX(type: AuthoringComponent["type"]) {
+  return type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH / 2 : 54;
+}
 
 /** The top edge of a component's drag handle, which also covers its ID label. */
 export const HANDLE_TOP = -43;
 
-/** The canvas position of a pin on a component placed at `origin`. */
-export function pinPoint(part: Component, origin: Point, pin: string): Point {
-  return isOutputPin(pin) ? { x: origin.x + PORT_OUT, y: origin.y } : { x: origin.x, y: origin.y + pinY(part, pin) };
+/** A paused draft still needs drawable components and primitive endpoints. */
+export function canDrawDraft({ netlist: { components, wires }, positions }: Draft): boolean {
+  const parts = new Map(components.map((part) => [part.id, part]));
+  if (parts.size !== components.length || components.some((part) => !positions.has(part.id)
+    || ("width" in part && !validBusWidth(part.width))
+    || (part.type !== "SUBCIRCUIT" && part.type !== "LOW" && !Object.hasOwn(PINS, part.type)
+      && part.type !== "SPLIT" && part.type !== "JOIN"))) return false;
+  const drawable = ({ component, pin }: PinRef, direction: PinDescriptor["direction"]) => {
+    const part = parts.get(component);
+    return part && (part.type === "SUBCIRCUIT"
+      || pinsFor(part).some((descriptor) => descriptor.id === pin && descriptor.direction === direction));
+  };
+  return wires.every(({ from, to }) => drawable(from, "output") && drawable(to, "input"));
 }
 
-/** Where a pin of a component in the draft sits on the canvas. The component must be in the draft. */
-export function pinLocation(draft: Draft, { component, pin }: PinRef): Point {
-  return pinPoint(findComponent(draft, component)!, draft.positions.get(component)!, pin);
+/** Where a pin of a component in the draft sits on the canvas. */
+export function pinLocation(
+  draft: Draft, definitions: Definitions, { component, pin }: PinRef, direction?: PinDescriptor["direction"],
+): Point {
+  const part = findComponent(draft, component)!;
+  const { offset } = pinsFor(part, definitionOf(part, definitions), direction && draft.netlist.wires)
+    .find((descriptor) => descriptor.id === pin && (!direction || descriptor.direction === direction))!;
+  const { x, y } = draft.positions.get(component)!;
+  return { x: x + offset.x, y: y + offset.y };
 }
 
 /** Keeps a component's origin far enough inside the canvas for its body and label to show. */
@@ -32,12 +52,15 @@ export function clampPosition({ x, y }: Point, { width, height }: Size): Point {
 }
 
 /** The canvas size that fills a viewport and contains every component. */
-export function canvasSize(positions: Iterable<Point>, viewport: Size): Size {
+export function canvasSize(draft: Draft, definitions: Definitions, viewport: Size, paused: boolean): Size {
   let right = MIN_CANVAS.width;
   let bottom = MIN_CANVAS.height;
-  for (const { x, y } of positions) {
-    right = Math.max(right, x + 180);
-    bottom = Math.max(bottom, y + 90);
+  for (const part of draft.netlist.components) {
+    const { x, y } = draft.positions.get(part.id)!;
+    const pins = part.type === "SUBCIRCUIT" || part.type === "SPLIT" || part.type === "JOIN"
+      ? pinsFor(part, definitionOf(part, definitions), paused ? draft.netlist.wires : undefined) : [];
+    right = Math.max(right, x + (part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH + 72 : 180));
+    bottom = Math.max(bottom, y + 90, ...pins.map(({ offset }) => y + offset.y + 48));
   }
   return { width: Math.max(viewport.width, right), height: Math.max(viewport.height, bottom) };
 }
