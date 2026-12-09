@@ -90,6 +90,11 @@ async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
 const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
+const namedOutputs = (driver) => driver.executeScript(`
+  return Object.fromEntries([...document.querySelectorAll('#named-outputs dl > div')].map((row) => [
+    row.querySelector('dt').textContent, row.querySelector('dd').textContent,
+  ]));
+`);
 
 test("the picker places components near the pointer and names them on the canvas", { timeout: 90_000 }, async (t) => {
   const { driver, find, findAll, click, point, centerOf, distance, type } = await openEditor(t);
@@ -924,10 +929,15 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   await expectStatus(`missing saved circuit "${childId}" for subcircuit buffer`);
   await checkVisibleRoutes();
   assert.equal(await value("result"), "X");
+  const outputs = await find("#named-outputs");
+  assert.match(await outputs.getText(), /Simulation unavailable/);
+  assert.deepEqual(await namedOutputs(driver), { result: "—" });
 
   await saveChild("dataIn", "dataOut");
   await click("#refresh-subcircuits");
   await driver.wait(async () => await value("result") === "1", 5000, "the restored definition resumes simulation");
+  assert.doesNotMatch(await outputs.getText(), /Simulation unavailable/);
+  assert.deepEqual(await namedOutputs(driver), { result: "1" });
 
   await saveChild("replacementIn", "replacementOut");
   await click("#refresh-subcircuits");
@@ -1518,6 +1528,7 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
   for (const word of ["0111", "10X0"]) {
     await setValue("A", "Value", word);
     await driver.wait(async () => await value("Result") === word, 5000, `output should be ${word}`);
+    assert.deepEqual(await namedOutputs(driver), { Result: word, scalar: "X" });
   }
   await setValue("A", "Value", "101");
   assert.equal(await value("Result"), "10X0");
@@ -1693,15 +1704,16 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
     { Accumulator: afterAnd, PC: "11", Halted: 1 },
   ];
 
-  const expectState = ({ Accumulator, PC, Halted }, step) => driver.wait(async () => {
-    const state = await Promise.all(["Clock", "Accumulator", "PC", "Halted"].map(value));
-    return state.join(" ") === `${step % 2} ${Accumulator} ${PC} ${Halted}`;
-  }, 5000, `clock step ${step} should show Accumulator=${Accumulator}, PC=${PC}, Halted=${Halted}`, 25);
+  const expectState = (expected, step) => driver.wait(async () => {
+    const outputs = await namedOutputs(driver);
+    return Object.entries(expected).every(([id, signal]) => outputs[id] === String(signal))
+      && await value("Clock") === String(step % 2);
+  }, 5000, `clock step ${step} should show ${JSON.stringify(expected)} in Outputs`, 25);
   const stepThrough = async (expectations) => {
     await click("#reset-simulation");
     await expectState(reset, 0);
     for (const [index, expected] of expectations.entries()) {
-      await click("#step-clock");
+      await type("c");
       await expectState(expected, index + 1);
     }
   };
@@ -1718,6 +1730,18 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   };
 
   await reopen(cpu.id);
+  assert.deepEqual(await namedOutputs(driver), { Accumulator: "0000", PC: "00", Halted: "0" });
+  const panel = await find("#named-outputs");
+  const panelPosition = await panel.getRect();
+  const scrollLeft = await driver.executeScript(`
+    const viewport = document.querySelector('#canvas-scroll');
+    viewport.scrollLeft = viewport.scrollWidth;
+    return viewport.scrollLeft;
+  `);
+  assert.ok(scrollLeft > 0, "the CPU canvas scrolled");
+  assert.deepEqual(await panel.getRect(), panelPosition, "the Outputs strip stays in place");
+  assert.equal(await panel.isDisplayed(), true);
+  await driver.executeScript("document.querySelector('#canvas-scroll').scrollLeft = 0");
   const originalTrace = trace("0011", "0010");
   await stepThrough(originalTrace);
   await testCircuit(originalTrace, program.revision);
@@ -1745,12 +1769,13 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await expectState(originalTrace[7], 8);
   await expectState(originalTrace[8], 9);
   assert.equal(await playback.getText(), "Pause");
-  await click("#reset-simulation");
+  await type("r");
   assert.equal(await playback.getText(), "Play");
   await driver.sleep(650);
   await expectState(reset, 0);
 
   await reopen(program.id);
+  assert.deepEqual(await namedOutputs(driver), { Opcode: "XX", Operand: "XXXX" });
   await disconnect("AddWord", "bit0");
   await wire("Zero", "out", "AddWord", "bit0");
   await disconnect("AddWord", "bit1");

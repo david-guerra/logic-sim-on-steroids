@@ -8,6 +8,7 @@ import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type CompanionClient, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
+import { OutputsPanel } from "./outputs-panel";
 import { RenameField } from "./rename-field";
 import { SelectionActions } from "./selection-actions";
 import { ShortcutsPanel } from "./shortcuts-panel";
@@ -88,7 +89,10 @@ export function EditorApp({ model, recoveredBase }: { model: EditorModel; recove
   return (
     <EditorContext value={view}>
       <main className="relative grid h-dvh grid-rows-[auto_1fr_auto]">
-        <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
+        <div>
+          <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
+          <OutputsPanel />
+        </div>
         <ShortcutsPanel open={shortcutsOpen} />
         <div ref={viewport} id="canvas-scroll" className="relative overflow-auto bg-background">
           <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
