@@ -14,7 +14,7 @@ export function CircuitCanvas() {
   const canvas = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
-    const renderer = createSvgRenderer(canvas.current!);
+    const renderer = createSvgRenderer(canvas.current!, viewport.current!);
     const controller = attachCanvasController(model, renderer);
     pointer.current = controller.pointer;
     let fittedTo: EditorState | undefined;
@@ -52,6 +52,7 @@ export function CircuitCanvas() {
       resizing.disconnect();
       unsubscribe();
       controller.dispose();
+      renderer.dispose();
       pointer.current = () => undefined;
     };
   }, [model, viewport, pointer]);

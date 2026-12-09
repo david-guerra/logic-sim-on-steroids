@@ -1,4 +1,4 @@
-use crate::{hierarchy::InspectableNetlist, Simulator};
+use crate::{hierarchy::InspectableNetlist, netlist::Wire, ResolvedNetlist, Simulator};
 use serde::{de::DeserializeOwned, Serialize};
 use wasm_bindgen::prelude::*;
 
@@ -25,6 +25,15 @@ impl CircuitSimulator {
     pub fn inspect_hierarchy(hierarchy_json: &str) -> Result<String, JsError> {
         let hierarchy: InspectableNetlist = decode(hierarchy_json, "resolved circuit")?;
         encode(&hierarchy.problems())
+    }
+
+    pub fn check_wires(hierarchy_json: &str, candidates_json: &str) -> Result<String, JsError> {
+        let hierarchy: ResolvedNetlist = decode(hierarchy_json, "resolved circuit")?;
+        let candidates: Vec<Wire> = decode(candidates_json, "candidate wires")?;
+        let reasons = hierarchy
+            .check_wires(&candidates)
+            .map_err(|error| JsError::new(&error))?;
+        encode(&reasons)
     }
 
     pub fn snapshot(&self) -> Result<String, JsError> {

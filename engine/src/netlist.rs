@@ -314,13 +314,7 @@ impl Compiled {
         ids: HashMap<String, Range<usize>>,
         pin_outputs: BTreeMap<String, Range<usize>>,
     ) -> Result<Self, String> {
-        let (gates, _, remaining) = gate_order(&nodes);
-        if let Some(index) = remaining.iter().position(|&count| count > 0) {
-            return Err(format!(
-                "combinational cycle at or upstream of {:?}; feedback must pass through a DFF",
-                nodes[index].id
-            ));
-        }
+        let gates = validate_gate_order(&nodes)?;
         let flip_flops = nodes
             .iter()
             .enumerate()
@@ -334,6 +328,17 @@ impl Compiled {
             pin_outputs,
         })
     }
+}
+
+pub(crate) fn validate_gate_order(nodes: &[ComponentNode]) -> Result<Vec<usize>, String> {
+    let (gates, _, remaining) = gate_order(nodes);
+    if let Some(index) = remaining.iter().position(|&count| count > 0) {
+        return Err(format!(
+            "combinational cycle at or upstream of {:?}; feedback must pass through a DFF",
+            nodes[index].id
+        ));
+    }
+    Ok(gates)
 }
 
 fn gate_order(nodes: &[ComponentNode]) -> (Vec<usize>, Vec<Vec<usize>>, Vec<usize>) {

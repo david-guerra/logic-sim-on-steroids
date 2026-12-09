@@ -208,6 +208,24 @@ impl ResolvedNetlist {
         }
         Compiled::new(compiler.nodes, ids, pin_outputs)
     }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn check_wires(&self, candidates: &[Wire]) -> Result<Vec<Option<String>>, String> {
+        use crate::netlist::validate_gate_order;
+
+        let index = self.root.wires.len();
+        validate_sheet_size(self.root.components.len(), index + 1)?;
+        let mut compiler = self.compiler(None);
+        // Include the prospective root wire in the same expanded budget as the existing wires.
+        compiler.wires = 1;
+        let parts = compiler.expand(&self.root)?;
+        validate_gate_order(&compiler.nodes)?;
+
+        Ok(candidates
+            .iter()
+            .map(|wire| compiler.check_root_wire(&parts, index, wire).err())
+            .collect())
+    }
 }
 
 impl<'a> Compiler<'a> {
@@ -325,7 +343,7 @@ impl<'a> Compiler<'a> {
 
     fn connect(&mut self, frame: &Frame<'_>) -> Result<(), String> {
         for (index, wire) in frame.sheet.wires.iter().enumerate() {
-            self.connect_wire(frame, index, wire)?;
+            self.connect_wire(&frame.parts, &frame.path, index, wire)?;
         }
         Ok(())
     }
@@ -340,8 +358,31 @@ impl<'a> Compiler<'a> {
         }
     }
 
-    fn connect_wire(&mut self, frame: &Frame<'_>, index: usize, wire: &Wire) -> Result<(), String> {
-        let Frame { path, parts, .. } = frame;
+    #[cfg(target_arch = "wasm32")]
+    fn check_root_wire(
+        &mut self,
+        parts: &HashMap<&str, PartPins<'_>>,
+        index: usize,
+        wire: &Wire,
+    ) -> Result<(), String> {
+        let (targets, slot) = self
+            .connect_wire(parts, "", index, wire)?
+            .expect("strict compilation reports invalid wires as errors");
+        let result = crate::netlist::validate_gate_order(&self.nodes);
+        // Every candidate starts with the same connections, including after a cycle rejection.
+        for target in targets {
+            self.nodes[target].sources[slot] = None;
+        }
+        result.map(|_| ())
+    }
+
+    fn connect_wire(
+        &mut self,
+        parts: &HashMap<&str, PartPins<'_>>,
+        path: &str,
+        index: usize,
+        wire: &Wire,
+    ) -> Result<Option<(Range<usize>, usize)>, String> {
         let from = &wire.from;
         let to = &wire.to;
         let source = self.check_endpoint(
@@ -376,10 +417,10 @@ impl<'a> Compiler<'a> {
                 }),
         )?;
         let (Some(source), Some((target, slot))) = (source, destination) else {
-            return Ok(());
+            return Ok(None);
         };
         if source.len() != target.len() {
-            return self.report(format!(
+            self.report(format!(
                 "wire {index}: width mismatch from {path}{}.{} ({} bits) to {path}{}.{} ({} bits)",
                 from.component,
                 from.pin,
@@ -387,21 +428,23 @@ impl<'a> Compiler<'a> {
                 to.component,
                 to.pin,
                 target.len()
-            ));
+            ))?;
+            return Ok(None);
         }
         if target
             .clone()
             .any(|index| self.nodes[index].sources[slot].is_some())
         {
-            return self.report(format!(
+            self.report(format!(
                 "wire {index}: multiple drivers for {path}{}.{}",
                 to.component, to.pin
-            ));
+            ))?;
+            return Ok(None);
         }
-        for (target, source) in target.zip(source) {
-            self.nodes[target].sources[slot] = Some(source);
+        for (index, source) in target.clone().zip(source) {
+            self.nodes[index].sources[slot] = Some(source);
         }
-        Ok(())
+        Ok(Some((target, slot)))
     }
 
     fn primitive(

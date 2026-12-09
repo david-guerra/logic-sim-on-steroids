@@ -1,16 +1,8 @@
 import type { AuthoredSnapshot, AuthoringCircuit, AuthoringComponent, CircuitValues } from "../../../../engine/types";
+import { checkWireCandidates, createSimulator } from "../../simulator";
 import { levelFromSignal, type CircuitEngine, type Levels, type RefreshResult, type Resolution } from "./circuit-engine";
 
-/** The part of the wasm-bindgen `CircuitSimulator` the engine uses. */
-export interface SimulatorHandle {
-  snapshot(): string;
-  same_graph(other: SimulatorHandle): boolean;
-  update(inputsJson: string, advanceClock: boolean): string;
-  free(): void;
-}
-
-/** Validates a netlist and starts simulating it. Throws the engine's reason when the netlist is invalid. */
-export type CreateSimulator = (netlist: AuthoringCircuit, resolution?: Resolution) => SimulatorHandle;
+type SimulatorHandle = ReturnType<typeof createSimulator>;
 
 /** The engine's answers, computed synchronously. The worker and the in-page engine both serve these. */
 export type EngineCore = { [K in keyof Omit<CircuitEngine, "dispose">]: (...args: Parameters<CircuitEngine[K]>) =>
@@ -40,18 +32,9 @@ function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: Auth
   return Object.keys(components).length || Object.keys(pins).length ? { ...levels, buses: { components, pins } } : levels;
 }
 
-/** Answers the engine's questions with one running simulation, built by `createSimulator`. */
-export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
+/** Answers the engine's questions with one running simulation. */
+export function createEngineCore(): EngineCore {
   let running: { netlist: AuthoringCircuit; simulator: SimulatorHandle } | undefined;
-
-  function rejection(netlist: AuthoringCircuit, resolution?: Resolution) {
-    try {
-      createSimulator(netlist, resolution).free();
-      return null;
-    } catch (error) {
-      return reasonOf(error);
-    }
-  }
 
   function update(changes: CircuitValues, advanceClock: boolean) {
     if (!running) throw new Error("there is no circuit to simulate");
@@ -104,7 +87,12 @@ export function createEngineCore(createSimulator: CreateSimulator): EngineCore {
     load: (...params) => load(...params).levels,
     refresh: (netlist, inputs, resolution) => load(netlist, inputs, resolution, true),
     checkWires(netlist, wires, resolution) {
-      return wires.map((wire) => rejection({ ...netlist, wires: [...netlist.wires, wire] }, resolution));
+      try {
+        return checkWireCandidates(netlist, wires, resolution).map((reason) => reason === null ? null : reasonOf(reason));
+      } catch (error) {
+        const reason = reasonOf(error);
+        return wires.map(() => reason);
+      }
     },
     setInputs: (changes) => update(changes, false),
     stepClock: () => update({}, true),

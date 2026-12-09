@@ -98,7 +98,7 @@ function drawBusPart(part: BusComponent | { id: string; type: "LOW" }, pins: Pin
 }
 
 /** Draws the circuit as SVG in `root`. Each component and wire is a focusable element the tests and screen readers use. */
-export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
+export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): CircuitRenderer {
   const wireLayer = svg("g", { class: "editor-wires" });
   const symbolLayer = svg("g", { class: "editor-symbols" });
   const overlay = svg("g", { class: "editor-overlay" });
@@ -114,6 +114,10 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   const partsById = new Map<string, DrawnPart>();
   let routes = new Map<string, DrawnWire>();
   let last: EditorState | undefined;
+  // Keep the focus targets in the SVG. The margin gives Firefox time to reveal symbols as the viewport moves.
+  const visibility = new IntersectionObserver((entries) => {
+    for (const entry of entries) entry.target.toggleAttribute("data-offscreen", !entry.isIntersecting);
+  }, { root: viewport, rootMargin: "64px" });
 
   function createPart(part: AuthoringComponent, definition: CircuitDefinition | undefined, pinLayout: PinDescriptor[]): DrawnPart {
     const drawnPart = part.type === "SUBCIRCUIT"
@@ -210,11 +214,20 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
         const renamed = before && !nextIds.has(before.id) && before.type === part.type && partsById.get(before.id);
         if (renamed && matches(renamed)) drawn = renamed;
       }
-      if (drawn) writeId(drawn, part);
-      return drawn ?? createPart(part, definition, pinLayout);
+      if (drawn) {
+        writeId(drawn, part);
+      } else {
+        drawn = createPart(part, definition, pinLayout);
+        visibility.observe(drawn.group);
+      }
+      return drawn;
     });
     const kept = new Set(nextParts);
-    for (const drawn of parts) if (!kept.has(drawn)) drawn.group.remove();
+    for (const drawn of parts) {
+      if (kept.has(drawn)) continue;
+      visibility.unobserve(drawn.group);
+      drawn.group.remove();
+    }
     parts = nextParts;
     partsById.clear();
     for (const drawn of parts) partsById.set(drawn.part.id, drawn);
@@ -259,26 +272,30 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
   function paint(levels: Levels) {
     const indexes = new Map(parts.map(({ part }, index) => [part.id, index]));
     parts.forEach(({ part, value, toggle }, index) => {
-      const signal = componentValue(levels, part, index);
-      if (value) {
-        value.textContent = String(signal);
-        value.setAttribute("data-level", String(signal));
+      const signal = String(componentValue(levels, part, index));
+      if (value && value.dataset.level !== signal) {
+        value.textContent = signal;
+        value.dataset.level = signal;
       }
-      if (!toggle) return;
-      toggle.setAttribute("data-level", String(signal));
-      toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === 1));
+      if (!toggle || toggle.dataset.level === signal) return;
+      toggle.dataset.level = signal;
+      toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === "1"));
     });
     for (const { wire, group, title, label } of routes.values()) {
       const index = indexes.get(wire.from.component)!;
       const drawn = parts[index];
       const width = drawn.pinLayout.find(({ id, direction }) => id === wire.from.pin && direction === "output")?.width ?? 1;
-      const signal = outputValue(levels, drawn.part, index, wire.from, width);
-      group.setAttribute("data-width", String(width));
-      group.toggleAttribute("data-bus", width > 1);
-      group.toggleAttribute("data-unknown", String(signal).includes("X"));
-      group.setAttribute("data-level", String(signal));
-      group.setAttribute("aria-label", `${label}, signal ${signal}`);
-      title.textContent = `${label}, signal ${signal}`;
+      const signal = String(outputValue(levels, drawn.part, index, wire.from, width));
+      if (group.dataset.width !== String(width)) {
+        group.dataset.width = String(width);
+        group.toggleAttribute("data-bus", width > 1);
+      }
+      if (group.dataset.level === signal) continue;
+      group.toggleAttribute("data-unknown", signal.includes("X"));
+      group.dataset.level = signal;
+      const description = `${label}, signal ${signal}`;
+      group.setAttribute("aria-label", description);
+      title.textContent = description;
     }
   }
 
@@ -372,5 +389,6 @@ export function createSvgRenderer(root: SVGSVGElement): CircuitRenderer {
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
       else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();
     },
+    dispose: () => visibility.disconnect(),
   };
 }

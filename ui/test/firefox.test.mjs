@@ -1809,6 +1809,21 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
   await state("X000100");
   assert.equal((await findAll("[data-component]")).length, 256);
   assert.equal((await findAll("[data-wire-to]")).length, 512);
+  const farHandle = '[data-component="Clock4"] .component-handle';
+  await driver.executeScript(`
+    document.querySelector('#canvas-scroll').scrollTo(0, 0);
+    document.querySelector('[data-component="Result3"] [data-pin="in"]').focus({ preventScroll: true });
+  `);
+  assert.ok(await driver.executeScript(`
+    return document.querySelector(arguments[0]).getBoundingClientRect().left > innerWidth;
+  `, farHandle), "the next component starts beyond the viewport");
+  await type(Key.TAB);
+  await driver.wait(() => driver.executeScript(`
+    const handle = document.querySelector(arguments[0]);
+    return document.activeElement === handle && handle.getBoundingClientRect().right <= innerWidth
+      && getComputedStyle(handle.parentElement).opacity === '1';
+  `, farHandle), 5000, "Tab brings the offscreen component into view");
+  await driver.executeScript("document.querySelector('#canvas-scroll').scrollTo(0, 0);");
   await click('[data-component="Clock1"] .component-handle');
   await type(Key.ARROW_RIGHT);
   await click("#step-clock");
@@ -1865,5 +1880,11 @@ test("Firefox measures dense-sheet playback", { skip: !measurement, timeout: 120
     assert.match(rejected.content[0].text, oldLimit);
     t.diagnostic(`Target rejected in Firefox and MCP: ${message}`);
   }
-  await measureDensePlayback(t, editor, sheet, workload);
+  const timings = await measureDensePlayback(t, editor, sheet, workload);
+  if (measurement === "target") {
+    for (const [interaction, limit] of Object.entries({ wire: 100, pause: 100, pan: 33, zoom: 33 })) {
+      const p95 = timings[interaction];
+      assert.ok(p95 <= limit, `${interaction} p95 ${p95.toFixed(1)} ms exceeds ${limit} ms`);
+    }
+  }
 });

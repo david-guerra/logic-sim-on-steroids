@@ -36,4 +36,5 @@ export interface CircuitRenderer {
   /** What is drawn at a viewport point. Use it while the canvas captures the pointer. */
   hitAtPoint(clientX: number, clientY: number): CanvasHit;
   focus(target: FocusTarget): void;
+  dispose(): void;
 }

@@ -1,9 +1,8 @@
-import { createSimulator } from "../../simulator";
 import type { Levels, RefreshResult } from "./circuit-engine";
 import { createEngineCore, reasonOf } from "./engine-core";
 import type { EngineRequest, EngineResponse } from "./engine-protocol";
 
-const core = createEngineCore(createSimulator);
+const core = createEngineCore();
 
 function answer({ method, params }: EngineRequest): Levels | RefreshResult | (string | null)[] {
   switch (method) {

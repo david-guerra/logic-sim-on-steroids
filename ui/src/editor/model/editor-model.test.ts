@@ -1,21 +1,15 @@
-import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { CircuitSimulator, initSync } from "../../../../engine/pkg/engine.js";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
 import type { CircuitEngine } from "../engine/circuit-engine";
 import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
 import { createEditorModel, statusText, type EditorModel } from "./editor-model";
 import type { Definitions } from "./subcircuit-pins";
 
-initSync({ module: readFileSync(new URL("../../../../engine/pkg/engine_bg.wasm", import.meta.url)) });
-
 let model: EditorModel;
 let engine: CircuitEngine;
 
 beforeEach(() => {
-  engine = createLocalEngine(createEngineCore((netlist, resolution) => resolution
-    ? CircuitSimulator.from_resolved(JSON.stringify({ root: netlist, ...resolution }))
-    : new CircuitSimulator(JSON.stringify(netlist))));
+  engine = createLocalEngine(createEngineCore());
   model = createEditorModel(engine);
 });
 
@@ -312,6 +306,18 @@ describe("wire targets and rejected wires", () => {
       .toEqual(["compatible", "compatible", "compatible"]);
     expect(verdict("B", "out")).toBe("blocked");
     expect(verdict("A", "out")).toBeUndefined();
+  });
+
+  test("starting from an input checks each driver independently and rejects feedback", async () => {
+    await place("NOT", "invert", 540, 330);
+    await wire("xor", "invert", "in");
+    await model.startWiring({ component: "xor", pin: "a" }, "pointer");
+    await model.settled();
+
+    expect([verdict("A", "out"), verdict("B", "out")]).toEqual(["compatible", "compatible"]);
+    const { interaction } = model.getState();
+    if (interaction.kind !== "wiring") throw new Error("no wire is being drawn");
+    expect(interaction.targets.get("invert.out")?.reason).toContain("combinational cycle");
   });
 
   test("a second driver for an input pin is rejected and leaves the circuit as it was", async () => {

@@ -1,6 +1,8 @@
 /* Canvas symbols, pins, and wires drawn by the SVG renderer. Colors come from the editor's tokens. */
 #circuit { display: block; margin: 0; font-family: var(--mono); user-select: none; touch-action: none; }
 #circuit:focus-visible { outline: 2px solid var(--ink-strong); outline-offset: -2px; }
+/* Opacity skips offscreen painting while keeping keyboard focus and accessible names available. */
+.editor-symbols > [data-offscreen]:not(:focus-within) { opacity: 0; }
 
 #circuit .body, #circuit .marks { stroke: var(--muted); stroke-width: 1.3; }
 #circuit .body { fill: var(--surface); }
@@ -31,7 +33,7 @@
 [data-level="1"] > .wire-line { stroke-width: 3; }
 [data-level="X"] > .wire-line, [data-unknown] > .wire-line { stroke-dasharray: 5 4; }
 [data-bus] > .wire-line { stroke-width: 4.5; }
-.wire-hit { fill: none; stroke: transparent; stroke-width: 14; cursor: pointer; }
+.wire-hit { fill: none; stroke: none; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* Hover and selection add a halo so a wire's weight keeps meaning its signal. */
 .editor-wires g:hover > .wire-hit { stroke: rgb(128 128 128 / .1); }
 .editor-wires g[aria-pressed="true"] > .wire-hit { stroke: rgb(128 128 128 / .2); }
