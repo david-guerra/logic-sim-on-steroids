@@ -64,6 +64,8 @@ A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type":
 
 Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
+Select a subcircuit placement and choose **Open saved circuit** or press **O**. The editor shows how many direct placements use that circuit and names their saved parent circuits. Opening it pauses the parent. Select **Back** to return one level with the parent’s draft, canvas position, selection, and undo history. Back also refreshes linked definitions. If the compiled logic is unchanged, the parent stays paused at the same clock step.
+
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
 
 ### Run the saved 4-bit CPU
@@ -90,7 +92,7 @@ To use the editor from the same build, run `python3 -m http.server 8000 --bind 1
 
 Even clock steps are falling edges and hold all three outputs. In **CPU Program**, each instruction word has a 4-bit operand on lanes 0–3 and a 2-bit opcode on lanes 4–5. The opcodes are `00` for LOAD, `01` for ADD, `10` for AND, and `11` for HALT.
 
-To change the ADD operand, open **CPU Program** from **Circuits**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Circuits → Save changes**, reopen **4-bit CPU**, and reset. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
+To change the ADD operand, select the CPU’s **Program** placement and choose **Open saved circuit**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Circuits → Save changes**, close the dialog, and select **Back**. Step through the updated program. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
 
 From a [paired MCP client](#use-the-browsers-circuit-workspace-from-mcp), call `list_circuits` to find the CPU's ID and call `test_circuit` with nine empty input maps and the expected outputs for clock steps 1–9. The trace starts at index 0. After the program edit, the CPU revision stays the same and `dependency_revisions` reports the new program revision.
 

@@ -23,6 +23,10 @@ interface StoredDraft {
   definitions?: DefinitionContext["definitions"];
 }
 
+function sameRecovery(a: RecoveryBase, b: RecoveryBase) {
+  return a.id === b.id && a.revision === b.revision && a.workspaceId === b.workspaceId;
+}
+
 export function readConflictingDraft(): RecoveredDraft | undefined {
   try {
     const stored = sessionStorage.getItem(key);
@@ -50,6 +54,8 @@ export function storeConflictingDraft(
   { draft: { netlist, positions }, definitions }: { draft: Draft } & DefinitionContext,
 ): boolean {
   try {
+    const previous = readConflictingDraft()?.base;
+    if (previous && !sameRecovery(previous, base)) return false;
     // Recovery can restore this draft before the browser pairs with the companion again.
     const stored: StoredDraft = { base, netlist, positions: Object.fromEntries(positions), definitions };
     sessionStorage.setItem(key, JSON.stringify(stored));
@@ -59,9 +65,12 @@ export function storeConflictingDraft(
   }
 }
 
-export function clearConflictingDraft() {
+export function clearConflictingDraft(base: RecoveryBase) {
   try {
-    sessionStorage.removeItem(key);
+    const stored = readConflictingDraft()?.base;
+    if (stored && sameRecovery(stored, base)) {
+      sessionStorage.removeItem(key);
+    }
   } catch {
     // The tab may have storage disabled.
   }

@@ -1,11 +1,12 @@
 import {
   COMPANION_URL, type CircuitContents, type CircuitDefinition, type ResolvedSavedCircuit, type SavedCircuitEntry,
-  type SavedCircuitSummary, WORKSPACE_HEADER, type WorkspaceIdentity,
+  type SavedCircuitSummary, WORKSPACE_HEADER, type WorkspaceIdentity, type WorkspaceInfo,
 } from "../../../../server/src/companion-protocol";
 
 export class SaveConflict extends Error {}
 
 export type SavedCircuitBase = SavedCircuitSummary & WorkspaceIdentity;
+export type CompanionClient = Awaited<ReturnType<typeof connectCompanion>>;
 
 export async function connectCompanion(code: string) {
   const updateInstructions = "Download the latest companion from the setup page, restart it, and enter its new pairing code.";
@@ -40,9 +41,11 @@ export async function connectCompanion(code: string) {
     return response.json() as Promise<T>;
   }
 
-  const identity = await request<Partial<WorkspaceIdentity> | null>("/workspace");
+  const identity = await request<Partial<WorkspaceInfo> | null>("/workspace");
   const workspaceId = identity?.workspaceId;
-  if (typeof workspaceId !== "string" || !workspaceId.trim()) throw new Error(updateInstructions);
+  if (typeof workspaceId !== "string" || !workspaceId.trim() || identity?.placementCounts !== true) {
+    throw new Error(updateInstructions);
+  }
 
   const pathFor = (id: string) => `/circuits/${encodeURIComponent(id)}`;
   return {

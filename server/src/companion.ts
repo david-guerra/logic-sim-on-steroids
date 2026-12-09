@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { ZodError } from "zod";
 import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
 import wasm from "../../engine/pkg/engine_bg.wasm";
-import { COMPANION_HOST, COMPANION_PORT, COMPANION_URL, WORKSPACE_HEADER, type WorkspaceIdentity } from "./companion-protocol";
+import { COMPANION_HOST, COMPANION_PORT, COMPANION_URL, WORKSPACE_HEADER, type WorkspaceInfo } from "./companion-protocol";
 import { MAX_CIRCUIT_BYTES, openWorkspace, WorkspaceError } from "./circuit-workspace";
 
 const PAGES_ORIGIN = "https://david-guerra.github.io";
@@ -50,8 +50,9 @@ export async function startCompanion(workspacePath: string) {
   const directory = await realpath(workspacePath);
   const folder = await stat(directory, { bigint: true });
   if (!folder.isDirectory()) throw new Error("Choose a directory for the circuit workspace.");
-  const identity: WorkspaceIdentity = {
+  const identity: WorkspaceInfo = {
     workspaceId: createHash("sha256").update(`${folder.dev}:${folder.ino}`).digest("hex"),
+    placementCounts: true,
   };
 
   async function checkDirectory() {

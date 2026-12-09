@@ -9,6 +9,10 @@ export interface WorkspaceIdentity {
   workspaceId: string;
 }
 
+export interface WorkspaceInfo extends WorkspaceIdentity {
+  placementCounts: true;
+}
+
 export interface CircuitContents {
   netlist: AuthoringCircuit;
   positions: Record<string, { x: number; y: number }>;
@@ -40,4 +44,13 @@ export interface CircuitDefinition {
   netlist: AuthoringCircuit;
 }
 
-export type ResolvedSavedCircuit = SavedCircuitEntry & { definitions: Record<string, CircuitDefinition> };
+export interface DirectPlacements {
+  parentId: string;
+  parentName: string;
+  count: number;
+}
+
+export type ResolvedSavedCircuit = SavedCircuitEntry & {
+  definitions: Record<string, CircuitDefinition>;
+  placements: DirectPlacements[];
+};

@@ -5,7 +5,8 @@ import type { CircuitDefinition, SavedCircuitSummary } from "../../../../server/
 import type { BusComponent, Kind } from "../../../../engine/types";
 import type { Point } from "../model/layout";
 import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
-import { useEditor, useEditorView, type CompanionClient } from "./editor-context";
+import type { CompanionClient } from "../workspace/companion-client";
+import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
 const choices: { kind: Kind; label: string; key: string; icon: ReactNode }[] = [

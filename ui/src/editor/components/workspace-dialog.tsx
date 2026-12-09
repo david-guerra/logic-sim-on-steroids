@@ -1,26 +1,20 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { SavedCircuitEntry, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
-import type { Draft } from "../model/circuit-edits";
-import { connectCompanion, SaveConflict } from "../workspace/companion-client";
+import { connectCompanion, SaveConflict, type CompanionClient } from "../workspace/companion-client";
 import { clearConflictingDraft, storeConflictingDraft } from "../workspace/draft-recovery";
-import { type CompanionClient, useEditor, useEditorView } from "./editor-context";
+import { summary } from "../workspace/use-workspace-navigation";
+import { useEditor, useEditorView } from "./editor-context";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
-function summary({ name, circuit: { id, revision } }: SavedCircuitEntry): SavedCircuitSummary {
-  return { name, id, revision };
-}
-
 export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }) {
-  const { model, recoveredBase, workspace: { companion, setCompanion, saved, setSaved } } = useEditorView();
+  const { model, recoveredBase, workspace } = useEditorView();
+  const { companion, setCompanion, active, setActive, hasDirtyParent, changingDraft } = workspace;
+  const { saved, name, conflict, recoveryStored } = active;
   const hasComponents = useEditor((state) => state.draft.netlist.components.length > 0);
   const dialog = useRef<HTMLDialogElement>(null);
-  const savedDraft = useRef<Draft | undefined>(model.getState().draft);
   const workspaceId = useRef(recoveredBase?.workspaceId);
   const [pairingCode, setPairingCode] = useState("");
-  const [name, setName] = useState("");
-  const [conflict, setConflict] = useState(recoveredBase);
-  const [recoveryStored, setRecoveryStored] = useState(Boolean(recoveredBase));
   const [circuits, setCircuits] = useState<SavedCircuitSummary[]>([]);
   const [openTarget, setOpenTarget] = useState<SavedCircuitSummary>();
   const [switchTarget, setSwitchTarget] = useState<CompanionClient>();
@@ -31,26 +25,21 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
     ? circuits.find(({ id }) => id === conflict.id) : undefined;
 
   function hasUnsavedChanges() {
-    return Boolean(conflict) || model.getState().draft !== savedDraft.current;
+    return workspace.isActiveDirty() || hasDirtyParent;
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!conflict) return;
     let { draft, definitions } = model.getState();
     return model.subscribe(() => {
+      if (changingDraft.current) return;
       const state = model.getState();
       if (state.draft === draft && state.definitions === definitions) return;
       ({ draft, definitions } = state);
-      setRecoveryStored(storeConflictingDraft(conflict, state));
+      const recoveryStored = storeConflictingDraft(conflict, state);
+      setActive((current) => current.conflict === conflict ? { ...current, recoveryStored } : current);
     });
-  }, [conflict, model]);
-
-  function finishRecovery() {
-    if (!conflict) return;
-    clearConflictingDraft();
-    setConflict(undefined);
-    setName("");
-  }
+  }, [changingDraft, conflict, model, setActive]);
 
   async function perform(action: () => Promise<void>) {
     setBusy(true);
@@ -75,15 +64,9 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   async function activateWorkspace(client: CompanionClient, switchingWorkspaces: boolean) {
     const available = await client.list();
     if (switchingWorkspaces) {
-      await model.openDraft({ netlist: { components: [], wires: [] }, positions: new Map() });
-      savedDraft.current = model.getState().draft;
-      setSaved(undefined);
-      finishRecovery();
-      setName("");
+      await workspace.replaceRoot({ netlist: { components: [], wires: [] }, positions: new Map() });
     } else if (updating && !available.some(({ id }) => id === updating.id)) {
-      setName(updating.name);
-      setSaved(undefined);
-      savedDraft.current = undefined;
+      setActive({ ...active, name: updating.name, saved: undefined, baseline: undefined, placements: undefined });
     }
     workspaceId.current = client.workspaceId;
     setCircuits(available);
@@ -122,16 +105,17 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
         entry = updating ? await companion.update(updating, contents) : await companion.create(name, contents);
       } catch (error) {
         if (!(error instanceof SaveConflict) || !updating) throw error;
-        setRecoveryStored(storeConflictingDraft(updating, state));
-        setConflict(updating);
-        setName("");
+        const recoveryStored = storeConflictingDraft(updating, state);
+        setActive({ ...active, conflict: updating, name: "", recoveryStored });
         setOpenTarget(undefined);
         return;
       }
       const current = summary(entry);
-      savedDraft.current = draft;
-      setSaved({ ...current, workspaceId: companion.workspaceId });
-      finishRecovery();
+      if (conflict) clearConflictingDraft(conflict);
+      setActive({
+        baseline: draft, saved: { ...current, workspaceId: companion.workspaceId },
+        name: "", recoveryStored: false, placements: updating ? active.placements : undefined,
+      });
       setOpenTarget(undefined);
       setCircuits((list) => [...list.filter(({ id }) => id !== current.id), current]
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)));
@@ -142,12 +126,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   function open(target: SavedCircuitSummary) {
     if (!companion) return;
     void perform(async () => {
-      const entry = await companion.openResolved(target.id);
-      const { id, netlist, positions } = entry.circuit;
-      await model.openDraft({ netlist, positions: new Map(Object.entries(positions)) }, { definitions: entry.definitions, rootId: id });
-      savedDraft.current = model.getState().draft;
-      setSaved({ ...summary(entry), workspaceId: companion.workspaceId });
-      finishRecovery();
+      await workspace.openFromCircuits(companion, target.id);
       dialog.current?.close();
     });
   }
@@ -196,7 +175,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
           <>
             {openTarget ? (
               <div className="mb-3 rounded-md border p-3">
-                <p className="mb-2">Opening {openTarget.name} discards the unsaved changes in this draft.</p>
+                <p className="mb-2">Opening {openTarget.name} discards {hasDirtyParent ? "unsaved drafts in this path" : "the unsaved changes in this draft"}.</p>
                 <Button size="sm" disabled={busy} onClick={() => open(openTarget)}>Discard and open</Button>
                 <Button size="sm" variant="ghost" disabled={busy} autoFocus onClick={() => setOpenTarget(undefined)}>Keep editing</Button>
               </div>
@@ -208,7 +187,10 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
                 <>
                   <label htmlFor="circuit-name">Circuit name</label>
                   <Input id="circuit-name" placeholder="half-adder" maxLength={80} value={name} disabled={busy}
-                    onChange={(event) => setName(event.target.value)} />
+                    onChange={(event) => {
+                      const name = event.target.value;
+                      setActive((current) => ({ ...current, name }));
+                    }} />
                 </>
               )}
               <Button id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!updating && !name.trim())}>
@@ -243,7 +225,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
           </>
         ) : switchTarget ? (
           <div className="grid gap-2">
-            <p>This companion serves a different circuit workspace. Switching discards your unsaved draft.</p>
+            <p>This companion serves a different circuit workspace. Switching discards your unsaved {hasDirtyParent ? "drafts" : "draft"}.</p>
             <div className="flex flex-wrap gap-2">
               <Button size="sm" disabled={busy} onClick={() => void perform(() => activateWorkspace(switchTarget, true))}>
                 Discard and switch

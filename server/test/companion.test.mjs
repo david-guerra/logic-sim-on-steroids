@@ -180,10 +180,22 @@ test("the companion saves linked circuits and resolves one saved definition per 
 
   await rename(join(workspace, "half-adder.json"), join(workspace, "renamed.json"));
   const parentPath = `/circuits/${parent.id}`;
+  const grandparent = await request("/circuits", "POST", {
+    name: "grandparent",
+    netlist: { components: [{ id: "p", type: "SUBCIRCUIT", circuitId: parent.id }], wires: [] },
+    positions: { p: { x: 25, y: 60 } },
+  });
+  assert.equal(grandparent.status, 201);
+  const { circuit: outer } = await grandparent.json();
+  assert.equal((await (await request("/workspace")).json()).placementCounts, true);
   assert.deepEqual(await (await request(`${parentPath}/resolved`)).json(), {
     name: "parent", circuit: parent,
     definitions: { [child.id]: { name: "renamed", revision: child.revision, netlist: halfAdder } },
+    placements: [{ parentId: outer.id, parentName: "grandparent", count: 1 }],
   });
+  assert.deepEqual((await (await request(`/circuits/${child.id}/resolved`)).json()).placements, [
+    { parentId: parent.id, parentName: "parent", count: 2 },
+  ]);
   const base = { ...linked, baseRevision: parent.revision };
   const updated = await request(parentPath, "PUT", { ...base, positions: { ...linked.positions, h0: { x: 45, y: 30 } } });
   assert.equal(updated.status, 200);
