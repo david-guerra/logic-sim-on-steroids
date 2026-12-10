@@ -2,12 +2,10 @@ import { createContext, useContext, useRef, useSyncExternalStore, type RefObject
 import type { EditorModel, EditorState } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import type { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
-import type { RecoveryBase } from "../workspace/draft-recovery";
 
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
-  recoveredBase?: RecoveryBase;
   workspace: ReturnType<typeof useWorkspaceNavigation>;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;

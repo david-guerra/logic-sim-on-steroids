@@ -1254,6 +1254,175 @@ for (const missing of ["workspace identification", "placement counts"]) {
   });
 }
 
+test("Firefox recovers two MCP save conflicts independently in their original workspace", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-recovery-"));
+  const copy = await mkdtemp(join(tmpdir(), "logic-sim-recovery-copy-"));
+  t.after(() => Promise.all([workspace, copy].map((directory) => rm(directory, { recursive: true, force: true }))));
+  const makeCircuit = () => ({
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: {
+      components: [{ id: "A", type: "INPUT" }, { id: "B", type: "INPUT" }, { id: "Q", type: "OUTPUT" }],
+      wires: [{ from: { component: "A", pin: "out" }, to: { component: "Q", pin: "in" } }],
+    },
+    positions: { A: { x: 120, y: 120 }, B: { x: 120, y: 240 }, Q: { x: 360, y: 120 } },
+  });
+  const circuits = { first: makeCircuit(), second: makeCircuit() };
+  for (const [name, circuit] of Object.entries(circuits)) {
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify(circuit));
+  }
+  let companion = await launchCompanion(t, workspace);
+  const mcp = new Client({ name: "logic-sim-recovery-test", version: "1.0.0" });
+  t.after(() => mcp.close());
+  await mcp.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: companion.code },
+  }));
+  const { driver, find, findAll, click, type } = await openEditor(t);
+  const button = (label) => driver.wait(until.elementLocated(By.xpath(`//dialog//button[normalize-space(.)="${label}"]`)), 5000);
+  const pair = async () => {
+    await (await find("#pairing-code")).sendKeys(companion.code);
+    await click("#workspace-connect");
+  };
+  const showCircuits = async () => {
+    await click("#workspace-toggle");
+    await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  };
+  const openCircuit = async (label) => {
+    await (await button(label)).click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const position = () => find('[data-component="A"]').then((part) => part.getAttribute("transform"));
+  const readCircuit = async (directory, name) => JSON.parse(await readFile(join(directory, `${name}.json`), "utf8"));
+  const savedPositions = {};
+  const draftPositions = {};
+  const winners = {};
+
+  await showCircuits();
+  await pair();
+  for (const [name, { id, revision }] of Object.entries(circuits)) {
+    await openCircuit(`Open ${name}`);
+    savedPositions[name] = await position();
+    await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+    await type(Key.ENTER, name === "first" ? Key.ARROW_UP : Key.ARROW_DOWN);
+    draftPositions[name] = await position();
+    assert.notEqual(draftPositions[name], savedPositions[name]);
+    const result = await mcp.callTool({ name: "replace_wire_driver", arguments: {
+      id, base_revision: revision, from: { component: "B", pin: "out" }, to: { component: "Q", pin: "in" },
+    } });
+    assert.ok(!result.isError, JSON.stringify(result));
+    winners[name] = result.structuredContent.circuit;
+    if (name === "second") {
+      await driver.executeScript(`
+        window.recoverySetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = () => { throw new DOMException("Storage unavailable", "QuotaExceededError"); };
+      `);
+    }
+    await showCircuits();
+    await click("#workspace-save");
+    const conflict = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+    if (name === "second") {
+      assert.match(await conflict.getText(), /Keep this tab open to retain your current draft/);
+      await driver.executeScript(`
+        Storage.prototype.setItem = window.recoverySetItem;
+        delete window.recoverySetItem;
+      `);
+      await click("#workspace-close");
+      assert.equal(await position(), draftPositions.second);
+      await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+      await type(Key.ENTER, Key.ARROW_DOWN);
+      draftPositions.second = await position();
+      await showCircuits();
+    }
+    assert.match(await (await find("#workspace-error")).getText(), new RegExp(`Save conflict.*${name}.*reload`));
+  }
+
+  await cp(workspace, copy, { recursive: true });
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  const otherDraft = await position() === draftPositions.first ? "second" : "first";
+  await showCircuits();
+  await openCircuit(`Open recovery draft for ${otherDraft}`);
+  assert.equal(await position(), draftPositions[otherDraft], "both recovery drafts can be reviewed before pairing");
+  await showCircuits();
+  await pair();
+  await (await button("Keep draft")).click();
+  assert.equal((await findAll("#workspace-save")).length, 0);
+  assert.equal((await driver.findElements(By.xpath('//button[text()="Open latest saved revision"]'))).length, 0);
+  for (const name of Object.keys(circuits)) assert.deepEqual(await readCircuit(copy, name), winners[name]);
+
+  await companion.stop();
+  companion = await launchCompanion(t, workspace);
+  await pair();
+  await openCircuit("Open second");
+  assert.equal(await position(), draftPositions.second);
+  await showCircuits();
+  await (await button("Open latest saved revision")).click();
+  await openCircuit("Discard and open");
+  assert.equal(await position(), savedPositions.second);
+
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal(await position(), draftPositions.first);
+  await showCircuits();
+  await pair();
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("first-recovery");
+  await (await button("Save draft as new circuit")).click();
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  assert.equal(await status.getText(), "Saved first-recovery.");
+  const recovered = await readCircuit(workspace, "first-recovery");
+  assert.notEqual(recovered.id, circuits.first.id);
+  assert.notDeepEqual(recovered.positions.A, circuits.first.positions.A);
+  assert.deepEqual(recovered.netlist, circuits.first.netlist);
+  for (const name of Object.keys(circuits)) assert.deepEqual(await readCircuit(workspace, name), winners[name]);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal((await findAll('[data-component="A"]')).length, 0);
+});
+
+test("Firefox reviews an older recovery draft and saves it only as a new circuit", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-legacy-recovery-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const original = {
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 120 } },
+  };
+  await writeFile(join(workspace, "input.json"), JSON.stringify(original));
+  const companion = await launchCompanion(t, workspace);
+  const { driver, find, findAll, click, value } = await openEditor(t);
+  const legacy = {
+    base: { name: "input", id: original.id, revision: original.revision },
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 1 }], wires: [] },
+    positions: { A: { x: 120, y: 240 } },
+  };
+  await driver.executeScript("sessionStorage.setItem('logic-sim-conflicting-draft-v1', arguments[0])", JSON.stringify(legacy));
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.css('[data-component="A"]')), 5000);
+  assert.equal(await value("A"), "1");
+  await click("#workspace-toggle");
+  assert.match(await (await find("#workspace-error")).getText(), /original workspace.*could not be verified/);
+  assert.equal((await findAll("#workspace-save")).length, 0);
+
+  await (await find("#pairing-code")).sendKeys(companion.code);
+  await click("#workspace-connect");
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("recovered-input");
+  assert.equal((await driver.findElements(By.xpath('//button[text()="Open latest saved revision"]'))).length, 0);
+  assert.equal(await (await find("#workspace-save")).getText(), "Save draft as new circuit");
+  await click("#workspace-save");
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  assert.equal(await status.getText(), "Saved recovered-input.");
+  const saved = JSON.parse(await readFile(join(workspace, "recovered-input.json"), "utf8"));
+  assert.notEqual(saved.id, original.id);
+  assert.deepEqual(saved.netlist, legacy.netlist);
+  assert.deepEqual(saved.positions, legacy.positions);
+  assert.deepEqual(JSON.parse(await readFile(join(workspace, "input.json"), "utf8")), original);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal((await findAll('[data-component="A"]')).length, 0);
+});
+
 test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));

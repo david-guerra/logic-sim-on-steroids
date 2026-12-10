@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
-import type { RecoveryBase } from "../workspace/draft-recovery";
+import type { RecoveredDraft } from "../workspace/draft-recovery";
 import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
 import { CircuitCanvas } from "./circuit-canvas";
@@ -79,11 +79,16 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
   }, [view, shortcutsOpen, setShortcutsOpen]);
 }
 
-export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: RecoveryBase }) {
+export function EditorApp({ model, workspaceId, restored, recoveries }: {
+  model: EditorModel;
+  workspaceId?: string;
+  restored?: RecoveredDraft;
+  recoveries: RecoveredDraft[];
+}) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const workspace = useWorkspaceNavigation(model, viewport, recoveredBase);
-  const view: EditorView = { model, recoveredBase, viewport, pointer, workspace };
+  const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries);
+  const view: EditorView = { model, viewport, pointer, workspace };
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
 

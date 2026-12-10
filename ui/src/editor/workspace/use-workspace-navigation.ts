@@ -1,10 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { DirectPlacements, ResolvedSavedCircuit, SavedCircuitEntry } from "../../../../server/src/companion-protocol";
 import { findComponent, type Draft } from "../model/circuit-edits";
-import type { DraftSession, EditorModel } from "../model/editor-model";
+import type { DefinitionContext, DraftSession, EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import type { CompanionClient, SavedCircuitBase } from "./companion-client";
-import { clearConflictingDraft, type RecoveryBase } from "./draft-recovery";
+import { clearConflictingDraft, type RecoveredDraft, type RecoveryBase } from "./draft-recovery";
+
+const unverifiedDraft = Symbol("unverified recovery draft");
+type DraftKey = string | typeof unverifiedDraft | undefined;
 
 interface DraftMetadata {
   circuitId?: string;
@@ -23,6 +26,7 @@ interface ParentView {
 
 interface InactiveDraft extends ParentView {
   session: DraftSession;
+  definitions: DefinitionContext["definitions"];
 }
 
 interface CanvasView {
@@ -31,9 +35,20 @@ interface CanvasView {
 }
 
 export interface DraftTarget {
-  id?: string;
+  key: DraftKey;
   openLatest?: boolean;
   missing?: boolean;
+}
+
+function draftKey(draft: DraftMetadata): DraftKey {
+  return draft.circuitId ?? (draft.conflict ? unverifiedDraft : undefined);
+}
+
+function recoveredMetadata(base: RecoveryBase, draft: Draft): DraftMetadata {
+  return {
+    circuitId: base.workspaceId ? base.id : undefined,
+    baseline: draft, name: "", conflict: base, recoveryStored: true,
+  };
 }
 
 export function summary({ name, circuit: { id, revision } }: SavedCircuitEntry) {
@@ -64,15 +79,24 @@ function savedDraft(entry: ResolvedSavedCircuit, client: CompanionClient, baseli
 }
 
 export function useWorkspaceNavigation(
-  model: EditorModel, viewport: RefObject<HTMLDivElement | null>, recoveredBase?: RecoveryBase,
+  model: EditorModel, viewport: RefObject<HTMLDivElement | null>, initialWorkspaceId: string | undefined,
+  restored: RecoveredDraft | undefined, recoveries: RecoveredDraft[],
 ) {
   const [companion, setCompanion] = useState<CompanionClient>();
-  const [active, setActive] = useState<DraftMetadata>(() => ({
-    circuitId: recoveredBase?.workspaceId ? recoveredBase.id : undefined,
-    baseline: model.getState().draft, name: "", conflict: recoveredBase, recoveryStored: Boolean(recoveredBase),
-  }));
+  const workspaceId = useRef(initialWorkspaceId);
+  const [active, setActive] = useState<DraftMetadata>(() => restored
+    ? recoveredMetadata(restored.base, model.getState().draft)
+    : { baseline: model.getState().draft, name: "", recoveryStored: false });
   const [parents, setParents] = useState<ParentView[]>([]);
-  const [inactiveDrafts, setInactiveDrafts] = useState<ReadonlyMap<string | undefined, InactiveDraft>>(() => new Map());
+  const [inactiveDrafts, setInactiveDrafts] = useState<ReadonlyMap<DraftKey, InactiveDraft>>(() => new Map(
+    recoveries.map(({ base, draft, context }) => {
+      const metadata = recoveredMetadata(base, draft);
+      return [draftKey(metadata), {
+        draft: metadata, definitions: context.definitions, scroll: { x: 0, y: 0 },
+        session: { draft, selection: undefined, inputs: {}, undoSteps: [], redoSteps: [] },
+      }];
+    }),
+  ));
   const [pending, setPending] = useState<string>();
   const [navigationError, setNavigationError] = useState<string>();
   const [canvasView, setCanvasView] = useState<CanvasView>();
@@ -115,32 +139,38 @@ export function useWorkspaceNavigation(
   async function captureActive() {
     const { scrollLeft = 0, scrollTop = 0 } = viewport.current ?? {};
     const session = await model.captureDraft();
-    return { draft: active, session, scroll: { x: scrollLeft, y: scrollTop } };
+    const { definitions } = model.getState();
+    return { draft: active, session, definitions, scroll: { x: scrollLeft, y: scrollTop } };
   }
 
   function activateDraft(next: DraftMetadata, previous: InactiveDraft) {
-    const keepPrevious = previous.draft.circuitId !== next.circuitId && draftIsDirty(previous.draft, previous.session.draft);
+    const previousKey = draftKey(previous.draft);
+    const nextKey = draftKey(next);
+    const keepPrevious = previousKey !== nextKey && draftIsDirty(previous.draft, previous.session.draft);
     setInactiveDrafts((current) => {
-      if (!keepPrevious && !current.has(next.circuitId)) return current;
+      if (!keepPrevious && !current.has(nextKey)) return current;
       const drafts = new Map(current);
-      if (keepPrevious) drafts.set(previous.draft.circuitId, previous);
-      drafts.delete(next.circuitId);
+      if (keepPrevious) drafts.set(previousKey, previous);
+      drafts.delete(nextKey);
       return drafts;
     });
     setActive(next);
   }
 
-  async function openFromCircuits(client: CompanionClient, { id, openLatest = false, missing = false }: DraftTarget) {
+  async function openFromCircuits(client: CompanionClient | undefined, { key, openLatest = false, missing = false }: DraftTarget) {
     const previous = await captureActive();
-    const retained = openLatest ? undefined : id === active.circuitId
+    const retained = openLatest ? undefined : key === draftKey(active)
       ? (draftIsDirty(active, previous.session.draft) ? previous : undefined)
-      : inactiveDrafts.get(id);
+      : inactiveDrafts.get(key);
     if (retained) {
-      await changeDraft(() => model.reopenDraft(retained.session, client.resolveSubcircuits, id));
+      const { conflict, circuitId } = retained.draft;
+      const resolve = client && (!conflict || conflict.workspaceId === client.workspaceId)
+        ? client.resolveSubcircuits : async () => retained.definitions;
+      await changeDraft(() => model.reopenDraft(retained.session, resolve, circuitId));
       activateDraft(missing ? detachSavedCircuit(retained.draft) : retained.draft, previous);
     } else {
-      if (id === undefined) return;
-      const entry = await client.openResolved(id);
+      if (!client || typeof key !== "string") return;
+      const entry = await client.openResolved(key);
       const { draft, context } = openedCircuit(entry);
       await changeDraft(() => model.openDraft(draft, context));
       if (openLatest && active.conflict) clearConflictingDraft(active.conflict);
@@ -212,7 +242,7 @@ export function useWorkspaceNavigation(
   }
 
   return {
-    companion, setCompanion, active, setActive, saved: active.saved, changingDraft, navigating,
+    companion, setCompanion, workspaceId, active, setActive, saved: active.saved, changingDraft, navigating,
     isActiveDirty, inactiveDrafts,
     openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, navigationError,
     parentName: parent && (parent.draft.saved?.name ?? parent.draft.conflict?.name ?? "Untitled circuit"),

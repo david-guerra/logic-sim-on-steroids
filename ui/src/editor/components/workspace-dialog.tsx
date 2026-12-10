@@ -8,14 +8,13 @@ import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }) {
-  const { model, recoveredBase, workspace } = useEditorView();
-  const { companion, setCompanion, active, setActive, inactiveDrafts, changingDraft } = workspace;
+  const { model, workspace } = useEditorView();
+  const { companion, setCompanion, workspaceId, active, setActive, inactiveDrafts, changingDraft } = workspace;
   const { saved, name, conflict, recoveryStored } = active;
   const hasComponents = useEditor((state) => state.draft.netlist.components.length > 0);
   const activeIsDirty = useSyncExternalStore(model.subscribe, workspace.isActiveDirty);
   const hasUnsavedChanges = activeIsDirty || inactiveDrafts.size > 0;
   const dialog = useRef<HTMLDialogElement>(null);
-  const workspaceId = useRef(recoveredBase?.workspaceId);
   const [pairingCode, setPairingCode] = useState("");
   const [circuits, setCircuits] = useState<SavedCircuitSummary[]>([]);
   const [openingLatest, setOpeningLatest] = useState(false);
@@ -132,15 +131,14 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
   }
 
   function open(target: DraftTarget) {
-    if (!companion) return;
     void perform(async () => {
       await workspace.openFromCircuits(companion, target);
       dialog.current?.close();
     });
   }
 
-  const draftsWithoutSavedRow = Array.from(inactiveDrafts.values(), ({ draft }) => draft)
-    .filter(({ circuitId }) => !circuits.some(({ id }) => id === circuitId));
+  const draftsWithoutSavedRow = Array.from(inactiveDrafts)
+    .filter(([, { draft }]) => (companion || draft.conflict) && !circuits.some(({ id }) => id === draft.circuitId));
 
   return (
     <>
@@ -166,10 +164,15 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
         {conflict ? (
           <div className="mb-4 grid gap-2 rounded-md border p-3">
             <p id={feedback?.kind === "error" ? undefined : "workspace-error"} role="status" className="break-words">
-              Save conflict. {conflict.name} changed in the workspace. {recoveryStored
+              Save conflict. {conflict.workspaceId
+                ? `${conflict.name} changed in the workspace.`
+                : `The original workspace for ${conflict.name} could not be verified.`} {recoveryStored
                 ? "Your draft stays in this tab when you reload."
                 : "Keep this tab open to retain your current draft."}
             </p>
+            {!conflict.workspaceId && !companion && (
+              <p>Pair with the updated companion to save this draft as a new circuit.</p>
+            )}
             {latest ? (
               <Button variant="outline" size="sm" className="justify-self-start" disabled={busy} onClick={() => setOpeningLatest(true)}>
                 Open latest saved revision
@@ -182,7 +185,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
             {openingLatest && latest ? (
               <div className="mb-3 rounded-md border p-3">
                 <p className="mb-2">Opening the latest saved revision of {latest.name} discards this recovery draft.</p>
-                <Button size="sm" disabled={busy} onClick={() => open({ id: latest.id, openLatest: true })}>Discard and open</Button>
+                <Button size="sm" disabled={busy} onClick={() => open({ key: latest.id, openLatest: true })}>Discard and open</Button>
                 <Button size="sm" variant="ghost" disabled={busy} autoFocus onClick={() => setOpeningLatest(false)}>Keep editing</Button>
               </div>
             ) : null}
@@ -211,38 +214,26 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
               {circuits.length === 0 ? <p className="mt-2 text-muted-foreground">No saved circuits yet.</p> : (
                 <ul className="mt-2 grid gap-1">
                   {circuits.map(({ id, name }) => {
+                    const draftConflict = id === active.circuitId ? conflict : inactiveDrafts.get(id)?.draft.conflict;
                     const dirty = (id === active.circuitId && activeIsDirty) || inactiveDrafts.has(id);
                     return (
                       <li key={id} className="flex items-center gap-2">
                         <Button
                           variant="outline" className="h-auto w-full justify-start whitespace-normal break-all text-left"
-                          data-circuit-id={id} disabled={busy} onClick={() => open({ id })}
+                          data-circuit-id={id} disabled={busy} onClick={() => open({ key: id })}
                           aria-describedby={dirty ? `draft-${id}` : undefined}
                         >
                           Open {name}
                         </Button>
-                        {dirty && <span id={`draft-${id}`} className="shrink-0 text-xs text-muted-foreground">Unsaved changes</span>}
+                        {dirty && <span id={`draft-${id}`} className="shrink-0 text-xs text-muted-foreground">
+                          {draftConflict ? "Save conflict" : "Unsaved changes"}
+                        </span>}
                       </li>
                     );
                   })}
                 </ul>
               )}
             </section>
-            {draftsWithoutSavedRow.length > 0 && (
-              <section aria-labelledby="unsaved-drafts-title" className="mt-4 border-t pt-4">
-                <h3 id="unsaved-drafts-title" className="font-semibold">Unsaved drafts</h3>
-                <ul className="mt-2 grid gap-1">
-                  {draftsWithoutSavedRow.map(({ circuitId, saved, conflict, name }) => (
-                    <li key={circuitId ?? "untitled"}>
-                      <Button variant="outline" className="h-auto w-full justify-start whitespace-normal break-all text-left"
-                        disabled={busy} onClick={() => open({ id: circuitId, missing: true })}>
-                        Open {saved?.name ?? conflict?.name ?? (name || "Untitled circuit")}
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
             <Button id="workspace-disconnect" className="mt-3" variant="ghost" size="sm" disabled={busy} onClick={() => {
               setCompanion(undefined);
               setCircuits([]);
@@ -280,6 +271,23 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
               {busy ? "Connecting…" : "Connect"}
             </Button>
           </form>
+        )}
+        {draftsWithoutSavedRow.length > 0 && !switchTarget && (
+          <section aria-labelledby="unsaved-drafts-title" className="mt-4 border-t pt-4">
+            <h3 id="unsaved-drafts-title" className="font-semibold">Unsaved drafts</h3>
+            <ul className="mt-2 grid gap-1">
+              {draftsWithoutSavedRow.map(([key, { draft }]) => (
+                <li key={typeof key === "string" ? key : draft.conflict ? "unverified" : "untitled"}>
+                  <Button variant="outline" className="h-auto w-full justify-start whitespace-normal break-all text-left"
+                    disabled={busy} onClick={() => open({ key, missing: Boolean(companion) })}>
+                    {draft.conflict
+                      ? `Open recovery draft for ${draft.conflict.name}`
+                      : `Open ${draft.saved?.name ?? (draft.name || "Untitled circuit")}`}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         {feedback ? (
           <p
