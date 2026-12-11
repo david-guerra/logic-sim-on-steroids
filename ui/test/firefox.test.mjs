@@ -1837,6 +1837,12 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
     await setValue("A", "Value", word);
     await driver.wait(async () => await value("Result") === word, 5000, `output should be ${word}`);
     assert.deepEqual(await namedOutputs(driver), { Result: word, scalar: "X" });
+    const line = await find(`${wireElement("Result", "in")} .wire-line`);
+    const { stroke, strokeDasharray } = await driver.executeScript(
+      "const style = getComputedStyle(arguments[0]); return { stroke: style.stroke, strokeDasharray: style.strokeDasharray };", line,
+    );
+    assert.notEqual(stroke, "none", `the bus carrying ${word} should have a visible stroke`);
+    assert.equal(strokeDasharray !== "none", word.includes("X"), `the bus carrying ${word} should dash only for unknown bits`);
   }
   await setValue("A", "Value", "101");
   assert.equal(await value("Result"), "10X0");
