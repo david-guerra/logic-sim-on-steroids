@@ -28,14 +28,31 @@ async function openFirefox(t, { browserZoom = false } = {}) {
   return driver;
 }
 
-async function servePages(t) {
+async function servePages(t, { editorScript } = {}) {
   const pages = new Map(await Promise.all(["index.html", "editor.html"].map(async (name) => [
     prefix + name,
     await readFile(new URL(name, site), "utf8"),
   ])));
+  if (editorScript) {
+    const path = `${prefix}editor.html`;
+    pages.set(path, pages.get(path).replace("<head>", `<head><script>${editorScript}</script>`));
+  }
   pages.set(prefix, pages.get(`${prefix}index.html`));
-  const server = createServer((request, response) => {
-    const html = pages.get(request.url);
+  const downloads = new Set(["logic-sim-on-steroids.tgz", "logic-sim-on-steroids.mcpb"]);
+  const server = createServer(async (request, response) => {
+    const pathname = new URL(request.url, "http://localhost").pathname;
+    const download = pathname.startsWith(prefix) ? pathname.slice(prefix.length) : undefined;
+    if (downloads.has(download)) {
+      try {
+        const content = await readFile(new URL(download, site));
+        response.writeHead(200, { "content-type": "application/octet-stream" });
+        response.end(content);
+      } catch {
+        response.writeHead(404).end();
+      }
+      return;
+    }
+    const html = pages.get(pathname);
     response.writeHead(html ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
     response.end(html);
   });
@@ -44,19 +61,19 @@ async function servePages(t) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}) {
+async function openEditor(t, { fromSetupPage = false, browserZoom = false, example = false } = {}) {
   const url = await servePages(t);
   const driver = await openFirefox(t, { browserZoom });
   if (fromSetupPage) {
     await driver.get(url);
-    await driver.findElement(By.linkText("Open circuit editor")).click();
+    await driver.findElement(By.linkText("Open blank editor")).click();
   } else {
-    await driver.get(`${url}editor.html`);
+    await driver.get(`${url}editor.html${example ? "?example=half-adder" : ""}`);
   }
   const find = (selector) => driver.findElement(By.css(selector));
   const findAll = (selector) => driver.findElements(By.css(selector));
   const click = async (selector) => (await find(selector)).click();
-  const board = await find("#circuit");
+  const board = await driver.wait(until.elementLocated(By.id("circuit")), 5000);
   // Converts canvas coordinates to viewport coordinates for pointer actions.
   const point = async (x, y) => driver.executeScript(`
     const svg = arguments[0];
@@ -96,6 +113,256 @@ const namedOutputs = (driver) => driver.executeScript(`
     row.querySelector('dt').textContent, row.querySelector('dd').textContent,
   ]));
 `);
+
+test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, type, chord } = await openEditor(t, { example: true });
+  const expectOutputs = (Sum, Carry) => driver.wait(async () => {
+    const values = await namedOutputs(driver);
+    return values.Sum === Sum && values.Carry === Carry;
+  }, 3000, `expected Sum ${Sum} and Carry ${Carry}`);
+  const warnsBeforeLeaving = () => driver.executeScript(`
+    return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  `);
+  await expectOutputs("0", "0");
+  assert.match(await (await find("#named-outputs")).getText(), /Turn on A and B/);
+  for (const [input, sum, carry] of [["A", "1", "0"], ["B", "0", "1"], ["A", "1", "0"]]) {
+    await click(`[data-component="${input}"] .switch-track`);
+    await expectOutputs(sum, carry);
+  }
+  assert.equal(await warnsBeforeLeaving(), false, "live input changes leave the example clean");
+
+  const wire = await find(wireElement("Sum", "in"));
+  await driver.executeScript("arguments[0].focus()", wire);
+  await type(Key.ENTER, Key.DELETE);
+  await expectOutputs("X", "0");
+  assert.deepEqual(await driver.executeScript(`
+    return [...document.querySelectorAll('#named-outputs .signal-unknown')].map(bit => bit.textContent);
+  `), ["X"]);
+  assert.doesNotMatch(await (await find("#named-outputs")).getText(), /Turn on A and B/);
+  assert.equal(await warnsBeforeLeaving(), true, "editing a circuit marks the example draft dirty");
+  const modifier = process.platform === "darwin" ? Key.COMMAND : Key.CONTROL;
+  await chord("z", modifier);
+  await expectOutputs("1", "0");
+  await driver.navigate().refresh();
+  await expectOutputs("0", "0");
+});
+
+test("Firefox loads the half adder from a pristine blank editor", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll, click, type, chord } = await openEditor(t);
+  await (await find("#try-half-adder")).sendKeys(Key.ENTER);
+  await driver.wait(() => driver.executeScript(`
+    return document.activeElement.matches('[data-component="A"] .input-switch');
+  `), 5000, "opening the example should focus input A");
+  await type(Key.SPACE);
+  await driver.wait(async () => (await namedOutputs(driver)).Sum === "1", 5000);
+
+  await driver.navigate().refresh();
+  await click("#empty-board button:first-of-type");
+  await click('#component-picker [data-place="INPUT"]');
+  await type(Key.ENTER);
+  const handle = await find('[data-component="A"] .component-handle');
+  await driver.executeScript("arguments[0].focus()", handle);
+  await type(Key.ENTER, Key.DELETE);
+  await driver.wait(until.stalenessOf(handle), 5000);
+  assert.equal((await findAll("#try-half-adder")).length, 0, "a dirty empty draft keeps its edit history");
+  const modifier = process.platform === "darwin" ? Key.COMMAND : Key.CONTROL;
+  await chord("z", modifier);
+  const restored = await driver.wait(until.elementLocated(By.css('[data-component="A"]')), 5000);
+  await chord("z", modifier);
+  await driver.wait(until.stalenessOf(restored), 5000);
+  assert.equal((await findAll("#try-half-adder")).length, 0, "an empty draft with redo history keeps its edit history");
+  await chord("z", modifier, Key.SHIFT);
+  await driver.wait(until.elementLocated(By.css('[data-component="A"]')), 5000);
+});
+
+test("Firefox shows a blank editor after half-adder example load fails", { timeout: 45_000 }, async (t) => {
+  const url = await servePages(t, { editorScript: `
+    const postMessageToWorker = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(request, ...args) {
+      if (request.method !== 'load') return postMessageToWorker.call(this, request, ...args);
+      Worker.prototype.postMessage = postMessageToWorker;
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+        data: { id: request.id, error: 'Could not load the test circuit.' }
+      })));
+    };
+  ` });
+  const driver = await openFirefox(t);
+  await driver.get(`${url}editor.html?example=half-adder`);
+  const alert = await driver.wait(until.elementLocated(By.css('#subcircuit-navigation [role="alert"]')), 5000);
+  assert.match(await alert.getText(), /Could not load the test circuit/);
+  assert.equal((await driver.findElements(By.css("[data-component]"))).length, 0);
+  await (await driver.findElement(By.id("workspace-toggle"))).click();
+  assert.equal(await (await driver.findElement(By.id("workspace-dialog"))).isDisplayed(), true);
+  await (await driver.findElement(By.id("workspace-close"))).click();
+  await (await driver.findElement(By.id("try-half-adder"))).click();
+  await driver.wait(async () => (await namedOutputs(driver)).Sum === "0", 5000);
+});
+
+test("Firefox retains conflict recoveries behind an explicit half-adder launch", { timeout: 45_000 }, async (t) => {
+  const url = await servePages(t);
+  const driver = await openFirefox(t);
+  await driver.get(`${url}editor.html`);
+  const workspaceId = randomUUID();
+  const recoveries = ["OriginalA", "OriginalB"].map((name) => ({
+    base: { name, id: randomUUID(), revision: randomUUID(), workspaceId },
+    netlist: { components: [{ id: name, type: "INPUT", initial: 1 }], wires: [] },
+    positions: { [name]: { x: 120, y: 120 } },
+  }));
+  await driver.executeScript(`
+    for (const draft of arguments[0]) {
+      const { workspaceId, id, revision } = draft.base;
+      sessionStorage.setItem('logic-sim-conflicting-draft-v2:' + JSON.stringify([workspaceId, id, revision]), JSON.stringify(draft));
+    }
+  `, recoveries);
+  await driver.get(`${url}editor.html?example=half-adder`);
+  await driver.wait(async () => (await namedOutputs(driver)).Sum === "0", 5000);
+  for (const { base: { name } } of recoveries) {
+    await (await driver.findElement(By.id("workspace-toggle"))).click();
+    await (await driver.findElement(By.xpath(`//button[text()="Open recovery draft for ${name}"]`))).click();
+    await driver.wait(until.elementLocated(By.css(`[data-component="${name}"]`)), 5000);
+  }
+  await driver.get(`${url}editor.html`);
+  await driver.wait(until.elementLocated(By.css('[data-component="OriginalA"], [data-component="OriginalB"]')), 5000);
+  assert.deepEqual(await namedOutputs(driver), {});
+});
+
+test("Firefox starts the first-run flow from the home page at a narrow width", { timeout: 45_000 }, async (t) => {
+  const url = await servePages(t);
+  const driver = await openFirefox(t);
+  await driver.get(url);
+  const files = await driver.executeAsyncScript(`
+    const finish = arguments[arguments.length - 1];
+    const urls = [...new Set([...document.querySelectorAll('a[download]')].map(link => link.href))];
+    Promise.all(urls.map(async url => {
+      const response = await fetch(url);
+      return { file: url.split('/').pop(), available: response.ok && (await response.arrayBuffer()).byteLength > 0 };
+    })).then(finish, error => finish(String(error)));
+  `);
+  assert.deepEqual(files.map(({ file, available }) => [file, available]).sort(), [
+    ["logic-sim-on-steroids.mcpb", true], ["logic-sim-on-steroids.tgz", true],
+  ]);
+  await (await driver.findElement(By.linkText("Try a half adder"))).click();
+  await driver.wait(async () => (await namedOutputs(driver))?.Sum === "0", 5000);
+  await driver.get(url);
+  await driver.executeScript(`
+    const frame = document.createElement('iframe');
+    frame.id = 'narrow-preview';
+    frame.width = 390;
+    frame.height = 760;
+    frame.style.border = '0';
+    frame.src = location.href;
+    document.body.prepend(frame);
+  `);
+  await driver.switchTo().frame(await driver.findElement(By.id("narrow-preview")));
+  const example = await driver.wait(until.elementLocated(By.linkText("Try a half adder")), 5000);
+  assert.ok(await (await driver.findElement(By.linkText("Open blank editor"))).isDisplayed());
+  for (const guide of ["save-circuits", "mcp-setup"]) {
+    assert.ok(await (await driver.findElement(By.css(`a[href="#${guide}"]`))).isDisplayed());
+    assert.ok(await (await driver.findElement(By.id(guide))).isDisplayed());
+  }
+  assert.equal(await driver.executeScript("return innerWidth"), 390);
+  assert.equal(await driver.executeScript("return document.documentElement.scrollWidth === document.documentElement.clientWidth"), true);
+  await example.sendKeys(Key.ENTER);
+  await driver.wait(async () => (await namedOutputs(driver))?.Sum === "0", 5000);
+  const inView = await driver.executeScript(`
+    return ['[data-component="A"] .switch-track', '[data-component="B"] .switch-track', '#named-outputs']
+      .every(selector => {
+        const { left, right, top, bottom } = document.querySelector(selector).getBoundingClientRect();
+        return left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+      });
+  `);
+  assert.equal(inView, true, "both switches and the output report fit the initial viewport");
+  for (const id of ["A", "B"]) await (await driver.findElement(By.css(`[data-component="${id}"] .switch-track`))).click();
+  await driver.wait(async () => (await namedOutputs(driver)).Carry === "1", 5000);
+  assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "1" });
+});
+
+test("Firefox saves an edited example after consulting setup", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, type } = await openEditor(t, { example: true });
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-first-save-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const existing = {
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 120 } },
+  };
+  await writeFile(join(workspace, "existing.json"), JSON.stringify(existing));
+  const code = await startCompanion(t, workspace);
+  const position = async () => (await find('[data-component="A"]')).getAttribute("transform");
+  const before = await position();
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+  await type(Key.ENTER, Key.ARROW_DOWN);
+  const moved = await position();
+  assert.notEqual(moved, before);
+  await click('[data-component="A"] .switch-track');
+  await click("#workspace-toggle");
+
+  const editorTab = await driver.getWindowHandle();
+  const guideLink = await find('#workspace-dialog a[href$="#save-circuits"]');
+  assert.match(await guideLink.getText(), /opens in a new tab/);
+  await guideLink.click();
+  const guideTab = await driver.wait(async () => (await driver.getAllWindowHandles()).find((id) => id !== editorTab), 5000);
+  await driver.switchTo().window(guideTab);
+  await driver.wait(until.urlContains("#save-circuits"), 5000);
+  await click('[data-copy="companion-command"]');
+  const copyStatus = await find("#save-circuits [role=status]");
+  await driver.wait(async () => /Copied|Text selected/.test(await copyStatus.getText()), 5000);
+  await driver.close();
+  await driver.switchTo().window(editorTab);
+  assert.equal(await position(), moved);
+
+  const expectError = async (reason) => {
+    const error = await driver.wait(until.elementLocated(By.css("#workspace-error[role=alert]")), 5000);
+    assert.match(await error.getText(), reason);
+    assert.ok((await error.getAttribute("class")).split(" ").includes("report-error"));
+  };
+  const pairingCode = await find("#pairing-code");
+  await pairingCode.sendKeys("wrong-code");
+  await click("#workspace-connect");
+  await expectError(/pairing code printed by the running companion/);
+  await pairingCode.clear();
+  await pairingCode.sendKeys(code);
+  await click("#workspace-connect");
+  const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await name.sendKeys("existing");
+  await click("#workspace-save");
+  await expectError(/name is already in use/);
+  assert.deepEqual(JSON.parse(await readFile(join(workspace, "existing.json"), "utf8")), existing);
+  await name.clear();
+  await name.sendKeys("first-half-adder");
+  await click("#workspace-save");
+  await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  const saved = JSON.parse(await readFile(join(workspace, "first-half-adder.json"), "utf8"));
+  assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "INPUT").map(({ initial }) => initial), [0, 0]);
+  await click(`#workspace-dialog [data-circuit-id="${saved.id}"]`);
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await position(), moved);
+  assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "0" });
+});
+
+test("Firefox highlights only unknown bits of a bus output report", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, point, type, drawWire } = await openEditor(t);
+  for (const [kind, name, x] of [["BUS_INPUT", "A", 155], ["BUS_OUTPUT", "Result", 600]]) {
+    await driver.actions().move(await point(x, 150)).doubleClick().perform();
+    await (await find('#picker-bus-width option[value="8"]')).click();
+    await click(`#component-picker [data-place="${kind}"]`);
+    await type(name, Key.ENTER);
+  }
+  await drawWire("A", "Result", "in");
+  await click('[data-component="A"] .component-handle');
+  const input = await driver.findElement(By.xpath('//*[@id="selection-actions"]//label[normalize-space(.)="Value"]/input'));
+  await driver.executeScript("arguments[0].focus(); arguments[0].select()", input);
+  await input.sendKeys("10X001X0", Key.ENTER);
+  await driver.wait(async () => (await namedOutputs(driver)).Result === "10X001X0", 5000);
+  const unknown = await driver.executeScript(`
+    const value = document.querySelector('#named-outputs dd');
+    return [...value.querySelectorAll('.signal-unknown')].map(bit => ({
+      text: bit.textContent,
+      highlighted: getComputedStyle(bit).color !== getComputedStyle(value).color,
+    }));
+  `);
+  assert.deepEqual(unknown, [{ text: "X", highlighted: true }, { text: "X", highlighted: true }]);
+});
 
 test("the picker places components near the pointer and names them on the canvas", { timeout: 90_000 }, async (t) => {
   const { driver, find, findAll, click, point, centerOf, distance, type } = await openEditor(t);
@@ -463,7 +730,7 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   assert.equal((await findAll("[data-wire-to]")).length, 3);
   assert.equal(await value("A"), "1");
   await driver.findElement(By.linkText("Setup")).click();
-  await driver.findElement(By.linkText("Open circuit editor"));
+  await driver.findElement(By.linkText("Open blank editor"));
 });
 
 test("Firefox places a saved full adder and simulates its named pins", { timeout: 90_000 }, async (t) => {
@@ -930,6 +1197,7 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
     }
   };
   await expectStatus(`missing saved circuit "${childId}" for subcircuit buffer`);
+  assert.match(await (await find("#status .report-error[role=alert]")).getText(), /Simulation paused/);
   await checkVisibleRoutes();
   assert.equal(await value("result"), "X");
   const outputs = await find("#named-outputs");

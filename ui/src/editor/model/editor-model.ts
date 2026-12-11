@@ -58,7 +58,8 @@ export interface Notice {
 }
 
 /** Where keyboard focus should go after a command, such as onto the wire just connected. */
-export type FocusTarget = { kind: "canvas" } | { kind: "component"; id: string } | { kind: "wire"; wire: AuthoringWire };
+export type FocusTarget = { kind: "canvas" } | { kind: "component"; id: string } | { kind: "input"; id: string }
+  | { kind: "wire"; wire: AuthoringWire };
 
 export interface DefinitionContext {
   definitions: Definitions;
@@ -157,6 +158,7 @@ export interface EditorModel {
   returnToParent(resolve: ResolveSubcircuits, savedParentId?: string): Promise<void>;
   /** Returns keyboard focus to the selected item or the canvas. */
   focusSelection(): void;
+  focusInput(id: string): void;
   /** Resolves the latest definitions for the draft and its edit history. */
   refreshSubcircuits(resolve: ResolveSubcircuits, rootId?: string): Promise<void>;
   /**
@@ -822,6 +824,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     focusSelection() {
       focus(state.selection ?? { kind: "canvas" });
+    },
+    focusInput(id) {
+      focus({ kind: "input", id });
     },
     async refreshSubcircuits(resolve, rootId) {
       const request = ++refreshRequests;

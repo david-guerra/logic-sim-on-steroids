@@ -122,6 +122,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
       setActive({
         circuitId: current.id, baseline: draft, saved: { ...current, workspaceId: companion.workspaceId },
         name: "", recoveryStored: false, placements: updating ? active.placements : undefined,
+        exampleNetlist: active.exampleNetlist,
       });
       setOpeningLatest(false);
       setCircuits((list) => [...list.filter(({ id }) => id !== current.id), current]
@@ -163,7 +164,7 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
         </div>
         {conflict ? (
           <div className="mb-4 grid gap-2 rounded-md border p-3">
-            <p id={feedback?.kind === "error" ? undefined : "workspace-error"} role="status" className="break-words">
+            <p id={feedback?.kind === "error" ? undefined : "workspace-error"} role="alert" className="report-error break-words">
               Save conflict. {conflict.workspaceId
                 ? `${conflict.name} changed in the workspace.`
                 : `The original workspace for ${conflict.name} could not be verified.`} {recoveryStored
@@ -261,8 +262,9 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
         ) : (
           <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); connect(); }}>
             <p className="text-muted-foreground">
-              <a href="./index.html" className="underline underline-offset-2">Set up the local companion</a> and paste its
-              pairing code. Allow Firefox to access device apps and services if prompted.
+              <a href="./index.html#save-circuits" target="_blank" rel="noopener" className="underline underline-offset-2">
+                Save circuits to a folder (opens in a new tab)
+              </a>. Paste the pairing code from your terminal. Allow Firefox to access device apps and services if prompted.
             </p>
             <label htmlFor="pairing-code">Pairing code</label>
             <Input id="pairing-code" type="password" autoComplete="off" disabled={busy} value={pairingCode}
@@ -292,7 +294,8 @@ export function WorkspaceDialog({ buttonClassName }: { buttonClassName: string }
         {feedback ? (
           <p
             id={feedback.kind === "error" ? "workspace-error" : "workspace-status"}
-            role={feedback.kind === "error" ? "alert" : "status"} className="mt-3"
+            role={feedback.kind === "error" ? "alert" : "status"}
+            className={feedback.kind === "error" ? "report-error mt-3 break-words" : "mt-3"}
           >
             {feedback.message}
           </p>

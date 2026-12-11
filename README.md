@@ -23,7 +23,9 @@ npm run build:mcpb
 
 ## Browser editor
 
-Select **Open circuit editor** on the Pages site, or build it with `npm run build:site` and open `dist/site/index.html`. Double-click or right-click the canvas to open the component picker at the pointer, then choose a component. It lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
+Select **Try a half adder** on the Pages site to open an editable example. Turn on both inputs to see `Sum = 0` and `Carry = 1`. Choose **Open blank editor** to start from scratch. To run the site locally, build it with `npm run build:site` and open `dist/site/index.html`.
+
+Select **Add component**, or double-click or right-click the canvas to open the component picker at the pointer. The component lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
 
 To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle its live value. New inputs start at `0` and new flip-flops at `X`. Select an INPUT or DFF to set its declared **Initial signal** to `0`, `1`, or `X`.
 
@@ -39,7 +41,7 @@ For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial sig
 
 ### Save and reopen a circuit
 
-1. Download the npm package from the [editor setup page](https://david-guerra.github.io/logic-sim-on-steroids/) or build it with `npm run build:site`. Choose an existing folder for the circuit workspace and start the companion.
+1. Download the npm package from [Save circuits to a folder](https://david-guerra.github.io/logic-sim-on-steroids/#save-circuits) or build it with `npm run build:site`. Choose an existing folder for the circuit workspace and start the companion.
 
    ```sh
    npx --yes "--package=/absolute/path/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "/absolute/path/to/circuits"
@@ -110,7 +112,7 @@ The interactive view requires a client that mounts MCP Apps and permits WebAssem
 
 ### npx, editor setup, and GitHub Pages
 
-Build the setup site, browser editor, and downloads with `npm run build:site`. Open `dist/site/index.html` for Cursor and VS Code configurations and the Claude Code command. To publish from this repository, select **GitHub Actions** as the source in **Settings → Pages**. The Pages workflow builds and publishes `dist/site/` from `main`.
+Build the home page, browser editor, and downloads with `npm run build:site`. Open `dist/site/index.html` and select **Use with an MCP client** for client-specific setup. To publish from this repository, select **GitHub Actions** as the source in **Settings → Pages**. The Pages workflow builds and publishes `dist/site/` from `main`.
 
 The npx entry point can run from the built tarball without a registry publish.
 

@@ -1,16 +1,23 @@
+import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { useEditor } from "./editor-context";
+import { pristineBlankDraft } from "../workspace/use-workspace-navigation";
+import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 
 export function EmptyBoard() {
+  const view = useEditorView();
+  const canTryExample = view.workspace.canOpenHalfAdder(useEditor(pristineBlankDraft));
   const empty = useEditor((state) => state.draft.netlist.components.length === 0 && state.interaction.kind !== "picking");
   return (
     <div
       id="empty-board" hidden={!empty}
-      className="pointer-events-none absolute inset-0 grid place-content-center text-center leading-[1.8] text-muted-foreground"
+      className="pointer-events-none absolute inset-0 grid place-content-center gap-3 p-4 text-center text-muted-foreground"
     >
-      <p className="m-0">
-        Double-click anywhere to add a component.<br />You can also right-click or press <Kbd>A</Kbd>.
-      </p>
+      <div className="flex flex-wrap justify-center gap-2">
+        <Button type="button" className="pointer-events-auto" onClick={() => openPickerHere(view)}>Add component</Button>
+        {canTryExample && <Button id="try-half-adder" type="button" variant="outline" className="pointer-events-auto"
+          onClick={view.workspace.openHalfAdder}>Try a half adder</Button>}
+      </div>
+      <p className="m-0">Double-click the canvas or press <Kbd>A</Kbd> to add a component.</p>
     </div>
   );
 }
