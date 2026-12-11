@@ -19,6 +19,8 @@
   --high: var(--ink-strong);
   --low: var(--muted);
   --unknown: var(--faint);
+  --unknown-text: #895000;
+  --error-text: #a61b1b;
   --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 8px 24px rgb(0 0 0 / .08);
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
@@ -36,6 +38,8 @@
     --chrome: #141414;
     --hover: #1f1f1f;
     --grid: #232323;
+    --unknown-text: #ffc16a;
+    --error-text: #ff9a94;
     --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 8px 24px rgb(0 0 0 / .45);
   }
 }
@@ -84,6 +88,9 @@
   background-image: radial-gradient(var(--grid) 1px, transparent 1.2px);
   background-size: 24px 24px;
 }
+
+.signal-unknown { color: var(--unknown-text); }
+.report-error { color: var(--error-text); }
 
 /* Each signal level's tone, for the canvas and the legend alike. Line weight and dashes carry the level too. */
 [data-level="0"] { --signal: var(--low); }

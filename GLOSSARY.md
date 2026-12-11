@@ -41,6 +41,10 @@ A committed version of a saved circuit.
 
 The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision.
 
+**Example circuit**
+
+A circuit provided with the editor to demonstrate how it works. Opening it starts a fresh browser draft that can be edited and saved as a new circuit.
+
 **Save conflict**
 
 A proposed change based on a saved revision that has since been replaced.

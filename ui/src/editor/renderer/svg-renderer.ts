@@ -387,6 +387,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     focus(target: FocusTarget) {
       if (target.kind === "canvas") root.focus();
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
+      else if (target.kind === "input") partsById.get(target.id)?.toggle?.focus();
       else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();
     },
     dispose: () => visibility.disconnect(),

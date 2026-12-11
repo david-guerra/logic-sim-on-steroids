@@ -27,7 +27,7 @@ export function SubcircuitNavigation() {
           </p>}
         </>
       )}
-      {navigationError && <p role="alert">{navigationError}</p>}
+      {navigationError && <p role="alert" className="report-error [overflow-wrap:anywhere]">{navigationError}</p>}
     </section>
   );
 }

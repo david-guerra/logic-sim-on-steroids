@@ -79,15 +79,17 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
   }, [view, shortcutsOpen, setShortcutsOpen]);
 }
 
-export function EditorApp({ model, workspaceId, restored, recoveries }: {
+export function EditorApp({ model, workspaceId, restored, recoveries, initialExample = false, initialNavigationError }: {
   model: EditorModel;
   workspaceId?: string;
   restored?: RecoveredDraft;
   recoveries: RecoveredDraft[];
+  initialExample?: boolean;
+  initialNavigationError?: string;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries);
+  const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries, initialExample, initialNavigationError);
   const view: EditorView = { model, viewport, pointer, workspace };
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
@@ -104,15 +106,17 @@ export function EditorApp({ model, workspaceId, restored, recoveries }: {
           <OutputsPanel />
         </div>
         <ShortcutsPanel open={shortcutsOpen} />
-        <div ref={viewport} id="canvas-scroll" className="relative overflow-auto bg-background">
-          <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
-            <CircuitCanvas />
-            <EmptyBoard />
-            <ComponentPicker />
-            <SelectionActions />
-            <RenameField />
-            <CanvasHint />
+        <div className="relative min-h-0">
+          <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-auto bg-background">
+            <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
+              <CircuitCanvas />
+              <ComponentPicker />
+              <SelectionActions />
+              <RenameField />
+              <CanvasHint />
+            </div>
           </div>
+          <EmptyBoard />
         </div>
         <StatusBar />
       </main>
