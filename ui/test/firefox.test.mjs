@@ -80,6 +80,7 @@ async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}
     await driver.actions().move(await point(x, y)).doubleClick().perform();
     await click(`#component-picker [data-place="${kind}"]`);
     await type(...(id ? [id] : []), Key.ENTER);
+    await driver.wait(until.elementIsNotVisible(await find("#component-id")), 5000, `placed ${id || kind} should finish naming`);
   }
   const pinCenter = async (id, name) => centerOf(await find(pin(id, name)));
   const drawWire = async (source, target, input) => driver.actions()
@@ -98,7 +99,10 @@ const namedOutputs = (driver) => driver.executeScript(`
 
 test("the picker places components near the pointer and names them on the canvas", { timeout: 90_000 }, async (t) => {
   const { driver, find, findAll, click, point, centerOf, distance, type } = await openEditor(t);
-  const component = (id) => find(`[data-component="${id}"] .component-handle`);
+  const component = (id) => driver.wait(
+    until.elementLocated(By.css(`[data-component="${id}"] .component-handle`)), 5000,
+    `component ${id} should appear on the canvas`,
+  );
 
   const gateSpot = await point(380, 165);
   await driver.actions().move(gateSpot).doubleClick().perform();
@@ -1774,11 +1778,13 @@ async function openSharedEditor(t, sourceWorkspace, options) {
     await click("#workspace-toggle");
     await (await find("#pairing-code")).sendKeys(code);
     await click("#workspace-connect");
-    await driver.wait(until.elementIsVisible(await find("#workspace-save")), 5000, "paired workspace should be visible");
+    const saveButton = await driver.wait(until.elementLocated(By.id("workspace-save")), 5000, "workspace pairing should complete");
+    await driver.wait(until.elementIsVisible(saveButton), 5000, "paired workspace should be visible");
     await click("#workspace-close");
   };
   const save = async (name, { updating = false } = {}) => {
     await click("#workspace-toggle");
+    await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000, "load Circuits before saving");
     if (!updating) await (await find("#circuit-name")).sendKeys(name);
     await click("#workspace-save");
     const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
