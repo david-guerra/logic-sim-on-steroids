@@ -1,23 +1,12 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type RefObject } from "react";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import type { EditorModel, EditorState } from "../model/editor-model";
 import type { Point } from "../model/layout";
-import type { createCompanionClient } from "../workspace/companion-client";
-
-export type CompanionClient = ReturnType<typeof createCompanionClient>;
-
-export interface WorkspaceConnection {
-  companion: CompanionClient | undefined;
-  setCompanion: (client: CompanionClient | undefined) => void;
-  saved: SavedCircuitSummary | undefined;
-  setSaved: (saved: SavedCircuitSummary | undefined) => void;
-}
+import type { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
-  recoveredBase?: SavedCircuitSummary;
-  workspace: WorkspaceConnection;
+  workspace: ReturnType<typeof useWorkspaceNavigation>;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;
   /** Reports the pointer's last position over the canvas. The canvas sets it once it mounts. */

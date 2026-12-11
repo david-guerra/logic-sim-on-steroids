@@ -4,7 +4,7 @@ import { link, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { z } from "zod";
 import { usesBusFormat, type AuthoringCircuit, type Circuit, type ResolvedCircuit } from "../../engine/types";
-import type { CircuitDefinition, SavedCircuit, SavedCircuitEntry } from "./companion-protocol";
+import type { CircuitDefinition, ResolvedSavedCircuit, SavedCircuit, SavedCircuitEntry } from "./companion-protocol";
 
 export const MAX_CIRCUIT_BYTES = 256 * 1024;
 const uuid = z.uuid();
@@ -94,7 +94,7 @@ function hasStatefulParts(netlist: AuthoringCircuit) {
   return netlist.components.some(({ type }) => type === "CLOCK" || type === "DFF");
 }
 
-export function openWorkspace(directory: string, validators: {
+export function openWorkspace(directory: string, checkDirectory: () => Promise<void>, validators: {
   flat: (netlist: AuthoringCircuit) => void;
   resolved: (hierarchy: ResolvedCircuit) => void;
   inspect: (hierarchy: ResolvedCircuit) => string[];
@@ -155,6 +155,7 @@ export function openWorkspace(directory: string, validators: {
   }
 
   async function scan() {
+    await checkDirectory();
     const circuits: WorkspaceIndex = new Map();
     for (const entry of await readdir(directory, { withFileTypes: true })) {
       if (!entry.isFile()) continue;
@@ -189,6 +190,7 @@ export function openWorkspace(directory: string, validators: {
     const temporary = join(staging, "circuit.json");
     try {
       await writeFile(temporary, JSON.stringify(circuit) + "\n", { flag: "wx", mode: 0o600, flush: true });
+      await checkDirectory();
       if (creating) await link(temporary, target);
       else await rename(temporary, target);
     } catch (error) {
@@ -254,10 +256,14 @@ export function openWorkspace(directory: string, validators: {
       const { name, circuit } = find(await scan(), id);
       return { name, circuit };
     },
-    async readResolved(id: string) {
+    async readResolved(id: string): Promise<ResolvedSavedCircuit> {
       const circuits = await scan();
       const { name, circuit } = find(circuits, id);
-      return { name, circuit, definitions: resolveDefinitions(referencedIds(circuit.netlist), circuits, id) };
+      const placements = [...circuits.values()].flatMap(({ name: parentName, circuit: parent }) => {
+        const count = parent.netlist.components.filter((part) => part.type === "SUBCIRCUIT" && part.circuitId === id).length;
+        return count ? [{ parentId: parent.id, parentName, count }] : [];
+      }).sort((a, b) => a.parentName.localeCompare(b.parentName) || a.parentId.localeCompare(b.parentId));
+      return { name, circuit, definitions: resolveDefinitions(referencedIds(circuit.netlist), circuits, id), placements };
     },
     async resolveSubcircuits(body: unknown) {
       const { circuitIds, rootId } = definitionRequest.parse(body);

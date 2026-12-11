@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { startCompanion } from "./companion-process.mjs";
+import { launchCompanion, startCompanion } from "./companion-process.mjs";
 
 const url = "http://127.0.0.1:43167";
 
@@ -28,17 +28,81 @@ async function openWorkspace(t) {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-circuits-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
+  const { workspaceId } = await (await fetch(`${url}/workspace`, { headers: { authorization: `Bearer ${code}` } })).json();
   const request = (path, method = "GET", data, origin = "https://david-guerra.github.io") => fetch(url + path, {
     method,
     headers: {
       origin,
       authorization: `Bearer ${code}`,
-      ...(data && { "content-type": "application/json" }),
+      ...(data && { "content-type": "application/json", "x-logic-sim-workspace": workspaceId }),
     },
     body: data && JSON.stringify(data),
   });
   return { workspace, request };
 }
+
+test("workspace identity survives restart and rejects a browser save to a copied workspace", { timeout: 15_000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "logic-sim-workspace-identity-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const workspace = join(directory, "original");
+  const copy = join(directory, "copy");
+  await mkdir(workspace);
+  let companion = await launchCompanion(t, workspace);
+  const request = (path, method = "GET", data, workspaceId) => fetch(url + path, {
+    method,
+    headers: {
+      origin: "https://david-guerra.github.io",
+      authorization: `Bearer ${companion.code}`,
+      ...(data && { "content-type": "application/json" }),
+      ...(workspaceId && { "x-logic-sim-workspace": workspaceId }),
+    },
+    body: data && JSON.stringify(data),
+  });
+  const identify = async () => {
+    const response = await request("/workspace");
+    assert.equal(response.status, 200);
+    const { workspaceId } = await response.json();
+    assert.equal(typeof workspaceId, "string");
+    assert.ok(workspaceId && !workspaceId.includes(workspace));
+    return workspaceId;
+  };
+  assert.equal((await fetch(`${url}/workspace`)).status, 401);
+  const originalId = await identify();
+  const created = await request("/circuits", "POST", { name: "half-adder", netlist: halfAdder, positions }, originalId);
+  assert.equal(created.status, 201);
+  const original = await created.json();
+  const path = `/circuits/${original.circuit.id}`;
+  const draft = { netlist: halfAdder, positions, baseRevision: original.circuit.revision };
+
+  await companion.stop();
+  await cp(workspace, copy, { recursive: true });
+  companion = await launchCompanion(t, workspace);
+  assert.equal(await identify(), originalId);
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  const copyId = await identify();
+  assert.notEqual(copyId, originalId);
+  assert.deepEqual(await (await request(path)).json(), original);
+  const rejected = await request(path, "PUT", draft, originalId);
+  assert.equal(rejected.status, 409);
+  assert.match((await rejected.json()).error, /different circuit workspace/);
+  assert.equal((await request(path, "PUT", draft)).status, 400);
+  assert.deepEqual(await (await request(path)).json(), original);
+  assert.equal((await request(path, "PUT", draft, copyId)).status, 200);
+
+  // Replacing the directory on disk must not let a running companion write under its old identity.
+  const moved = join(directory, "moved");
+  await rename(copy, moved);
+  await cp(workspace, copy, { recursive: true });
+  const replacementSave = await request(path, "PUT", draft, copyId);
+  assert.equal(replacementSave.status, 409);
+  assert.match((await replacementSave.json()).error, /restart the companion/i);
+  assert.equal((await request("/workspace")).status, 409);
+  assert.deepEqual(JSON.parse(await readFile(join(copy, "half-adder.json"), "utf8")), original.circuit);
+  await companion.stop();
+  companion = await launchCompanion(t, moved);
+  assert.equal(await identify(), copyId);
+});
 
 test("the companion saves and finds a half adder by ID after a file rename", { timeout: 15_000 }, async (t) => {
   const { workspace, request } = await openWorkspace(t);
@@ -116,10 +180,22 @@ test("the companion saves linked circuits and resolves one saved definition per 
 
   await rename(join(workspace, "half-adder.json"), join(workspace, "renamed.json"));
   const parentPath = `/circuits/${parent.id}`;
+  const grandparent = await request("/circuits", "POST", {
+    name: "grandparent",
+    netlist: { components: [{ id: "p", type: "SUBCIRCUIT", circuitId: parent.id }], wires: [] },
+    positions: { p: { x: 25, y: 60 } },
+  });
+  assert.equal(grandparent.status, 201);
+  const { circuit: outer } = await grandparent.json();
+  assert.equal((await (await request("/workspace")).json()).placementCounts, true);
   assert.deepEqual(await (await request(`${parentPath}/resolved`)).json(), {
     name: "parent", circuit: parent,
     definitions: { [child.id]: { name: "renamed", revision: child.revision, netlist: halfAdder } },
+    placements: [{ parentId: outer.id, parentName: "grandparent", count: 1 }],
   });
+  assert.deepEqual((await (await request(`/circuits/${child.id}/resolved`)).json()).placements, [
+    { parentId: parent.id, parentName: "parent", count: 2 },
+  ]);
   const base = { ...linked, baseRevision: parent.revision };
   const updated = await request(parentPath, "PUT", { ...base, positions: { ...linked.positions, h0: { x: 45, y: 30 } } });
   assert.equal(updated.status, 200);

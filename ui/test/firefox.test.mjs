@@ -11,7 +11,7 @@ import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
 import firefox from "selenium-webdriver/firefox.js";
-import { startCompanion } from "../../server/test/companion-process.mjs";
+import { launchCompanion, startCompanion } from "../../server/test/companion-process.mjs";
 import { measureDensePlayback } from "./dense-measurement.mjs";
 
 const site = new URL("../../dist/site/", import.meta.url);
@@ -80,6 +80,7 @@ async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}
     await driver.actions().move(await point(x, y)).doubleClick().perform();
     await click(`#component-picker [data-place="${kind}"]`);
     await type(...(id ? [id] : []), Key.ENTER);
+    await driver.wait(until.elementIsNotVisible(await find("#component-id")), 5000, `placed ${id || kind} should finish naming`);
   }
   const pinCenter = async (id, name) => centerOf(await find(pin(id, name)));
   const drawWire = async (source, target, input) => driver.actions()
@@ -90,10 +91,18 @@ async function openEditor(t, { fromSetupPage = false, browserZoom = false } = {}
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
 const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
+const namedOutputs = (driver) => driver.executeScript(`
+  return Object.fromEntries([...document.querySelectorAll('#named-outputs dl > div')].map((row) => [
+    row.querySelector('dt').textContent, row.querySelector('dd').textContent,
+  ]));
+`);
 
 test("the picker places components near the pointer and names them on the canvas", { timeout: 90_000 }, async (t) => {
   const { driver, find, findAll, click, point, centerOf, distance, type } = await openEditor(t);
-  const component = (id) => find(`[data-component="${id}"] .component-handle`);
+  const component = (id) => driver.wait(
+    until.elementLocated(By.css(`[data-component="${id}"] .component-handle`)), 5000,
+    `component ${id} should appear on the canvas`,
+  );
 
   const gateSpot = await point(380, 165);
   await driver.actions().move(gateSpot).doubleClick().perform();
@@ -544,7 +553,6 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
 
   await click("#workspace-toggle");
   await click(`[data-circuit-id="${fullAdder}"]`);
-  await driver.findElement(By.xpath('//button[normalize-space()="Discard and open"]')).click();
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
   await click("#add-component");
   await driver.wait(until.elementLocated(By.css(pickerItem(named))), 5000);
@@ -924,10 +932,15 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   await expectStatus(`missing saved circuit "${childId}" for subcircuit buffer`);
   await checkVisibleRoutes();
   assert.equal(await value("result"), "X");
+  const outputs = await find("#named-outputs");
+  assert.match(await outputs.getText(), /Simulation unavailable/);
+  assert.deepEqual(await namedOutputs(driver), { result: "—" });
 
   await saveChild("dataIn", "dataOut");
   await click("#refresh-subcircuits");
   await driver.wait(async () => await value("result") === "1", 5000, "the restored definition resumes simulation");
+  assert.doesNotMatch(await outputs.getText(), /Simulation unavailable/);
+  assert.deepEqual(await namedOutputs(driver), { result: "1" });
 
   await saveChild("replacementIn", "replacementOut");
   await click("#refresh-subcircuits");
@@ -1104,6 +1117,314 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
     ...passed, passed: false, failed_steps: [2],
     trace: passed.trace.with(2, { step: 2, actual: expectations[2], expected: wrong, passed: false }),
   });
+});
+
+test("Firefox keeps the original draft and base revision when a copied workspace is offered", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-original-"));
+  const copy = await mkdtemp(join(tmpdir(), "logic-sim-copy-"));
+  t.after(() => Promise.all([workspace, copy].map((directory) => rm(directory, { recursive: true, force: true }))));
+  const original = {
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 160 } },
+  };
+  const originalFile = join(workspace, "input.json");
+  const second = { ...original, id: randomUUID(), revision: randomUUID() };
+  await writeFile(originalFile, JSON.stringify(original));
+  await writeFile(join(workspace, "second.json"), JSON.stringify(second));
+  await cp(workspace, copy, { recursive: true });
+  let companion = await launchCompanion(t, workspace);
+  const { driver, find, findAll, click, type } = await openEditor(t);
+  const button = (label) => driver.wait(until.elementLocated(By.xpath(`//dialog//button[normalize-space(.)="${label}"]`)), 5000);
+  const pair = async () => {
+    const field = await find("#pairing-code");
+    await field.clear();
+    await field.sendKeys(companion.code);
+    await click("#workspace-connect");
+  };
+  const openInput = async () => {
+    await (await button("Open input")).click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const position = () => find('[data-component="A"]').then((part) => part.getAttribute("transform"));
+  const readCopy = async () => JSON.parse(await readFile(join(copy, "input.json"), "utf8"));
+
+  await click("#workspace-toggle");
+  await pair();
+  await openInput();
+  const savedPosition = await position();
+  await click('[data-component="A"] .switch-track');
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  assert.equal(await (await find("#workspace-draft-status")).getText(), "Saved", "live inputs do not change the draft");
+  await click("#workspace-close");
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+  await type(Key.ENTER, Key.ARROW_DOWN);
+  const draftPosition = await position();
+  assert.notEqual(draftPosition, savedPosition);
+  await click("#workspace-toggle");
+  await (await button("Open second")).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-disconnect")), 5000);
+  await click("#workspace-disconnect");
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await pair();
+  await (await button("Keep draft")).click();
+  assert.equal((await findAll("#workspace-save")).length, 0);
+  assert.deepEqual(await readCopy(), original);
+
+  await click("#workspace-close");
+  assert.equal(await position(), savedPosition, "the current circuit is clean while the first draft is kept");
+  await companion.stop();
+  const newer = { ...original, revision: randomUUID() };
+  await writeFile(originalFile, JSON.stringify(newer));
+  companion = await launchCompanion(t, workspace);
+  await click("#workspace-toggle");
+  await pair();
+  await openInput();
+  assert.equal(await position(), draftPosition);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  await (await button("Save changes")).click();
+  const conflict = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+  assert.match(await conflict.getText(), /Save conflict/);
+  assert.deepEqual(JSON.parse(await readFile(originalFile, "utf8")), newer);
+  await click("#workspace-disconnect");
+
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await pair();
+  await (await button("Discard and switch")).click();
+  const save = await button("Save circuit");
+  assert.equal(await save.isEnabled(), false);
+  await openInput();
+  assert.equal(await position(), savedPosition);
+  assert.deepEqual(await readCopy(), original);
+
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+  await type(Key.ENTER, Key.ARROW_DOWN);
+  const removedCircuitDraft = await position();
+  await click("#workspace-toggle");
+  await (await button("Open second")).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  await rm(join(copy, "input.json"));
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  await (await button("Open input")).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await position(), removedCircuitDraft);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  await (await button("Save circuit")).click();
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  assert.equal(await status.getText(), "Saved input.");
+  assert.equal(await (await find("#workspace-draft-status")).getText(), "Saved");
+  assert.notEqual((await readCopy()).id, original.id);
+  assert.notDeepEqual((await readCopy()).positions, original.positions);
+});
+
+for (const missing of ["workspace identification", "placement counts"]) {
+  test(`Firefox can keep editing after a companion without ${missing} is refused`, { timeout: 90_000 }, async (t) => {
+    const companion = createServer((request, response) => {
+      response.setHeader("Access-Control-Allow-Origin", request.headers.origin);
+      response.setHeader("Access-Control-Allow-Headers", "Authorization");
+      if (request.method === "OPTIONS") return response.writeHead(204).end();
+      response.setHeader("Content-Type", "application/json");
+      if (request.url === "/circuits") return response.end("[]");
+      if (request.url === "/workspace" && missing === "placement counts") {
+        return response.end(JSON.stringify({ workspaceId: "older-workspace" }));
+      }
+      response.writeHead(404).end(JSON.stringify({ error: "The companion route was not found." }));
+    });
+    await new Promise((resolve, reject) => {
+      companion.once("error", reject);
+      companion.listen(43167, "127.0.0.1", resolve);
+    });
+    t.after(() => new Promise((resolve, reject) => companion.close((error) => error ? reject(error) : resolve())));
+    const { driver, find, click, place, value } = await openEditor(t);
+    await place("INPUT", "A", 120, 160);
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys("old-companion-code");
+    await click("#workspace-connect");
+    const message = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+    assert.match(await message.getText(), /download.*latest.*companion/i);
+    await click("#workspace-close");
+    await click('[data-component="A"] .switch-track');
+    assert.equal(await value("A"), "1");
+    await place("OUTPUT", "Q", 360, 160);
+    assert.equal(await (await find('[data-component="Q"]')).isDisplayed(), true);
+  });
+}
+
+test("Firefox recovers two MCP save conflicts independently in their original workspace", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-recovery-"));
+  const copy = await mkdtemp(join(tmpdir(), "logic-sim-recovery-copy-"));
+  t.after(() => Promise.all([workspace, copy].map((directory) => rm(directory, { recursive: true, force: true }))));
+  const makeCircuit = () => ({
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: {
+      components: [{ id: "A", type: "INPUT" }, { id: "B", type: "INPUT" }, { id: "Q", type: "OUTPUT" }],
+      wires: [{ from: { component: "A", pin: "out" }, to: { component: "Q", pin: "in" } }],
+    },
+    positions: { A: { x: 120, y: 120 }, B: { x: 120, y: 240 }, Q: { x: 360, y: 120 } },
+  });
+  const circuits = { first: makeCircuit(), second: makeCircuit() };
+  for (const [name, circuit] of Object.entries(circuits)) {
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify(circuit));
+  }
+  let companion = await launchCompanion(t, workspace);
+  const mcp = new Client({ name: "logic-sim-recovery-test", version: "1.0.0" });
+  t.after(() => mcp.close());
+  await mcp.connect(new StdioClientTransport({
+    command: process.execPath, args: [fileURLToPath(new URL("../../dist/stdio.mjs", import.meta.url))], cwd: tmpdir(),
+    env: { LOGIC_SIM_PAIRING_CODE: companion.code },
+  }));
+  const { driver, find, findAll, click, type } = await openEditor(t);
+  const button = (label) => driver.wait(until.elementLocated(By.xpath(`//dialog//button[normalize-space(.)="${label}"]`)), 5000);
+  const pair = async () => {
+    await (await find("#pairing-code")).sendKeys(companion.code);
+    await click("#workspace-connect");
+  };
+  const showCircuits = async () => {
+    await click("#workspace-toggle");
+    await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  };
+  const openCircuit = async (label) => {
+    await (await button(label)).click();
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  };
+  const position = () => find('[data-component="A"]').then((part) => part.getAttribute("transform"));
+  const readCircuit = async (directory, name) => JSON.parse(await readFile(join(directory, `${name}.json`), "utf8"));
+  const savedPositions = {};
+  const draftPositions = {};
+  const winners = {};
+
+  await showCircuits();
+  await pair();
+  for (const [name, { id, revision }] of Object.entries(circuits)) {
+    await openCircuit(`Open ${name}`);
+    savedPositions[name] = await position();
+    await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+    await type(Key.ENTER, name === "first" ? Key.ARROW_UP : Key.ARROW_DOWN);
+    draftPositions[name] = await position();
+    assert.notEqual(draftPositions[name], savedPositions[name]);
+    const result = await mcp.callTool({ name: "replace_wire_driver", arguments: {
+      id, base_revision: revision, from: { component: "B", pin: "out" }, to: { component: "Q", pin: "in" },
+    } });
+    assert.ok(!result.isError, JSON.stringify(result));
+    winners[name] = result.structuredContent.circuit;
+    if (name === "second") {
+      await driver.executeScript(`
+        window.recoverySetItem = Storage.prototype.setItem;
+        Storage.prototype.setItem = () => { throw new DOMException("Storage unavailable", "QuotaExceededError"); };
+      `);
+    }
+    await showCircuits();
+    await click("#workspace-save");
+    const conflict = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
+    if (name === "second") {
+      assert.match(await conflict.getText(), /Keep this tab open to retain your current draft/);
+      await driver.executeScript(`
+        Storage.prototype.setItem = window.recoverySetItem;
+        delete window.recoverySetItem;
+      `);
+      await click("#workspace-close");
+      assert.equal(await position(), draftPositions.second);
+      await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+      await type(Key.ENTER, Key.ARROW_DOWN);
+      draftPositions.second = await position();
+      await showCircuits();
+    }
+    assert.match(await (await find("#workspace-error")).getText(), new RegExp(`Save conflict.*${name}.*reload`));
+  }
+
+  await cp(workspace, copy, { recursive: true });
+  await companion.stop();
+  companion = await launchCompanion(t, copy);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  const otherDraft = await position() === draftPositions.first ? "second" : "first";
+  await showCircuits();
+  await openCircuit(`Open recovery draft for ${otherDraft}`);
+  assert.equal(await position(), draftPositions[otherDraft], "both recovery drafts can be reviewed before pairing");
+  await showCircuits();
+  await pair();
+  await (await button("Keep draft")).click();
+  assert.equal((await findAll("#workspace-save")).length, 0);
+  assert.equal((await driver.findElements(By.xpath('//button[text()="Open latest saved revision"]'))).length, 0);
+  for (const name of Object.keys(circuits)) assert.deepEqual(await readCircuit(copy, name), winners[name]);
+
+  await companion.stop();
+  companion = await launchCompanion(t, workspace);
+  await pair();
+  await openCircuit("Open second");
+  assert.equal(await position(), draftPositions.second);
+  await showCircuits();
+  await (await button("Open latest saved revision")).click();
+  await openCircuit("Discard and open");
+  assert.equal(await position(), savedPositions.second);
+
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal(await position(), draftPositions.first);
+  await showCircuits();
+  await pair();
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("first-recovery");
+  await (await button("Save draft as new circuit")).click();
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  assert.equal(await status.getText(), "Saved first-recovery.");
+  const recovered = await readCircuit(workspace, "first-recovery");
+  assert.notEqual(recovered.id, circuits.first.id);
+  assert.notDeepEqual(recovered.positions.A, circuits.first.positions.A);
+  assert.deepEqual(recovered.netlist, circuits.first.netlist);
+  for (const name of Object.keys(circuits)) assert.deepEqual(await readCircuit(workspace, name), winners[name]);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal((await findAll('[data-component="A"]')).length, 0);
+});
+
+test("Firefox reviews an older recovery draft and saves it only as a new circuit", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-legacy-recovery-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const original = {
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 120 } },
+  };
+  await writeFile(join(workspace, "input.json"), JSON.stringify(original));
+  const companion = await launchCompanion(t, workspace);
+  const { driver, find, findAll, click, value } = await openEditor(t);
+  const legacy = {
+    base: { name: "input", id: original.id, revision: original.revision },
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 1 }], wires: [] },
+    positions: { A: { x: 120, y: 240 } },
+  };
+  await driver.executeScript("sessionStorage.setItem('logic-sim-conflicting-draft-v1', arguments[0])", JSON.stringify(legacy));
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.css('[data-component="A"]')), 5000);
+  assert.equal(await value("A"), "1");
+  await click("#workspace-toggle");
+  assert.match(await (await find("#workspace-error")).getText(), /original workspace.*could not be verified/);
+  assert.equal((await findAll("#workspace-save")).length, 0);
+
+  await (await find("#pairing-code")).sendKeys(companion.code);
+  await click("#workspace-connect");
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("recovered-input");
+  assert.equal((await driver.findElements(By.xpath('//button[text()="Open latest saved revision"]'))).length, 0);
+  assert.equal(await (await find("#workspace-save")).getText(), "Save draft as new circuit");
+  await click("#workspace-save");
+  const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
+  assert.equal(await status.getText(), "Saved recovered-input.");
+  const saved = JSON.parse(await readFile(join(workspace, "recovered-input.json"), "utf8"));
+  assert.notEqual(saved.id, original.id);
+  assert.deepEqual(saved.netlist, legacy.netlist);
+  assert.deepEqual(saved.positions, legacy.positions);
+  assert.deepEqual(JSON.parse(await readFile(join(workspace, "input.json"), "utf8")), original);
+  await driver.navigate().refresh();
+  await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  assert.equal((await findAll('[data-component="A"]')).length, 0);
 });
 
 test("Firefox and stdio MCP recover competing edits to a saved half adder", { timeout: 90_000 }, async (t) => {
@@ -1457,11 +1778,13 @@ async function openSharedEditor(t, sourceWorkspace, options) {
     await click("#workspace-toggle");
     await (await find("#pairing-code")).sendKeys(code);
     await click("#workspace-connect");
-    await driver.wait(until.elementIsVisible(await find("#workspace-save")), 5000, "paired workspace should be visible");
+    const saveButton = await driver.wait(until.elementLocated(By.id("workspace-save")), 5000, "workspace pairing should complete");
+    await driver.wait(until.elementIsVisible(saveButton), 5000, "paired workspace should be visible");
     await click("#workspace-close");
   };
   const save = async (name, { updating = false } = {}) => {
     await click("#workspace-toggle");
+    await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000, "load Circuits before saving");
     if (!updating) await (await find("#circuit-name")).sendKeys(name);
     await click("#workspace-save");
     const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
@@ -1471,8 +1794,9 @@ async function openSharedEditor(t, sourceWorkspace, options) {
   };
   const reopen = async (id) => {
     await click("#workspace-toggle");
+    await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000, "load Circuits before reopening a draft");
     await click(`[data-circuit-id="${id}"]`);
-    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+    await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000, `open circuit ${id}`);
   };
   const placeSaved = async (id, name, x, y) => {
     await driver.actions().move(await point(x, y)).doubleClick().perform();
@@ -1518,6 +1842,13 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
   for (const word of ["0111", "10X0"]) {
     await setValue("A", "Value", word);
     await driver.wait(async () => await value("Result") === word, 5000, `output should be ${word}`);
+    assert.deepEqual(await namedOutputs(driver), { Result: word, scalar: "X" });
+    const line = await find(`${wireElement("Result", "in")} .wire-line`);
+    const { stroke, strokeDasharray } = await driver.executeScript(
+      "const style = getComputedStyle(arguments[0]); return { stroke: style.stroke, strokeDasharray: style.strokeDasharray };", line,
+    );
+    assert.notEqual(stroke, "none", `the bus carrying ${word} should have a visible stroke`);
+    assert.equal(strokeDasharray !== "none", word.includes("X"), `the bus carrying ${word} should dash only for unknown bits`);
   }
   await setValue("A", "Value", "101");
   assert.equal(await value("Result"), "10X0");
@@ -1693,15 +2024,16 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
     { Accumulator: afterAnd, PC: "11", Halted: 1 },
   ];
 
-  const expectState = ({ Accumulator, PC, Halted }, step) => driver.wait(async () => {
-    const state = await Promise.all(["Clock", "Accumulator", "PC", "Halted"].map(value));
-    return state.join(" ") === `${step % 2} ${Accumulator} ${PC} ${Halted}`;
-  }, 5000, `clock step ${step} should show Accumulator=${Accumulator}, PC=${PC}, Halted=${Halted}`, 25);
+  const expectState = (expected, step) => driver.wait(async () => {
+    const outputs = await namedOutputs(driver);
+    return Object.entries(expected).every(([id, signal]) => outputs[id] === String(signal))
+      && await value("Clock") === String(step % 2);
+  }, 5000, `clock step ${step} should show ${JSON.stringify(expected)} in Outputs`, 25);
   const stepThrough = async (expectations) => {
     await click("#reset-simulation");
     await expectState(reset, 0);
     for (const [index, expected] of expectations.entries()) {
-      await click("#step-clock");
+      await type("c");
       await expectState(expected, index + 1);
     }
   };
@@ -1718,6 +2050,18 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   };
 
   await reopen(cpu.id);
+  assert.deepEqual(await namedOutputs(driver), { Accumulator: "0000", PC: "00", Halted: "0" });
+  const panel = await find("#named-outputs");
+  const panelPosition = await panel.getRect();
+  const scrollLeft = await driver.executeScript(`
+    const viewport = document.querySelector('#canvas-scroll');
+    viewport.scrollLeft = viewport.scrollWidth;
+    return viewport.scrollLeft;
+  `);
+  assert.ok(scrollLeft > 0, "the CPU canvas scrolled");
+  assert.deepEqual(await panel.getRect(), panelPosition, "the Outputs strip stays in place");
+  assert.equal(await panel.isDisplayed(), true);
+  await driver.executeScript("document.querySelector('#canvas-scroll').scrollLeft = 0");
   const originalTrace = trace("0011", "0010");
   await stepThrough(originalTrace);
   await testCircuit(originalTrace, program.revision);
@@ -1745,21 +2089,101 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await expectState(originalTrace[7], 8);
   await expectState(originalTrace[8], 9);
   assert.equal(await playback.getText(), "Pause");
-  await click("#reset-simulation");
+  await type("r");
   assert.equal(await playback.getText(), "Play");
   await driver.sleep(650);
   await expectState(reset, 0);
 
-  await reopen(program.id);
+  const handle = (id) => find(`[data-component="${id}"] .component-handle`);
+  const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
+  const focus = async (element) => driver.executeScript("arguments[0].focus()", await element);
+  const openProgram = async (operand) => {
+    await focus(handle("Program"));
+    await type(Key.ENTER, "o");
+    await driver.wait(until.elementLocated(By.id("subcircuit-back")), 5000, "open the selected Program placement");
+    await driver.wait(async () => (await namedOutputs(driver)).Operand === operand, 5000, `show Program Operand ${operand}`);
+  };
+  const backToCpu = async () => {
+    await click("#subcircuit-back");
+    await driver.wait(until.elementLocated(By.css('[data-component="Program"]')), 5000, "return to the CPU draft");
+    await driver.wait(async () => (await find("#status")).getText().then((text) => text === "Program selected."), 5000,
+      "restore the Program placement selection");
+  };
+  const scroll = (...coordinates) => driver.executeScript(`
+    const viewport = document.querySelector('#canvas-scroll');
+    if (arguments.length) viewport.scrollTo(arguments[0], arguments[1]);
+    return [viewport.scrollLeft, viewport.scrollTop];
+  `, ...coordinates);
+
+  const originalClock = await position("Clock");
+  await focus(handle("Clock"));
+  await type(Key.ARROW_RIGHT, "c");
+  await expectState(originalTrace[0], 1);
+  const movedClock = await position("Clock");
+  assert.notEqual(movedClock, originalClock);
+  const warnsOnLeave = () => driver.executeScript(
+    'return !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));',
+  );
+  assert.equal(await warnsOnLeave(), true, "the CPU layout edit is unsaved");
+  await focus(handle("Program"));
+  const savedScroll = await scroll(120, 35);
+  assert.ok(savedScroll[0] > 0, "the parent viewport moved before opening Program");
+  await type(Key.ENTER, "o");
+  await driver.wait(until.elementLocated(By.id("subcircuit-back")), 5000);
+  assert.match(await (await find("#subcircuit-navigation")).getText(), /1 placement in 4-bit CPU/);
+  assert.deepEqual(await namedOutputs(driver), { Opcode: "XX", Operand: "XXXX" });
+  await focus(handle("Zero"));
+  await type(Key.ARROW_RIGHT);
+  const layoutSave = await save("CPU Program", { updating: true });
+  assert.notEqual(layoutSave.revision, program.revision);
+  assert.notDeepEqual(layoutSave.positions.Zero, program.positions.Zero);
+  assert.deepEqual(layoutSave.netlist, program.netlist);
+  await backToCpu();
+  await expectState(originalTrace[0], 1);
+  assert.equal(await position("Clock"), movedClock);
+  assert.deepEqual(await scroll(), savedScroll);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("class"), "component-handle");
+  await chord("z", process.platform === "darwin" ? Key.COMMAND : Key.CONTROL);
+  assert.equal(await position("Clock"), originalClock);
+  assert.equal(await warnsOnLeave(), false, "clock steps and undoing the layout edit leave the CPU saved");
+  await chord("z", Key.SHIFT, process.platform === "darwin" ? Key.COMMAND : Key.CONTROL);
+  assert.equal(await position("Clock"), movedClock);
+  await openProgram("XXXX");
+
   await disconnect("AddWord", "bit0");
   await wire("Zero", "out", "AddWord", "bit0");
   await disconnect("AddWord", "bit1");
   await wire("One", "out", "AddWord", "bit1");
+  await backToCpu();
+  await stepThrough(originalTrace);
+  assert.equal(await position("Clock"), movedClock);
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  assert.equal(await (await find("#workspace-draft-status")).getText(), "Unsaved changes");
+  for (const id of [cpu.id, program.id]) {
+    const row = await driver.findElement(By.xpath(`//li[button[@data-circuit-id="${id}"]]`));
+    assert.match(await row.getText(), /Unsaved changes/);
+  }
+  await click(`[data-circuit-id="${program.id}"]`);
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await driver.executeScript('document.querySelector("#subcircuit-back")'), null);
+  assert.match(await (await find(`${wireElement("AddWord", "bit0")} title`)).getAttribute("textContent"), /^Zero\.out → AddWord\.bit0,/);
+  assert.match(await (await find(`${wireElement("AddWord", "bit1")} title`)).getAttribute("textContent"), /^One\.out → AddWord\.bit1,/);
+  await reopen(cpu.id);
+  await openProgram("XXX0");
   const updated = await save("CPU Program", { updating: true });
   assert.equal(updated.id, program.id);
-  assert.notEqual(updated.revision, program.revision);
+  assert.notEqual(updated.revision, layoutSave.revision);
+  assert.equal(await warnsOnLeave(), true, "the inactive CPU draft is still unsaved");
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
+  assert.equal(await (await find("#workspace-draft-status")).getText(), "Saved");
+  assert.equal(await (await find(`[data-circuit-id="${program.id}"]`)).getAttribute("aria-describedby"), null);
+  await click("#workspace-close");
 
-  await reopen(cpu.id);
+  await backToCpu();
+  await expectState(reset, 0);
+  assert.equal(await position("Clock"), movedClock);
   const updatedTrace = trace("0100", "0100");
   await stepThrough(updatedTrace);
   await testCircuit(updatedTrace, updated.revision);
@@ -1767,6 +2191,67 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await reopen(program.id);
   assert.equal(await playback.getText(), "Play");
   assert.equal(await playback.isEnabled(), false);
+});
+
+test("Firefox navigates nested placements and returns to an untitled draft", { timeout: 90_000 }, async (t) => {
+  const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
+  const { driver, find, click, type, chord, value, place, placeSaved, reopen, readCircuit } = await openSharedEditor(t, example);
+  const cpu = await readCircuit("4-bit CPU");
+  const program = await readCircuit("CPU Program");
+  const openPlacement = async (id, name) => {
+    const handle = await find(`[data-component="${id}"] .component-handle`);
+    await driver.executeScript("arguments[0].focus()", handle);
+    await type(Key.ENTER);
+    await click('[data-action="open-saved-circuit"]');
+    await driver.wait(async () => driver.executeScript(`
+      return !document.querySelector("main").inert
+        && document.querySelector("#subcircuit-navigation strong")?.textContent === arguments[0];
+    `, name), 5000, `open ${name} from ${id}`);
+  };
+  const backTo = async (id) => {
+    await (await find("#subcircuit-back")).sendKeys(Key.SPACE);
+    await driver.wait(async () => (await find("#status")).getText().then((text) => text === `${id} selected.`), 5000);
+  };
+
+  await place("CLOCK", "MyClock", 120, 160);
+  await placeSaved(program.id, "MyProgram", 450, 180);
+  await click("#step-clock");
+  assert.equal(await value("MyClock"), "1");
+  await openPlacement("MyProgram", "CPU Program");
+  assert.equal(await (await find("#subcircuit-back")).getAttribute("aria-label"), "Back to Untitled circuit");
+  assert.match(await (await find("#subcircuit-navigation")).getText(), /1 placement in 4-bit CPU/);
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="Zero"] .component-handle'));
+  const zero = await find('[data-component="Zero"]');
+  const originalZero = await zero.getAttribute("transform");
+  await type(Key.ARROW_RIGHT);
+  const movedZero = await zero.getAttribute("transform");
+  assert.notEqual(movedZero, originalZero);
+  await backTo("MyProgram");
+  assert.equal(await value("MyClock"), "1");
+  await reopen(cpu.id);
+  await openPlacement("Program", "CPU Program");
+  assert.equal(await (await find('[data-component="Zero"]')).getAttribute("transform"), movedZero);
+  await chord("z", process.platform === "darwin" ? Key.COMMAND : Key.CONTROL);
+  assert.equal(await (await find('[data-component="Zero"]')).getAttribute("transform"), originalZero);
+  await backTo("Program");
+
+  await openPlacement("ALU", "4-bit ALU");
+  await openPlacement("Adder", "4-bit adder");
+  await openPlacement("add0", "Full adder");
+  assert.match(await (await find("#subcircuit-navigation")).getText(), /4 placements in 4-bit adder.*dependent circuits/s);
+  await backTo("add0");
+  await backTo("Adder");
+  await backTo("ALU");
+
+  await openPlacement("ALU", "4-bit ALU");
+  await reopen(program.id);
+  assert.equal(await driver.executeScript('document.querySelector("#subcircuit-back")'), null);
+  await click("#workspace-toggle");
+  const untitledDraft = await driver.findElement(By.xpath('//button[normalize-space(.)="Open Untitled circuit"]'));
+  await untitledDraft.click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  assert.equal(await (await find('[data-component="MyProgram"]')).isDisplayed(), true);
+  assert.equal(await value("MyClock"), "0", "reopening the draft from Circuits starts a fresh run");
 });
 
 const denseTrace = ["X110011", "X101010", "X101101", "X000100"];

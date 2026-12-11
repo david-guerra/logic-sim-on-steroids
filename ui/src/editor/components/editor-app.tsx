@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
+import { useEffect, useRef, useState } from "react";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
+import type { RecoveredDraft } from "../workspace/draft-recovery";
+import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
-import { EditorContext, openPickerHere, type CompanionClient, type EditorView } from "./editor-context";
+import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
+import { OutputsPanel } from "./outputs-panel";
 import { RenameField } from "./rename-field";
 import { SelectionActions } from "./selection-actions";
 import { ShortcutsPanel } from "./shortcuts-panel";
 import { StatusBar } from "./status-bar";
+import { SubcircuitNavigation } from "./subcircuit-navigation";
 import { TopBar } from "./top-bar";
 
 /** Keyboard shortcuts and presses outside the canvas that close or dismiss what is open. */
@@ -21,7 +24,7 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
 
     function onKeyDown(event: KeyboardEvent) {
       const { key, target } = event;
-      if (document.querySelector("dialog[open]")) return;
+      if (view.workspace.navigating.current || document.querySelector("dialog[open]")) return;
       // Esc backs out of one thing at a time: the shortcuts, then whatever the model has open.
       if (key === "Escape") {
         if (shortcutsOpen) setShortcutsOpen(false);
@@ -44,7 +47,9 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
       else if (key === "c" || key === "C") void model.stepClock();
       else if (key === "r" || key === "R") void model.resetSimulation();
       else if (!onCanvas) return;
-      else if ((key === "t" || key === "T") && selectedId !== undefined) void model.toggleInput(selectedId);
+      else if (key === "o" || key === "O") {
+        if (!view.workspace.openSelectedSubcircuit()) return;
+      } else if ((key === "t" || key === "T") && selectedId !== undefined) void model.toggleInput(selectedId);
       else if (key === "F2" && selectedId !== undefined) model.startRename(selectedId);
       else if ((key === "Delete" || key === "Backspace") && selection) void model.removeSelection();
       else return;
@@ -74,21 +79,30 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
   }, [view, shortcutsOpen, setShortcutsOpen]);
 }
 
-export function EditorApp({ model, recoveredBase }: { model: EditorModel; recoveredBase?: SavedCircuitSummary }) {
+export function EditorApp({ model, workspaceId, restored, recoveries }: {
+  model: EditorModel;
+  workspaceId?: string;
+  restored?: RecoveredDraft;
+  recoveries: RecoveredDraft[];
+}) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const [companion, setCompanion] = useState<CompanionClient>();
-  const [saved, setSaved] = useState<SavedCircuitSummary>();
-  const view = useMemo<EditorView>(() => ({
-    model, recoveredBase, viewport, pointer, workspace: { companion, setCompanion, saved, setSaved },
-  }), [model, recoveredBase, companion, saved]);
+  const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries);
+  const view: EditorView = { model, viewport, pointer, workspace };
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
 
   return (
     <EditorContext value={view}>
-      <main className="relative grid h-dvh grid-rows-[auto_1fr_auto]">
-        <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
+      {workspace.pending && <p role="status" className="absolute top-12 left-4 z-40 rounded-md border bg-background px-3 py-1 shadow-float">
+        {workspace.pending}
+      </p>}
+      <main inert={Boolean(workspace.pending)} className="relative grid h-dvh grid-rows-[auto_1fr_auto]">
+        <div>
+          <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
+          <SubcircuitNavigation />
+          <OutputsPanel />
+        </div>
         <ShortcutsPanel open={shortcutsOpen} />
         <div ref={viewport} id="canvas-scroll" className="relative overflow-auto bg-background">
           <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">

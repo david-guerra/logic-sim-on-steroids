@@ -33,7 +33,7 @@ function BusValueField({ label, value, onCommit }: { label: string; value: strin
 
 /** The actions for the selected component or wire, shown beside it while nothing else is under way. */
 export function SelectionActions() {
-  const { model } = useEditorView();
+  const { model, workspace: { companion, openSelectedSubcircuit } } = useEditorView();
   // Reading the draft only while idle keeps this panel still during drags and wiring.
   const draft = useEditor((state) => (state.interaction.kind === "idle" && state.selection ? state.draft : undefined));
   const definitions = useEditor((state) => state.definitions);
@@ -69,6 +69,12 @@ export function SelectionActions() {
       ref={toolbar} id="selection-actions" role="toolbar" aria-label="Selection actions" hidden={!place}
       className="absolute z-10 flex gap-0.5 rounded-[7px] bg-primary p-[3px] shadow-float"
     >
+      {companion && part?.type === "SUBCIRCUIT" && (
+        <Button variant="ghost" className={actionButton} data-action="open-saved-circuit"
+          aria-keyshortcuts="O" title="Open saved circuit (O)" onClick={openSelectedSubcircuit}>
+          Open saved circuit
+        </Button>
+      )}
       <Button
         variant="ghost" className={actionButton} data-action="toggle" aria-keyshortcuts="T" title="Toggle (T)"
         hidden={part?.type !== "INPUT" || Boolean(busInput)} onClick={() => part && void model.toggleInput(part.id)}

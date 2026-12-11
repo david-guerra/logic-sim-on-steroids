@@ -3,6 +3,15 @@ import type { AuthoringCircuit, Circuit } from "../../engine/types";
 export const COMPANION_HOST = "127.0.0.1";
 export const COMPANION_PORT = 43167;
 export const COMPANION_URL = `http://${COMPANION_HOST}:${COMPANION_PORT}`;
+export const WORKSPACE_HEADER = "X-Logic-Sim-Workspace";
+
+export interface WorkspaceIdentity {
+  workspaceId: string;
+}
+
+export interface WorkspaceInfo extends WorkspaceIdentity {
+  placementCounts: true;
+}
 
 export interface CircuitContents {
   netlist: AuthoringCircuit;
@@ -35,4 +44,13 @@ export interface CircuitDefinition {
   netlist: AuthoringCircuit;
 }
 
-export type ResolvedSavedCircuit = SavedCircuitEntry & { definitions: Record<string, CircuitDefinition> };
+export interface DirectPlacements {
+  parentId: string;
+  parentName: string;
+  count: number;
+}
+
+export type ResolvedSavedCircuit = SavedCircuitEntry & {
+  definitions: Record<string, CircuitDefinition>;
+  placements: DirectPlacements[];
+};

@@ -147,8 +147,18 @@ export interface EditorModel {
   settled(): Promise<void>;
   /** Opens a saved draft in a fresh simulation and starts a new edit history. */
   openDraft(draft: Draft, context?: DefinitionContext): Promise<void>;
+  /** Keeps the current circuit edits and history after leaving the canvas. */
+  captureDraft(): Promise<DraftSession>;
+  /** Reopens a retained draft with the latest saved definitions and a fresh paused simulation. */
+  reopenDraft(session: DraftSession, resolve: ResolveSubcircuits, rootId?: string, placementId?: string): Promise<void>;
+  /** Opens a saved circuit from a placement, keeping the parent draft and paused run available for Back. */
+  openSubcircuit(placementId: string, draft: Draft, context: DefinitionContext): Promise<void>;
+  /** Restores the parent using the latest definitions for its draft and edit history. */
+  returnToParent(resolve: ResolveSubcircuits, savedParentId?: string): Promise<void>;
+  /** Returns keyboard focus to the selected item or the canvas. */
+  focusSelection(): void;
   /** Resolves the latest definitions for the draft and its edit history. */
-  refreshSubcircuits(resolve: (circuitIds: string[], rootId?: string) => Promise<Definitions>, rootId?: string): Promise<void>;
+  refreshSubcircuits(resolve: ResolveSubcircuits, rootId?: string): Promise<void>;
   /**
    * Returns a function that gives the current ID of a component named now. A gesture that starts on a component
    * uses it to reach that component after a rename that was still being checked when the gesture began.
@@ -250,11 +260,34 @@ interface Step {
   busInitialOnly?: true;
 }
 
+export interface DraftSession {
+  draft: Draft;
+  selection: EditorState["selection"];
+  inputs: CircuitValues;
+  undoSteps: readonly Step[];
+  redoSteps: readonly Step[];
+}
+
+type ResolveSubcircuits = (circuitIds: string[], rootId?: string) => Promise<Definitions>;
+
+interface ParentDraft {
+  state: EditorState;
+  placementId: string;
+  inputs: CircuitValues;
+  undoSteps: Step[];
+  redoSteps: Step[];
+}
+
 const followPin = (follow: Follow, pin: PinRef): PinRef => ({ ...pin, component: follow(pin.component) });
 const samePoint = (a: Point | undefined, b: Point | undefined) => a?.x === b?.x && a?.y === b?.y;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const linkedCircuitIds = (netlist: AuthoringCircuit) => netlist.components.flatMap((part) =>
   part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
+
+function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], redoSteps: readonly Step[]) {
+  const drafts = [draft, ...[...undoSteps, ...redoSteps].flatMap(({ before, after }) => [before, after])];
+  return [...new Set(drafts.flatMap(({ netlist }) => linkedCircuitIds(netlist)))];
+}
 
 /** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
 export function createEditorModel(engine: CircuitEngine): EditorModel {
@@ -266,8 +299,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   const queue = createCommandQueue();
   const run = queue.run;
   let playback: Playback | undefined;
-  const undoSteps: Step[] = [];
-  const redoSteps: Step[] = [];
+  let undoSteps: Step[] = [];
+  let redoSteps: Step[] = [];
+  const parents: ParentDraft[] = [];
   /** The draft before the current drag. */
   let dragStart: Draft | undefined;
   /** A component placed by the picker whose first naming is still open. Its ID joins the placement's step. */
@@ -351,7 +385,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   ): Promise<Pick<EditorState, "levels" | "simulationProblem" | "simulationError">> {
     const resolution = resolvedFor(netlist, context);
     try {
-      const { levels, preservedRun } = preserveRun && !state.simulationProblem
+      const { levels, preservedRun } = preserveRun
         ? await engine.refresh(netlist, inputs, resolution)
         : { levels: await engine.load(netlist, inputs, resolution), preservedRun: false };
       if (!preservedRun) pauseClock();
@@ -679,6 +713,47 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     focus({ kind: "canvas" });
   }
 
+  function showOpenedDraft(
+    draft: Draft, { definitions, rootId }: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>,
+    session?: DraftSession,
+  ) {
+    undoSteps = [...session?.undoSteps ?? []];
+    redoSteps = [...session?.redoSteps ?? []];
+    dragStart = undefined;
+    naming = undefined;
+    update({
+      draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: session?.selection, notice: undefined,
+      canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0, focus: undefined,
+    });
+  }
+
+  async function openCircuit(draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession) {
+    const load = () => simulateDraft(draft.netlist, context, session?.inputs ?? {}, { allowPaused: canDrawDraft(draft) });
+    if (placementId === undefined) {
+      const simulation = await load();
+      if (parents.length) {
+        await engine.clearSuspendedRuns();
+        parents.length = 0;
+      }
+      showOpenedDraft(draft, context, simulation, session);
+      return;
+    }
+    const part = findComponent(state.draft, placementId);
+    if (part?.type !== "SUBCIRCUIT" || part.circuitId !== context.rootId) {
+      throw new Error("The selected subcircuit placement changed.");
+    }
+    const parent = { state, placementId, undoSteps, redoSteps, inputs: carriedInputs(state.draft.netlist) };
+    await engine.suspendRun();
+    try {
+      const simulation = await load();
+      parents.push(parent);
+      showOpenedDraft(draft, context, simulation, session);
+    } catch (error) {
+      await engine.resumeRun();
+      throw error;
+    }
+  }
+
   return {
     getState: () => state,
     subscribe(listener) {
@@ -691,26 +766,69 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
     openDraft(draft, context = { definitions: {} }) {
+      return run(() => openCircuit(draft, context));
+    },
+    captureDraft() {
+      pauseClock();
       return run(async () => {
-        const { definitions, rootId } = context;
-        const simulation = await simulateDraft(draft.netlist, context, {}, { allowPaused: canDrawDraft(draft) });
-        undoSteps.length = 0;
-        redoSteps.length = 0;
+        await settleRename();
+        drop();
+        const { draft, selection } = state;
+        return { draft, selection, inputs: carriedInputs(draft.netlist), undoSteps: [...undoSteps], redoSteps: [...redoSteps] };
+      });
+    },
+    reopenDraft(session, resolve, rootId, placementId) {
+      pauseClock();
+      return run(async (follow) => {
+        const { draft, undoSteps, redoSteps } = session;
+        const ids = draftAndHistoryCircuitIds(draft, undoSteps, redoSteps);
+        const definitions = ids.length ? await resolve(ids, rootId) : {};
+        await openCircuit(draft, { definitions, rootId }, placementId === undefined ? undefined : follow(placementId), session);
+      });
+    },
+    openSubcircuit(placementId, draft, context) {
+      pauseClock();
+      return run(async (follow) => {
+        await settleRename();
+        drop();
+        await openCircuit(draft, context, follow(placementId));
+      });
+    },
+    returnToParent(resolve, savedParentId) {
+      return run(async () => {
+        const parent = parents.at(-1);
+        if (!parent) return;
+        const { draft, simulationProblem } = parent.state;
+        const rootId = savedParentId ?? parent.state.rootId;
+        const ids = draftAndHistoryCircuitIds(draft, parent.undoSteps, parent.redoSteps);
+        const definitions = await resolve(ids, rootId);
+        const context = { definitions, rootId };
+        pauseClock();
+        await engine.resumeRun();
+        const simulation = await simulateDraft(draft.netlist, context, parent.inputs, {
+          allowPaused: true, preserveRun: simulationProblem === undefined,
+        });
+        parents.pop();
+        undoSteps = parent.undoSteps;
+        redoSteps = parent.redoSteps;
         dragStart = undefined;
         naming = undefined;
         update({
-          draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
-          canUndo: false, canRedo: false, focus: undefined,
+          ...parent.state, ...context, ...simulation, playing: false, interaction: { kind: "idle" },
+          selection: { kind: "component", id: parent.placementId }, notice: undefined, focus: undefined,
+          announcement: undefined,
         });
       });
+    },
+    focusSelection() {
+      focus(state.selection ?? { kind: "canvas" });
     },
     async refreshSubcircuits(resolve, rootId) {
       const request = ++refreshRequests;
       const { version, netlist, ids, root } = await run(() => {
         const { draft } = state;
-        const drafts = [draft, ...[...undoSteps, ...redoSteps].flatMap(({ before, after }) => [before, after])];
-        const ids = new Set(drafts.flatMap(({ netlist }) => linkedCircuitIds(netlist)));
-        return { version: draftVersion, netlist: draft.netlist, ids: [...ids], root: rootId ?? state.rootId };
+        const ids = draftAndHistoryCircuitIds(draft, undoSteps, redoSteps);
+        return { version: draftVersion, netlist: draft.netlist, ids, root: rootId ?? state.rootId };
       });
       if (ids.length === 0) return;
       try {
@@ -718,7 +836,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         await run(async () => {
           if (request !== refreshRequests || version !== draftVersion) return;
           const context = { definitions, rootId: root };
-          const simulation = await simulateDraft(netlist, context, carriedInputs(netlist), { allowPaused: true, preserveRun: true });
+          const simulation = await simulateDraft(netlist, context, carriedInputs(netlist), {
+            allowPaused: true, preserveRun: state.simulationProblem === undefined,
+          });
           applyRefreshedDefinitions(context, simulation);
         });
       } catch (error) {

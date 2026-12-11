@@ -666,6 +666,58 @@ async function openLinkedParent(definitions = resolvedChild()) {
   }, { definitions, rootId: "parent" });
 }
 
+test.each(["layout", "logic", "invalid"])("returning through a placement applies a %s refresh", async (change) => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  model.nudgeComponent("placement", { x: 1, y: 0 });
+  model.select({ kind: "component", id: "placement" });
+  const { draft } = model.getState();
+  model.playClock();
+
+  const circuit = {
+    netlist: child, positions: new Map(child.components.map(({ id }) => [id, { x: 100, y: 120 }])),
+  };
+  await model.openSubcircuit("placement", circuit, { definitions: {}, rootId: "child" });
+  expect(model.getState()).toMatchObject({ draft: circuit, playing: false, canUndo: false });
+
+  if (change === "layout") {
+    await expect(model.returnToParent(async () => { throw new Error("Companion disconnected"); })).rejects.toThrow("Companion disconnected");
+    expect(model.getState().draft).toBe(circuit);
+  }
+  const revised = change === "layout" ? child : change === "logic"
+    ? { ...child, wires: [child.wires[0], link("invert", "out", "out", "in")] }
+    : { ...child, components: child.components.filter(({ id }) => id !== "out"), wires: [child.wires[0]] };
+  await model.returnToParent(async (ids, rootId) => {
+    expect(ids).toEqual(["child"]);
+    expect(rootId).toBe("parent");
+    return resolvedChild(revised, "updated");
+  });
+  expect(model.getState()).toMatchObject({
+    rootId: "parent", selection: { kind: "component", id: "placement" }, playing: false, canUndo: true,
+  });
+  expect(model.getState().draft).toBe(draft);
+  expect(model.getState().definitions.child.revision).toBe("updated");
+  const signals = () => ["live", "clock", "held", "result"].map((id) => model.signalOf(id));
+  if (change === "layout") {
+    expect(signals()).toEqual([1, 1, 1, 1]);
+    await model.stepClock();
+    expect(signals()).toEqual([1, 0, 1, 1]);
+  } else if (change === "logic") {
+    expect(signals()).toEqual([1, 0, 0, 0]);
+  } else {
+    expect(statusText(model.getState())).toMatch(/paused.*invalid output pin placement.out/i);
+    model.select({ kind: "wire", wire: linkedParent.wires[3] });
+    await model.removeSelection();
+    expect(model.getState().simulationProblem).toBeUndefined();
+    expect(model.signalOf("live")).toBe(1);
+    await model.undo();
+    expect(model.getState().draft).toBe(draft);
+  }
+  await model.undo();
+  expect(model.getState().draft.positions.get("placement")).toEqual({ x: 460, y: 120 });
+});
+
 test("live inputs and layout changes preserve playback until a netlist edit is applied", async () => {
   await openLinkedParent();
   vi.useFakeTimers();

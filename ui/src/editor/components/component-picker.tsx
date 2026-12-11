@@ -5,7 +5,8 @@ import type { CircuitDefinition, SavedCircuitSummary } from "../../../../server/
 import type { BusComponent, Kind } from "../../../../engine/types";
 import type { Point } from "../model/layout";
 import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
-import { useEditor, useEditorView, type CompanionClient } from "./editor-context";
+import type { CompanionClient } from "../workspace/companion-client";
+import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
 const choices: { kind: Kind; label: string; key: string; icon: ReactNode }[] = [
@@ -52,8 +53,9 @@ const byLetter = new Map(choices.map((choice) => [choice.key.toLowerCase(), choi
 
 /** The menu of components, opened at the pointer. A choice lands where the menu opened. */
 export function ComponentPicker() {
-  const { model, recoveredBase, workspace: { companion, saved } } = useEditorView();
-  const rootId = saved?.id ?? recoveredBase?.id;
+  const { model, workspace: { companion, saved } } = useEditorView();
+  const draftRootId = useEditor((state) => state.rootId);
+  const rootId = saved?.id ?? draftRootId;
   const at = useEditor((state) => (state.interaction.kind === "picking" ? state.interaction.at : undefined));
   const bounds = useEditor((state) => state.bounds);
   const menu = useRef<HTMLDivElement>(null);

@@ -32,9 +32,15 @@ function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: Auth
   return Object.keys(components).length || Object.keys(pins).length ? { ...levels, buses: { components, pins } } : levels;
 }
 
-/** Answers the engine's questions with one running simulation. */
+/** Answers the engine's questions for the active circuit and retains paused parent runs. */
 export function createEngineCore(): EngineCore {
   let running: { netlist: AuthoringCircuit; simulator: SimulatorHandle } | undefined;
+  const suspended: (typeof running)[] = [];
+
+  function clearSuspendedRuns() {
+    for (const run of suspended) run?.simulator.free();
+    suspended.length = 0;
+  }
 
   function update(changes: CircuitValues, advanceClock: boolean) {
     if (!running) throw new Error("there is no circuit to simulate");
@@ -86,6 +92,15 @@ export function createEngineCore(): EngineCore {
   return {
     load: (...params) => load(...params).levels,
     refresh: (netlist, inputs, resolution) => load(netlist, inputs, resolution, true),
+    suspendRun() {
+      suspended.push(running);
+      running = undefined;
+    },
+    resumeRun() {
+      running?.simulator.free();
+      running = suspended.pop();
+    },
+    clearSuspendedRuns,
     checkWires(netlist, wires, resolution) {
       try {
         return checkWireCandidates(netlist, wires, resolution).map((reason) => reason === null ? null : reasonOf(reason));
@@ -97,6 +112,7 @@ export function createEngineCore(): EngineCore {
     setInputs: (changes) => update(changes, false),
     stepClock: () => update({}, true),
     dispose() {
+      clearSuspendedRuns();
       running?.simulator.free();
       running = undefined;
     },
@@ -125,6 +141,9 @@ export function createLocalEngine(core: EngineCore): CircuitEngine {
   return {
     load: (...params) => call(() => core.load(...params)),
     refresh: (...params) => call(() => core.refresh(...params)),
+    suspendRun: () => call(core.suspendRun),
+    resumeRun: () => call(core.resumeRun),
+    clearSuspendedRuns: () => call(core.clearSuspendedRuns),
     checkWires: (...params) => call(() => core.checkWires(...params)),
     setInputs: (changes) => call(() => core.setInputs(changes)),
     stepClock: () => call(() => core.stepClock()),
