@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { canRunClock } from "../model/editor-model";
 import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -20,6 +21,7 @@ export function SimulationControls() {
   const { model } = useEditorView();
   const components = useEditor((state) => state.draft.netlist.components);
   const unavailable = useEditor((state) => state.simulationProblem !== undefined);
+  const canClock = useEditor(canRunClock);
   const playing = useEditor((state) => state.playing);
   if (!components.length) return null;
   return (
@@ -27,10 +29,10 @@ export function SimulationControls() {
       {components.some(({ type }) => type === "CLOCK") && (
         <>
           <Button variant="ghost" size="sm" id="step-clock" aria-keyshortcuts="C" title="Step clock (C)"
-            disabled={unavailable || playing} onClick={() => void model.stepClock()}>
+            disabled={!canClock || playing} onClick={() => void model.stepClock()}>
             Step clock <Kbd className="max-sm:hidden">C</Kbd>
           </Button>
-          <Button variant="ghost" size="sm" className="w-14" id="clock-playback" disabled={unavailable}
+          <Button variant="ghost" size="sm" className="w-14" id="clock-playback" disabled={!canClock}
             onClick={playing ? model.pauseClock : model.playClock}>
             {playing ? "Pause" : "Play"}
           </Button>

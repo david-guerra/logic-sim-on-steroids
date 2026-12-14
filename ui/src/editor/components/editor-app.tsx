@@ -106,13 +106,13 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
           <SubcircuitNavigation />
         </div>
         <ShortcutsPanel open={shortcutsOpen} />
-        <div className="canvas-surface flex min-h-0 flex-col">
+        <div className="flex min-h-0 flex-col">
           <OutputsPanel />
           <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
             <AddComponent />
             <div className="relative col-start-2 row-start-1 min-h-0 max-sm:col-span-2">
               <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-auto">
-                <div id="canvas-surface" className="relative min-h-full w-max min-w-full">
+                <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
                   <CircuitCanvas />
                   <ComponentPicker />
                   <SelectionActions />
