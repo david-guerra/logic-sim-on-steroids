@@ -11,7 +11,20 @@ export type EngineCore = { [K in keyof Omit<CircuitEngine, "dispose">]: (...args
 /** The engine's reason for an error, as the editor shows it. */
 export function reasonOf(error: unknown) {
   // Engine messages number wires by index, which means little on a canvas.
-  return (error instanceof Error ? error.message : String(error)).replace(/^wire \d+: /, "");
+  return explainWidthMismatch((error instanceof Error ? error.message : String(error)).replace(/^wire \d+: /, ""));
+}
+
+const bits = (count: string) => `${count} ${count === "1" ? "bit" : "bits"}`;
+
+/** Turns the engine's width check into a sentence that says which component resolves it. */
+function explainWidthMismatch(reason: string) {
+  const match = /^width mismatch from (\S+) \((\d+) bits\) to (\S+) \((\d+) bits\)$/.exec(reason);
+  if (!match) return reason;
+  const [, from, fromBits, to, toBits] = match;
+  const fix = toBits === "1" ? `Use a Split bus to break ${from} into single bits`
+    : fromBits === "1" ? `Use a Join bus to combine single bits into ${bits(toBits)} for ${to}`
+    : `Use a Split bus and a Join bus to build ${bits(toBits)} for ${to}`;
+  return `Bus width mismatch: ${from} carries ${bits(fromBits)} but ${to} takes ${bits(toBits)}. ${fix}, or connect pins of the same width.`;
 }
 
 function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: AuthoredSnapshot): Levels {

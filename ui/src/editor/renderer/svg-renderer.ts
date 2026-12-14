@@ -3,9 +3,9 @@ import type { CircuitDefinition } from "../../../../server/src/companion-protoco
 import { drawPart, svg } from "../../circuit-svg";
 import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
-import { componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
+import { placementLabel, componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
 import { PORT_OUT } from "../../circuit-pins";
-import { HANDLE_TOP, wireCurve, type Point, type Size } from "../model/layout";
+import { HANDLE_TOP, placementOrigin, wireCurve, type Point } from "../model/layout";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
 import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
 import "./svg-renderer.css";
@@ -97,6 +97,12 @@ function drawBusPart(part: BusComponent | { id: string; type: "LOW" }, pins: Pin
   return { group, value, bottom };
 }
 
+function drawSymbol(layer: SVGGElement, part: AuthoringComponent, definition: CircuitDefinition | undefined, pins: PinDescriptor[]) {
+  if (part.type === "SUBCIRCUIT") return drawSubcircuit(part, definition, pins);
+  if ("width" in part || part.type === "LOW") return drawBusPart(part, pins);
+  return { ...drawPart(layer, part, { x: 0, y: 0 }), bottom: 45 };
+}
+
 /** Draws the circuit as SVG in `root`. Each component and wire is a focusable element the tests and screen readers use. */
 export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): CircuitRenderer {
   const wireLayer = svg("g", { class: "editor-wires" });
@@ -107,6 +113,10 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   marker.append(svg("path", { d: "M -7,0 H 7 M 0,-7 V 7" }));
   marker.style.display = "none";
   overlay.append(marker);
+  const preview = svg("g", { role: "img", class: "placement-preview" });
+  function movePreview({ x, y }: Point) {
+    preview.setAttribute("transform", `translate(${x},${y})`);
+  }
   const pending = svg("path", { class: "pending-wire" });
 
   let netlist: AuthoringCircuit = { components: [], wires: [] };
@@ -120,11 +130,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   }, { root: viewport, rootMargin: "64px" });
 
   function createPart(part: AuthoringComponent, definition: CircuitDefinition | undefined, pinLayout: PinDescriptor[]): DrawnPart {
-    const drawnPart = part.type === "SUBCIRCUIT"
-      ? drawSubcircuit(part, definition, pinLayout)
-      : "width" in part || part.type === "LOW" ? drawBusPart(part, pinLayout)
-        : { ...drawPart(symbolLayer, part, { x: 0, y: 0 }), bottom: 45 };
-    const { group, value, bottom } = drawnPart;
+    const { group, value, bottom } = drawSymbol(symbolLayer, part, definition, pinLayout);
     const width = part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH - 16 : 93;
     const handle = svg("rect", {
       class: "component-handle", x: 8, y: HANDLE_TOP, width, height: bottom - HANDLE_TOP, rx: 6,
@@ -173,6 +179,10 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     drawn.group.dataset.component = id;
     drawn.title.textContent = `${id} (${drawn.definition?.name ?? kindName(part)})`;
     drawn.label.textContent = shortId(id);
+    if (part.type !== "SUBCIRCUIT") {
+      const kind = drawn.group.querySelector<SVGTextElement>(".kind-label");
+      if (kind) kind.style.display = id.toUpperCase().replace(/_?\d+$/, "") === part.type ? "none" : "";
+    }
     drawn.handle.setAttribute("aria-label", `${id} (${drawn.definition?.name ?? part.type})`);
     if (drawn.toggle) {
       drawn.toggle.setAttribute("aria-label", `Toggle ${id}`);
@@ -301,6 +311,17 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   /** Draws the placement mark, the wire being connected, and the pins it can reach. */
   function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
+    if (interaction.kind === "placing") {
+      preview.replaceChildren();
+      const { part, context } = interaction;
+      const definition = definitionOf(part, context?.definitions ?? {});
+      const { group } = drawSymbol(preview, part, definition, pinsFor(part, definition));
+      preview.append(group);
+      group.removeAttribute("data-component");
+      preview.setAttribute("aria-label", `${placementLabel(interaction)} preview`);
+      overlay.append(preview);
+      movePreview(placementOrigin(interaction.part.type, interaction.at));
+    } else preview.remove();
     marker.style.display = interaction.kind === "picking" ? "" : "none";
     if (interaction.kind === "picking") marker.setAttribute("transform", `translate(${interaction.at.x},${interaction.at.y})`);
     const wiring = interaction.kind === "wiring" ? interaction : undefined;
@@ -339,12 +360,6 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     for (const { wire, group } of routes.values()) group.setAttribute("aria-pressed", String(wireKey(wire) === selectedWire));
   }
 
-  function resize({ width, height }: Size) {
-    root.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    root.style.width = `${width}px`;
-    root.style.height = `${height}px`;
-  }
-
   function hitAtElement(target: EventTarget | null): CanvasHit {
     const element = target instanceof Element ? target : null;
     const group = element?.closest<SVGGElement>("[data-component]");
@@ -362,11 +377,22 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   return {
     element: root,
+    movePreview,
+    contentBounds: () => symbolLayer.getBBox(),
+    setView({ x, y, width, height, scale }) {
+      root.setAttribute("viewBox", `${-x / scale} ${-y / scale} ${width / scale} ${height / scale}`);
+      root.style.width = `${width}px`;
+      root.style.height = `${height}px`;
+      const spacing = 24 * scale * 2 ** -Math.floor(Math.log2(scale));
+      root.style.setProperty("--origin-x", `${x}px`);
+      root.style.setProperty("--origin-y", `${y}px`);
+      root.style.setProperty("--spacing-grid", `${spacing}px`);
+      root.style.setProperty("--grid-position", `${x - spacing / 2}px ${y - spacing / 2}px`);
+    },
     render(state) {
-      const { draft, definitions, levels, interaction, selection, bounds, simulationProblem } = state;
+      const { draft, definitions, levels, interaction, selection, simulationProblem } = state;
       const pinsChanged = definitions !== last?.definitions;
       const structure = pinsChanged || draft.netlist !== last?.draft.netlist;
-      if (bounds !== last?.bounds) resize(bounds);
       if (structure) reconcile(draft.netlist, definitions, simulationProblem !== undefined);
       if (structure || draft.positions !== last?.draft.positions) {
         reposition(draft.positions, pinsChanged || (structure && Boolean(simulationProblem || last?.simulationProblem)));
@@ -385,10 +411,15 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     hitAt: (event) => hitAtElement(event.target),
     hitAtPoint: (clientX, clientY) => hitAtElement(document.elementFromPoint(clientX, clientY)),
     focus(target: FocusTarget) {
-      if (target.kind === "canvas") root.focus();
+      if (target.kind === "canvas") root.focus({ preventScroll: true });
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
       else if (target.kind === "input") partsById.get(target.id)?.toggle?.focus();
-      else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();
+      else {
+        // Firefox can scroll to the SVG group origin when a new wire receives focus.
+        // Keep the endpoints where the user just connected them.
+        const route = [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire));
+        route?.group.focus({ preventScroll: true });
+      }
     },
     dispose: () => visibility.disconnect(),
   };

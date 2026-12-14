@@ -8,6 +8,7 @@
   "bin": { "logic-sim-on-steroids": "dist/stdio.mjs" },
   "files": ["dist/stdio.mjs", "dist/index.html"],
   "scripts": {
+    "prototype:workspace": "vite build --config ui/vite.config.ts --mode prototype",
     "build:wasm": "wasm-pack build engine --target web --out-dir pkg --out-name engine --locked",
     "build:ui": "vite build --config ui/vite.config.ts",
     "build:editor": "vite build --config ui/vite.config.ts --mode editor",

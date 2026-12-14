@@ -1,87 +1,92 @@
+import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
-import { canRunClock } from "../model/editor-model";
-import { openPickerHere, useEditor, useEditorView } from "./editor-context";
+import { useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceDialog } from "./workspace-dialog";
+import { WorkspaceIcon } from "./workspace-icon";
 
-const barButton = "h-7 gap-2 rounded-md border-border px-2.5 pr-1.5 text-xs font-medium shadow-none "
-  + "hover:border-border-strong aria-expanded:border-border-strong aria-expanded:bg-accent";
+const button = "h-8 gap-1.5 px-2 text-xs has-[>svg]:px-2 max-sm:h-11 aria-expanded:bg-accent";
+const barButton = `${button} max-sm:has-[>svg]:w-11`;
+const actionButton = `${button} max-sm:justify-start`;
 
-/** Global controls stay compact so the canvas keeps the focus. */
 export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: boolean; onToggleShortcuts(): void }) {
-  const view = useEditorView();
+  const { model, workspace: { active, companion, saved, isActiveDirty } } = useEditorView();
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
-  const { components } = useEditor((state) => state.draft.netlist);
-  const hasSimulationProblem = useEditor((state) => state.simulationProblem !== undefined);
-  const canClock = useEditor(canRunClock);
-  const playing = useEditor((state) => state.playing);
-  const { companion, saved } = view.workspace;
+  const components = useEditor((state) => state.draft.netlist.components);
+  const dirty = useSyncExternalStore(model.subscribe, isActiveDirty);
+  const status = active.conflict ? "Save conflict" : dirty ? "Unsaved changes" : saved ? "Saved" : "Unsaved draft";
+  const name = saved?.name ?? active.conflict?.name ?? (active.exampleNetlist ? "Half adder" : "Untitled circuit");
   return (
-    <header className="flex min-h-11 items-center justify-between gap-x-4 gap-y-2 border-b bg-background px-4">
-      <h1 className="m-0 text-[13px] font-semibold tracking-[-.01em]">Circuit editor</h1>
-      <nav className="flex flex-wrap items-center justify-end gap-1.5" aria-label="Editor">
-        <Button
-          variant="outline" className={barButton} id="add-component" aria-haspopup="menu"
-          aria-controls="component-picker" aria-keyshortcuts="A" onClick={() => openPickerHere(view)}
-        >
-          Add component <Kbd className="max-sm:hidden">A</Kbd>
+    <header className="flex h-[54px] items-center gap-3 border-b bg-chrome px-4 max-sm:gap-0 max-sm:px-1">
+      <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-[var(--highlight)] text-background max-sm:hidden">
+        <WorkspaceIcon name="pulse" />
+      </span>
+      <div className="min-w-0 border-r pr-4 max-sm:px-1 sm:min-w-36">
+        <h1 className="truncate text-sm font-semibold tracking-tight max-sm:text-xs" title={name}>{name}</h1>
+        <p role="status" title={saved && !dirty ? `Saved revision ${saved.revision}` : undefined}
+          className={`text-xs max-[360px]:text-[11px] ${active.conflict ? "font-semibold text-[var(--error-text)]" : "text-muted-foreground"}`}>
+          {status}
+        </p>
+      </div>
+      <nav className="flex flex-1 items-center gap-1 max-sm:gap-0" aria-label="Editor">
+        <Button variant="ghost" className={barButton} disabled={!canUndo} aria-keyshortcuts="Control+Z Meta+Z"
+          title={`Undo (${MOD_KEY}+Z)`} onClick={() => void model.undo()}>
+          <WorkspaceIcon name="undo" /><span className="max-sm:sr-only">Undo</span>
         </Button>
-        <Button
-          variant="outline" className={barButton} disabled={!canUndo} aria-keyshortcuts="Control+Z Meta+Z"
-          title={`Undo (${MOD_KEY}+Z)`} onClick={() => void view.model.undo()}
-        >
-          Undo
+        <Button variant="ghost" className={barButton} disabled={!canRedo} aria-keyshortcuts="Shift+Control+Z Shift+Meta+Z"
+          title={`Redo (Shift+${MOD_KEY}+Z)`} onClick={() => void model.redo()}>
+          <WorkspaceIcon name="redo" /><span className="max-sm:sr-only">Redo</span>
         </Button>
-        <Button
-          variant="outline" className={barButton} disabled={!canRedo} aria-keyshortcuts="Shift+Control+Z Shift+Meta+Z"
-          title={`Redo (Shift+${MOD_KEY}+Z)`} onClick={() => void view.model.redo()}
-        >
-          Redo
-        </Button>
-        <Button
-          variant="outline" className={barButton} id="step-clock" aria-keyshortcuts="C"
-          disabled={!canClock || playing} onClick={() => void view.model.stepClock()}
-        >
-          Step clock <Kbd className="max-sm:hidden">C</Kbd>
-        </Button>
-        <Button
-          variant="outline" className={`${barButton} w-14 px-0${playing ? " border-border-strong bg-accent" : ""}`}
-          id="clock-playback" disabled={!canClock}
-          onClick={playing ? view.model.pauseClock : view.model.playClock}
-        >
-          {playing ? "Pause" : "Play"}
-        </Button>
-        <Button
-          variant="outline" className={barButton} id="reset-simulation" aria-keyshortcuts="R"
-          disabled={hasSimulationProblem || components.length === 0} onClick={() => void view.model.resetSimulation()}
-        >
-          Reset simulation <Kbd className="max-sm:hidden">R</Kbd>
-        </Button>
-        {companion && components.some(({ type }) => type === "SUBCIRCUIT") && (
-          <Button
-            variant="outline" className={barButton} id="refresh-subcircuits"
-            title="Load the latest saved subcircuit definitions"
-            onClick={() => void view.model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id)}
-          >
-            Refresh subcircuits
+        <div className="flex-1" />
+        <WorkspaceActions>
+          {companion && components.some(({ type }) => type === "SUBCIRCUIT") && (
+            <Button variant="ghost" className={actionButton} id="refresh-subcircuits"
+              title="Load the latest saved subcircuit definitions"
+              onClick={() => void model.refreshSubcircuits(companion.resolveSubcircuits, saved?.id)}>
+              <WorkspaceIcon name="refresh" /><span className="sm:max-md:sr-only">Refresh subcircuits</span>
+            </Button>
+          )}
+          <Button variant="ghost" className={actionButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
+            title="Keyboard shortcuts (?)" aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}>
+            <WorkspaceIcon name="help" /><span className="sm:max-md:sr-only">Shortcuts</span>
           </Button>
-        )}
-        <Button
-          variant="outline" className={barButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
-          aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}
-        >
-          Shortcuts <Kbd className="max-sm:hidden">?</Kbd>
-        </Button>
-        <WorkspaceDialog buttonClassName={barButton} />
-        <a
-          href="./index.html"
-          className="px-1.5 text-xs text-muted-foreground no-underline hover:text-foreground hover:underline hover:underline-offset-[.2em]"
-        >
-          Setup
-        </a>
+          <a href="./index.html" className="rounded-md max-sm:flex max-sm:h-11 max-sm:items-center px-2 py-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
+            Setup
+          </a>
+        </WorkspaceActions>
+        <WorkspaceDialog buttonClassName="h-8 px-3 text-xs shadow-none max-sm:h-11 max-sm:px-2" />
       </nav>
     </header>
+  );
+}
+
+function WorkspaceActions({ children }: { children: ReactNode }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const more = useRef<HTMLButtonElement>(null);
+  function closeMore() {
+    if (!moreOpen) return;
+    setMoreOpen(false);
+    more.current?.focus();
+  }
+  return (
+    <div className="relative" onBlur={(event) => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setMoreOpen(false);
+    }} onKeyDown={(event) => {
+      if (moreOpen && event.key === "Escape") {
+        event.stopPropagation();
+        closeMore();
+      }
+    }}>
+      <Button ref={more} variant="ghost" className="size-11 sm:hidden" aria-label="More actions"
+        title="More actions" aria-expanded={moreOpen} aria-controls="workspace-actions"
+        onClick={(event) => { event.currentTarget.focus(); setMoreOpen(!moreOpen); }}>
+        <WorkspaceIcon name="more" />
+      </Button>
+      <div id="workspace-actions" onClick={closeMore}
+        className={`sm:flex sm:items-center sm:gap-1 max-sm:absolute max-sm:right-0 max-sm:top-full max-sm:z-30 max-sm:rounded-lg max-sm:border max-sm:bg-popover max-sm:p-1 max-sm:shadow-float ${moreOpen ? "max-sm:grid" : "max-sm:hidden"}`}>
+        {children}
+      </div>
+    </div>
   );
 }

@@ -18,11 +18,19 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
   ));
   const firefoxVersion = (await driver.getCapabilities()).get("browserVersion");
 
+  // The editor pads the sheet for panning. Compare the same circuit origin at 100% editor zoom.
+  const showOrigin = `
+    const scroller = document.querySelector('#canvas-scroll');
+    const origin = new DOMPoint(0, 0).matrixTransform(document.querySelector('#circuit').getScreenCTM());
+    const rect = scroller.getBoundingClientRect();
+    scroller.scrollBy(origin.x - rect.left, origin.y - rect.top);
+  `;
+
   async function reportViewport(netlist) {
     await driver.manage().window().setRect(windowSize);
     const viewport = await driver.executeScript(`
-      const scroller = document.querySelector('#canvas-scroll');
-      scroller.scrollTo({ left: 0, top: 0, behavior: 'instant' });
+      document.querySelector('[aria-label="Reset zoom to 100%"]')?.click();
+      ${showOrigin}
       const canvas = scroller.getBoundingClientRect();
       const visible = [...document.querySelectorAll('[data-component] .component-handle')].filter((handle) => {
         const { left, right, top, bottom } = handle.getBoundingClientRect();
@@ -73,7 +81,7 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     `, source, event, selector, text ?? null);
     if (event === "pointerdown") {
       const { x, y } = await driver.executeScript(`
-        document.querySelector('#canvas-scroll').scrollTo({ left: 0, top: 0, behavior: 'instant' });
+        ${showOrigin}
         const { left, top, width, height } = document.querySelector(arguments[0]).getBoundingClientRect();
         return { x: Math.round(left + width / 2), y: Math.round(top + height / 2) };
       `, source);
@@ -120,10 +128,11 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     const done = arguments[0];
     const viewport = document.querySelector('#canvas-scroll');
     const intervals = [];
+    const origin = viewport.scrollLeft;
     let runs = 0;
     function pan() {
       if (runs === 6) return done(intervals);
-      const destination = runs++ % 2 === 0 ? Math.min(640, viewport.scrollWidth - viewport.clientWidth) : 0;
+      const destination = runs++ % 2 === 0 ? Math.min(origin + 640, viewport.scrollWidth - viewport.clientWidth) : origin;
       if (destination === viewport.scrollLeft) return done([]);
       let previousPosition = viewport.scrollLeft;
       let previousFrame;
@@ -179,10 +188,33 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     content.requestAnimationFrame(zoom);
   `));
   const zoomSamples = await driver.executeAsyncScript("window.zoomIntervals.then(arguments[0]);");
+  const wheelSamples = await driver.executeAsyncScript(`
+    const done = arguments[0];
+    const canvas = document.querySelector('#circuit');
+    const zoom = document.querySelector('[aria-label="Reset zoom to 100%"]');
+    if (!zoom) return done([]);
+    const intervals = [];
+    const initialZoom = zoom.textContent;
+    let last;
+    function frame(now) {
+      if (last !== undefined) intervals.push(now - last);
+      if (intervals.length === 1 && zoom.textContent === initialZoom) return done(null);
+      last = now;
+      const deltaY = intervals.length % 24 < 12 ? -11 : 11;
+      canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 400, deltaY, cancelable: true }));
+
+      if (intervals.length < 119) requestAnimationFrame(frame);
+      else done(intervals);
+    }
+    requestAnimationFrame(frame);
+  `);
   await click(play);
+  assert.ok(wheelSamples, "editor wheel zoom should change the displayed scale");
   assert.equal(zoomSamples.length, zoomUpdates - 1, "measure every zoom frame interval");
   const results = {};
-  for (const [name, samples] of Object.entries({ wire: wireSamples, pause: pauseSamples, pan: panSamples, zoom: zoomSamples })) {
+  const measurements = { wire: wireSamples, pause: pauseSamples, pan: panSamples, zoom: zoomSamples };
+  if (wheelSamples.length) measurements.wheel = wheelSamples;
+  for (const [name, samples] of Object.entries(measurements)) {
     assert.ok(samples.length >= 30 && samples.every((sample) => Number.isFinite(sample) && sample >= 0), name);
     samples.sort((a, b) => a - b);
     const p95 = samples[Math.ceil(samples.length * 0.95) - 1];

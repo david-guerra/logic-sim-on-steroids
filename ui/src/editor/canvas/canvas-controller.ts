@@ -1,6 +1,7 @@
+import type { CanvasView } from "./canvas-view";
 import type { Follow } from "../model/command-queue";
 import type { EditorModel, Selection } from "../model/editor-model";
-import { pinLocation, type Point } from "../model/layout";
+import { pinLocation, placementCenter, placementOrigin, type Point } from "../model/layout";
 import type { CanvasHit, CircuitRenderer } from "../renderer/circuit-renderer";
 
 /** Pointer travel that turns a press into a drag. */
@@ -42,7 +43,7 @@ function travel(press: Press, point: Point) {
  * Turns pointer and keyboard gestures on the canvas into editor commands. It knows the canvas only through the
  * renderer's hit tests, so it works with any renderer.
  */
-export function attachCanvasController(model: EditorModel, renderer: CircuitRenderer): CanvasController {
+export function attachCanvasController(model: EditorModel, renderer: CircuitRenderer, camera: CanvasView): CanvasController {
   const root = renderer.element;
   /**
    * A press on a component's body or switch, which moves the component once it becomes a drag. `follow` reaches the
@@ -51,6 +52,8 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   let componentPress: (Press & { id: string; follow: Follow; offset: Point; onSwitch: boolean }) | undefined;
   /** A press on a pin that started a wire. A drag drops the wire on release. A click leaves it on the pointer. */
   let wirePress: Press | undefined;
+  let pan: { pointer: number; last: Point } | undefined;
+  const screen = (event: MouseEvent) => ({ x: event.clientX, y: event.clientY });
   let pointerOnCanvas: Point | undefined;
   /** Set when a pointer gesture already handled the press, so the click that follows does not select. */
   let clickHandled = false;
@@ -67,10 +70,31 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     componentPress = undefined;
   }
 
+  function followPointer() {
+    const { interaction } = model.getState();
+    if (interaction.kind !== "placing" || !pointerOnCanvas) return;
+    const at = renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y);
+    renderer.movePreview(placementOrigin(interaction.part.type, at));
+  }
+  const unsubscribe = camera.subscribe(followPointer);
+
   const listeners: { [K in keyof HTMLElementEventMap]?: (event: HTMLElementEventMap[K]) => void } = {
     pointerdown(event) {
+      if (!event.isPrimary || pan) return;
       clickHandled = false;
-      if (!event.isPrimary || event.button !== 0) return;
+      if (event.button === 1 || (camera.isHand() && event.button === 0)) {
+        event.preventDefault();
+        clickHandled = true;
+        pan = { pointer: event.pointerId, last: screen(event) };
+        root.setPointerCapture(event.pointerId);
+        root.setAttribute("data-panning", "");
+        return;
+      }
+      if (event.button !== 0) return;
+      if (model.getState().interaction.kind === "placing") {
+        event.preventDefault();
+        return;
+      }
       // A name still being typed is kept, and the press then acts on the renamed component.
       void model.settleRename();
       const hit = renderer.hitAt(event);
@@ -84,7 +108,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       }
       if (hit.kind === "pin") {
         clickHandled = true;
-        wirePress = { pointer: event.pointerId, pressedAt: point, dragging: false };
+        wirePress = { pointer: event.pointerId, pressedAt: screen(event), dragging: false };
         root.setPointerCapture(event.pointerId);
         void model.startWiring(hit.pin, "pointer");
         return;
@@ -93,17 +117,23 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       const origin = model.getState().draft.positions.get(hit.id);
       if (!origin) return;
       componentPress = {
-        pointer: event.pointerId, pressedAt: point, dragging: false, id: hit.id, follow: model.followRenames(),
+        pointer: event.pointerId, pressedAt: screen(event), dragging: false, id: hit.id, follow: model.followRenames(),
         offset: { x: point.x - origin.x, y: point.y - origin.y }, onSwitch: hit.area === "switch",
       };
       // Capturing on the pressed element keeps the following click and dblclick aimed at the component.
       (event.target as Element).setPointerCapture(event.pointerId);
     },
     pointermove(event) {
+      pointerOnCanvas = screen(event);
+      if (pan?.pointer === event.pointerId) {
+        camera.panBy(pan.last.x - event.clientX, pan.last.y - event.clientY);
+        pan.last = pointerOnCanvas;
+        return;
+      }
+      if (model.getState().interaction.kind === "placing") return followPointer();
       const point = at(event);
-      pointerOnCanvas = point;
       if (wirePress?.pointer === event.pointerId) {
-        travel(wirePress, point);
+        travel(wirePress, screen(event));
         model.aimWiring(point, pinUnder(event));
         return;
       }
@@ -113,7 +143,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         if (pending.source === "pointer" && !wirePress) model.aimWiring(point, pinUnder(event));
         return;
       }
-      if (componentPress?.pointer !== event.pointerId || !travel(componentPress, point)) return;
+      if (componentPress?.pointer !== event.pointerId || !travel(componentPress, screen(event))) return;
       const { id, follow, offset } = componentPress;
       model.dragComponent(follow(id), { x: point.x - offset.x, y: point.y - offset.y });
     },
@@ -136,15 +166,25 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       if (dragging) void model.finishWiring(pinUnder(event), at(event));
     },
     lostpointercapture(event) {
+      if (pan?.pointer === event.pointerId) {
+        pan = undefined;
+        root.removeAttribute("data-panning");
+      }
       if (event.pointerId === componentPress?.pointer) endComponentPress();
     },
     pointerleave() {
       pointerOnCanvas = undefined;
     },
     click(event) {
-      if (!clickHandled) model.select(selectionOf(renderer.hitAt(event)));
+      if (clickHandled) return;
+      if (model.getState().interaction.kind === "placing") {
+        const center = placementCenter(at(event));
+        camera.reveal(center);
+        void model.placePreview(center);
+      } else model.select(selectionOf(renderer.hitAt(event)));
     },
     dblclick(event) {
+      if (camera.isHand()) return;
       const hit = renderer.hitAt(event);
       if (hit.kind === "canvas") model.openPicker(at(event));
       // Quick repeated toggles are not a request to rename.
@@ -184,8 +224,9 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
 
   for (const [type, listener] of Object.entries(listeners)) root.addEventListener(type, listener as EventListener);
   return {
-    pointer: () => pointerOnCanvas,
+    pointer: () => pointerOnCanvas && renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y),
     dispose() {
+      unsubscribe();
       for (const [type, listener] of Object.entries(listeners)) root.removeEventListener(type, listener as EventListener);
     },
   };

@@ -3,7 +3,7 @@ import type { DirectPlacements, ResolvedSavedCircuit, SavedCircuitEntry } from "
 import { findComponent, type Draft } from "../model/circuit-edits";
 import type { DefinitionContext, DraftSession, EditorModel, EditorState } from "../model/editor-model";
 import { createHalfAdderDraft } from "../model/half-adder";
-import type { Point } from "../model/layout";
+import { CanvasView, type Framing } from "../canvas/canvas-view";
 import type { CompanionClient, SavedCircuitBase } from "./companion-client";
 import { clearConflictingDraft, type RecoveredDraft, type RecoveryBase } from "./draft-recovery";
 
@@ -23,7 +23,7 @@ interface DraftMetadata {
 
 interface ParentView {
   draft: DraftMetadata;
-  scroll: Point;
+  framing?: Framing;
 }
 
 interface InactiveDraft extends ParentView {
@@ -31,8 +31,8 @@ interface InactiveDraft extends ParentView {
   definitions: DefinitionContext["definitions"];
 }
 
-interface CanvasView {
-  scroll: Point;
+interface PendingView {
+  framing?: Framing;
   focused?: HTMLElement | SVGElement;
   focusInput?: string;
 }
@@ -94,6 +94,7 @@ export function useWorkspaceNavigation(
   restored: RecoveredDraft | undefined, recoveries: RecoveredDraft[],
   initialExample: boolean, initialNavigationError?: string,
 ) {
+  const [camera] = useState(() => new CanvasView(viewport));
   const [companion, setCompanion] = useState<CompanionClient>();
   const workspaceId = useRef(initialWorkspaceId);
   const [active, setActive] = useState<DraftMetadata>(() => restored
@@ -104,14 +105,14 @@ export function useWorkspaceNavigation(
     recoveries.map(({ base, draft, context }) => {
       const metadata = recoveredMetadata(base, draft);
       return [draftKey(metadata), {
-        draft: metadata, definitions: context.definitions, scroll: { x: 0, y: 0 },
+        draft: metadata, definitions: context.definitions,
         session: { draft, selection: undefined, inputs: {}, undoSteps: [], redoSteps: [] },
       }];
     }),
   ));
   const [pending, setPending] = useState<string>();
   const [navigationError, setNavigationError] = useState(initialNavigationError);
-  const [canvasView, setCanvasView] = useState<CanvasView>();
+  const [canvasView, setCanvasView] = useState<PendingView>();
   const changingDraft = useRef(false);
   const navigating = useRef(false);
   const parent = parents.at(-1);
@@ -121,9 +122,9 @@ export function useWorkspaceNavigation(
     if (canvasView.focusInput) model.focusInput(canvasView.focusInput);
     else if (canvasView.focused?.isConnected) canvasView.focused.focus({ preventScroll: true });
     else model.focusSelection();
-    viewport.current?.scrollTo(canvasView.scroll.x, canvasView.scroll.y);
+    camera.restore(canvasView.framing);
     setCanvasView(undefined);
-  }, [canvasView, model, pending, viewport]);
+  }, [canvasView, model, pending, camera]);
 
   function isActiveDirty() {
     return draftIsDirty(active, model.getState().draft);
@@ -144,16 +145,17 @@ export function useWorkspaceNavigation(
       if (conflict) clearConflictingDraft(conflict);
     }
     setActive(newDraft(model.getState().draft));
+    setCanvasView({});
     setInactiveDrafts(new Map());
     setParents([]);
     setNavigationError(undefined);
   }
 
   async function captureActive() {
-    const { scrollLeft = 0, scrollTop = 0 } = viewport.current ?? {};
+    const framing = camera.capture();
     const session = await model.captureDraft();
     const { definitions } = model.getState();
-    return { draft: active, session, definitions, scroll: { x: scrollLeft, y: scrollTop } };
+    return { draft: active, session, definitions, framing };
   }
 
   function activateDraft(next: DraftMetadata, previous: InactiveDraft) {
@@ -191,22 +193,22 @@ export function useWorkspaceNavigation(
     }
     setParents([]);
     setNavigationError(undefined);
-    setCanvasView({ scroll: retained?.scroll ?? { x: 0, y: 0 } });
+    setCanvasView({ framing: retained?.framing });
   }
 
-  function navigate(message: string, action: (scroll: Point) => Promise<Point>, focusInput?: string) {
+  function navigate(message: string, action: (framing: Framing) => Promise<Framing | undefined>, focusInput?: string) {
     if (navigating.current) return false;
     navigating.current = true;
-    const { scrollLeft = 0, scrollTop = 0 } = viewport.current ?? {};
+    const framing = camera.capture();
     const focused = document.activeElement;
     const view = {
-      scroll: { x: scrollLeft, y: scrollTop },
+      framing,
       focused: focused instanceof HTMLElement || focused instanceof SVGElement ? focused : undefined,
     };
     setPending(message);
     setNavigationError(undefined);
-    void action(view.scroll).then((scroll) => {
-      setCanvasView({ scroll, focusInput });
+    void action(view.framing).then((framing) => {
+      setCanvasView({ framing, focusInput });
     }, (error: unknown) => {
       setCanvasView(view);
       setNavigationError(error instanceof Error ? error.message : String(error));
@@ -226,7 +228,7 @@ export function useWorkspaceNavigation(
     return navigate("Opening half adder…", async () => {
       await changeDraft(() => model.openDraft(createHalfAdderDraft()));
       setActive(newDraft(model.getState().draft, true));
-      return { x: 0, y: 0 };
+      return undefined;
     }, "A");
   }
 
@@ -235,7 +237,7 @@ export function useWorkspaceNavigation(
     if (!companion || selection?.kind !== "component" || interaction.kind !== "idle") return false;
     const placement = findComponent(draft, selection.id);
     if (placement?.type !== "SUBCIRCUIT") return false;
-    return navigate("Opening saved circuit…", async (scroll) => {
+    return navigate("Opening saved circuit…", async (framing) => {
       model.pauseClock();
       if (active.circuitId === placement.circuitId || parents.some(({ draft }) => draft.circuitId === placement.circuitId)) {
         throw new Error("This circuit is already open in the current path. Use Back to return to its draft.");
@@ -251,8 +253,8 @@ export function useWorkspaceNavigation(
         await changeDraft(() => model.openSubcircuit(placement.id, draft, context));
         activateDraft(savedDraft(entry, companion, model.getState().draft), previous);
       }
-      setParents((path) => [...path, { draft: active, scroll }]);
-      return retained?.scroll ?? { x: 0, y: 0 };
+      setParents((path) => [...path, { draft: active, framing }]);
+      return retained?.framing;
     });
   }
 
@@ -263,12 +265,12 @@ export function useWorkspaceNavigation(
       await changeDraft(() => model.returnToParent(companion.resolveSubcircuits, parent.draft.saved?.id));
       activateDraft(parent.draft, previous);
       setParents((path) => path.slice(0, -1));
-      return parent.scroll;
+      return parent.framing;
     });
   }
 
   return {
-    companion, setCompanion, workspaceId, active, setActive, saved: active.saved, changingDraft, navigating,
+    camera, companion, setCompanion, workspaceId, active, setActive, saved: active.saved, changingDraft, navigating,
     isActiveDirty, inactiveDrafts,
     openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, navigationError,
     canOpenHalfAdder, openHalfAdder,

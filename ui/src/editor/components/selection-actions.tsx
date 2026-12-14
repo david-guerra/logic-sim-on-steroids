@@ -38,7 +38,6 @@ export function SelectionActions() {
   const draft = useEditor((state) => (state.interaction.kind === "idle" && state.selection ? state.draft : undefined));
   const definitions = useEditor((state) => state.definitions);
   const selection = useEditor((state) => state.selection);
-  const bounds = useEditor((state) => state.bounds);
   const toolbar = useRef<HTMLDivElement>(null);
 
   const part = draft && selection?.kind === "component" ? findComponent(draft, selection.id) : undefined;
@@ -52,22 +51,26 @@ export function SelectionActions() {
   let place: OverlayPlacement | undefined;
   if (part) {
     const { x, y } = draft!.positions.get(part.id)!;
-    place = ({ width, height }) => {
-      const above = y + HANDLE_TOP - 6 - height;
-      return { left: x + bodyCenterX(part.type) - width / 2, top: above >= 4 ? above : y + 51 };
+    place = ({ width, height }, project) => {
+      const anchor = project({ x: x + bodyCenterX(part.type), y: y + HANDLE_TOP });
+      const above = anchor.y - 6 - height;
+      return { x: anchor.x - width / 2, y: above >= 4 ? above : project({ x, y: y + 51 }).y };
     };
   } else if (wire) {
     const middle = wireMidpoint(
       pinLocation(draft!, definitions, wire.from, "output"), pinLocation(draft!, definitions, wire.to, "input"),
     );
-    place = ({ width, height }) => ({ left: middle.x - width / 2, top: middle.y - 12 - height });
+    place = ({ width, height }, project) => {
+      const { x, y } = project(middle);
+      return { x: x - width / 2, y: y - 12 - height };
+    };
   }
-  useOverlayPosition(toolbar, place, bounds);
+  useOverlayPosition(toolbar, place);
 
   return (
     <div
       ref={toolbar} id="selection-actions" role="toolbar" aria-label="Selection actions" hidden={!place}
-      className="absolute z-10 flex gap-0.5 rounded-[7px] bg-primary p-[3px] shadow-float"
+      className="absolute z-10 flex w-max max-w-[calc(100cqw-8px)] max-h-[calc(100cqh-8px)] flex-wrap overflow-auto gap-0.5 rounded-[7px] bg-primary p-[3px] shadow-float"
     >
       {companion && part?.type === "SUBCIRCUIT" && (
         <Button variant="ghost" className={actionButton} data-action="open-saved-circuit"
