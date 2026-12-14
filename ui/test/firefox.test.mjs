@@ -118,6 +118,8 @@ async function expectIdentity(find, name, status) {
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
 const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
+// Match the editor's wire focus. Firefox can otherwise scroll to the SVG group origin.
+const focusWire = (driver, wire) => driver.executeScript("arguments[0].focus({ preventScroll: true })", wire);
 const namedOutputs = (driver) => driver.executeScript(`
   return Object.fromEntries([...document.querySelectorAll('#named-outputs dl > div')].map((row) => [
     row.querySelector('dt').textContent, row.querySelector('dd').textContent,
@@ -441,7 +443,7 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
 
   await expectIdentity(find, "Half adder", "Unsaved draft");
   const wire = await find(wireElement("Sum", "in"));
-  await driver.executeScript("arguments[0].focus()", wire);
+  await focusWire(driver, wire);
   await type(Key.ENTER, Key.DELETE);
   await expectOutputs("X", "0");
   await expectIdentity(find, "Half adder", "Unsaved changes");
@@ -1675,7 +1677,7 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   await checkVisibleRoutes();
   const removeWire = async (selector) => {
     const route = await find(selector);
-    await driver.executeScript("arguments[0].focus()", route);
+    await focusWire(driver, route);
     await type(Key.ENTER);
     const deleteAction = await find('#selection-actions [data-action="delete"]');
     await driver.wait(until.elementIsVisible(deleteAction), 5000);
@@ -2551,7 +2553,7 @@ async function openSharedEditor(t, sourceWorkspace, options) {
   };
   const disconnect = async (id, input) => {
     const route = await find(wireElement(id, input));
-    await driver.executeScript("arguments[0].focus()", route);
+    await focusWire(driver, route);
     await type(Key.ENTER, Key.DELETE);
     await driver.wait(until.stalenessOf(route), 5000);
   };
