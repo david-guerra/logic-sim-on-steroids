@@ -2467,6 +2467,8 @@ test("Firefox builds a bus ALU and tests its placement through MCP", { timeout: 
   const { code, client, driver, find, click, place, placeSaved, wire, value, setValue, save, reopen, connect } =
     await openSharedEditor(t, undefined, { largeSheet: true });
   const { full, adder } = await saveAdderForAlu(code);
+  // Make room for the result port at x = 1165 without changing the circuit scale.
+  await click('[aria-label="Collapse library"]');
   await place("BUS_INPUT", "A", 85, 110);
   await place("BUS_INPUT", "B", 85, 315);
   await place("INPUT", "Select", 85, 495);
