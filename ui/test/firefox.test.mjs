@@ -342,26 +342,33 @@ for (const theme of ["light", "dark"]) {
     await find("#workspace-status");
     await click("#workspace-close");
     assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "workspace-toggle");
-    for (const width of [390, 320, 1024]) {
+    await expectIdentity(find, name, "Saved");
+    await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
+    await driver.actions().sendKeys(Key.ENTER, Key.ARROW_DOWN).perform();
+    for (const width of [390, 320, 1024, 1440]) {
       await driver.switchTo().defaultContent();
       await driver.executeScript("arguments[0].width = arguments[1]", frame, width);
       await driver.switchTo().frame(frame);
-      await expectIdentity(find, name, "Saved");
+      await expectIdentity(find, name, "Unsaved changes");
       assert.equal(await driver.executeScript(`
+        const header = document.querySelector("header").getBoundingClientRect();
         const title = document.querySelector("header h1");
         const status = document.querySelector("header [role=status]");
         const undo = document.querySelector('button[title^="Undo"]');
         const circuits = document.querySelector("#workspace-toggle");
         return title.clientWidth > 0 && title.title === arguments[0] &&
-          status.scrollWidth <= status.clientWidth && status.getBoundingClientRect().bottom <= 54 &&
+          status.scrollWidth <= status.clientWidth && status.getBoundingClientRect().bottom <= header.bottom &&
           title.getBoundingClientRect().right <= undo.getBoundingClientRect().left &&
           circuits.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth === innerWidth;
       `, name), true, `header fits at ${width}px`);
       if (width < 640) {
         await click('[aria-label="More actions"]');
-        assert.ok(await (await find("#shortcuts-toggle")).isDisplayed());
+        const shortcuts = await find("#shortcuts-toggle");
+        await driver.actions().sendKeys(Key.TAB).perform();
+        assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "shortcuts-toggle");
         assert.ok(await (await driver.findElement(By.linkText("Setup"))).isDisplayed());
         await driver.actions().sendKeys(Key.ESCAPE).perform();
+        assert.equal(await shortcuts.isDisplayed(), false);
         assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "More actions");
       }
     }
