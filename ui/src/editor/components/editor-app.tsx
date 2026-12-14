@@ -6,6 +6,7 @@ import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
 import { CanvasTools, SimulationControls, ZoomControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
+import { ComponentLibrary } from "./component-library";
 import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
@@ -108,23 +109,26 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
           <SubcircuitNavigation />
         </div>
         <ShortcutsPanel open={shortcutsOpen} />
-        <div className="flex min-h-0 flex-col">
-          <OutputsPanel />
-          <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
-            <CanvasTools />
-            <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
-              <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
-                <CircuitCanvas />
+        <div className="flex min-h-0">
+          <ComponentLibrary />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <OutputsPanel />
+            <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
+              <CanvasTools />
+              <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
+                <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
+                  <CircuitCanvas />
+                </div>
+                <ComponentPicker />
+                <SelectionActions />
+                <RenameField />
+                <CanvasHint />
+                <EmptyBoard />
               </div>
-              <ComponentPicker />
-              <SelectionActions />
-              <RenameField />
-              <CanvasHint />
-              <EmptyBoard />
-            </div>
-            <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
-              <SimulationControls />
-              <ZoomControls />
+              <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
+                <SimulationControls />
+                <ZoomControls />
+              </div>
             </div>
           </div>
         </div>

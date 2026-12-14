@@ -27,6 +27,8 @@ Select **Try a half adder** on the Pages site to open an editable example. Turn 
 
 The editor fits the circuit when it opens. Press `F` to fit it again. Scroll over a pin to zoom around it, or use **−** and **+** to zoom around the center. Click the percentage to return to 100%. Drag with **Pan** or the middle mouse button to move around the sheet. **Select** or `Esc` leaves Pan mode.
 
+On desktop, search **Components** by name or type (for example, `DFF`). Click a result or use ↑ and ↓ followed by Enter to place it beside the selection or near the center of the view. Type a name and press Enter. Press Esc in search to return to the circuit. Collapse the library for more canvas space.
+
 Select **Add component**, or double-click or right-click the canvas to open the component picker at the pointer. The component lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
 
 To connect a wire, drag from one pin to another. Pins that can take the wire are ringed, and the reason a pin would be rejected appears before you release. You can also click a pin and then click the other end. Click the switch on an INPUT to toggle its live value. New inputs start at `0` and new flip-flops at `X`. Select an INPUT or DFF to set its declared **Initial signal** to `0`, `1`, or `X`.

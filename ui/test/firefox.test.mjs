@@ -63,9 +63,9 @@ async function servePages(t, { editorScript } = {}) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { fromSetupPage = false, browserZoom = false, example = false, largeSheet = false } = {}) {
+async function openEditor(t, { theme, fromSetupPage = false, browserZoom = false, example = false, largeSheet = false } = {}) {
   const url = await servePages(t);
-  const driver = await openFirefox(t, { browserZoom, largeSheet });
+  const driver = await openFirefox(t, { theme, browserZoom, largeSheet });
   if (fromSetupPage) {
     await driver.get(url);
     await driver.findElement(By.linkText("Open blank editor")).click();
@@ -121,6 +121,78 @@ const namedOutputs = (driver) => driver.executeScript(`
   ]));
 `);
 
+test("the offline component library filters by name and type and places one named part", async (t) => {
+  const { driver, find, findAll, click, type, chord } = await openEditor(t);
+  const search = await find('[aria-label="Search components"]');
+  const results = () => findAll('aside [role="option"]').then(items => Promise.all(items.map(item => item.getText())));
+  await search.click();
+  await type("aBc");
+  assert.equal(await (await find("#component-picker")).isDisplayed(), false);
+  assert.deepEqual(await results(), []);
+  assert.match(await (await find("aside")).getText(), /No components found/);
+  await click('[aria-label="Clear search"]');
+  assert.ok(await driver.executeScript("return document.activeElement === arguments[0]", search));
+  await type("dFf");
+  assert.deepEqual(await results(), ["D flip-flop"]);
+  assert.doesNotMatch(await (await find("aside")).getText(), /Ports|Logic gates/i);
+  await click('[aria-label="Clear search"]');
+  await type("pUt");
+  assert.deepEqual(await results(), ["Input", "Output"]);
+  await type(Key.ARROW_DOWN, Key.ENTER);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "component-id");
+  assert.equal(await (await find("#component-id")).getAttribute("value"), "OUT1");
+  await type("Probe", Key.ENTER);
+  await driver.wait(until.elementLocated(By.css('[data-component="Probe"]')), 3000);
+  assert.equal((await findAll("[data-component]")).length, 1);
+  await chord("z", Key.CONTROL);
+  await driver.wait(async () => !(await findAll("[data-component]")).length, 3000);
+});
+
+test("clicking a library result places beside the selection and reveals it for naming", async (t) => {
+  const { driver, find, place, type, centerOf, click } = await openEditor(t);
+  await place("INPUT", "Source", 855, 170);
+  await (await find('[aria-label="Search components"]')).sendKeys("xor");
+  await click('aside [role="option"]');
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "component-id");
+  await type("Parity", Key.ENTER);
+  const gate = await driver.wait(until.elementLocated(By.css('[data-component="Parity"] .component-handle')), 3000);
+  const source = await centerOf(await find('[data-component="Source"] .component-handle'));
+  const target = await centerOf(gate);
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  assert.ok(target.x > source.x && Math.abs(target.y - source.y) < 3);
+  assert.ok(target.x < canvas.x + canvas.width, "new gate is visible");
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`the ${theme} component library gives the canvas room and restores keyboard focus`, async (t) => {
+    const { driver, find, click, type } = await openEditor(t, { theme, example: true });
+    const search = await find('[aria-label="Search components"]');
+    const activeLabel = async () => (await driver.switchTo().activeElement()).getAttribute("aria-label");
+    for (const [width, height] of [[1440, 900], [1024, 768]]) {
+      await driver.manage().window().setRect({ width, height });
+      const library = await (await find('aside[aria-label="Component library"]')).getRect();
+      const canvas = await (await find("#canvas-scroll")).getRect();
+      assert.equal(library.width, 220);
+      assert.ok(library.x + library.width <= canvas.x && canvas.x + canvas.width <= width);
+      await click('[aria-label="Collapse library"]');
+      assert.equal(await search.isDisplayed(), false);
+      assert.equal(await activeLabel(), "Expand library");
+      assert.ok((await (await find("#canvas-scroll")).getRect()).width > canvas.width);
+      await type(Key.ENTER);
+      assert.equal(await activeLabel(), "Search components");
+      assert.ok(await driver.executeScript(`
+        const input = document.activeElement;
+        return input.matches(':focus-visible') && getComputedStyle(input).boxShadow !== "none"
+          && matchMedia("(prefers-color-scheme: " + arguments[0] + ")").matches;
+      `, theme));
+      await type("x", Key.ESCAPE);
+      assert.equal(await activeLabel(), "Circuit canvas");
+      assert.equal(await search.getAttribute("value"), "");
+    }
+    await expectIdentity(find, "Half adder", "Unsaved draft");
+  });
+}
+
 test("Firefox fits the half adder and zooms around the pointer", async (t) => {
   const { driver, find, click, type, pinCenter, distance } = await openEditor(t, { example: true });
   const zoom = () => find('[aria-label="Reset zoom to 100%"]');
@@ -156,10 +228,11 @@ test("Firefox keeps the picker and its placement in view near the sheet origin",
   const { driver, find, click, type, centerOf, distance } = await openEditor(t);
   await driver.manage().window().setRect({ width: 1024, height: 500 });
   await click('[aria-label="Pan"]');
-  await driver.actions().move({ x: 160, y: 120 }).press().move({ x: 520, y: 210 }).release().perform();
-  await type(Key.ESCAPE);
-  await driver.actions().move({ x: 180, y: 145 }).doubleClick().perform();
   const area = await (await find("#canvas-scroll")).getRect();
+  const inside = (x, y) => ({ x: area.x + x, y: area.y + y });
+  await driver.actions().move(inside(90, 65)).press().move(inside(450, 155)).release().perform();
+  await type(Key.ESCAPE);
+  await driver.actions().move(inside(110, 90)).doubleClick().perform();
   const picker = await (await find("#component-picker")).getRect();
   assert.ok(picker.y >= area.y && picker.y + picker.height <= area.y + area.height);
   const marker = await centerOf(await find(".placement-marker"));
@@ -239,7 +312,7 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   const reset = await (await find("#reset-simulation")).getRect();
   const canvas = await (await find("#canvas-scroll")).getRect();
   assert.ok(add.x < canvas.x && add.y > header.height, "editing tools sit beside the canvas");
-  assert.ok(reset.x < 80 && reset.y >= canvas.y + canvas.height, "simulation sits at bottom left");
+  assert.ok(reset.x >= add.x - 10 && reset.x < canvas.x && reset.y >= canvas.y + canvas.height, "simulation sits at bottom left");
   assert.match(await (await find("#named-outputs")).getText(), /Turn on A and B/);
   for (const [input, sum, carry] of [["A", "1", "0"], ["B", "0", "1"], ["A", "1", "0"]]) {
     await click(`[data-component="${input}"] .switch-track`);
