@@ -4,6 +4,7 @@ import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
 import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
+import { AddComponent, SimulationControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
@@ -99,24 +100,32 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
       {workspace.pending && <p role="status" className="absolute top-12 left-4 z-40 rounded-md border bg-background px-3 py-1 shadow-float">
         {workspace.pending}
       </p>}
-      <main inert={Boolean(workspace.pending)} className="relative grid h-dvh grid-rows-[auto_1fr_auto]">
+      <main inert={Boolean(workspace.pending)} className="relative grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto]">
         <div>
           <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
           <SubcircuitNavigation />
-          <OutputsPanel />
         </div>
         <ShortcutsPanel open={shortcutsOpen} />
-        <div className="relative min-h-0">
-          <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-auto bg-background">
-            <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
-              <CircuitCanvas />
-              <ComponentPicker />
-              <SelectionActions />
-              <RenameField />
-              <CanvasHint />
+        <div className="canvas-surface flex min-h-0 flex-col">
+          <OutputsPanel />
+          <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
+            <AddComponent />
+            <div className="relative col-start-2 row-start-1 min-h-0 max-sm:col-span-2">
+              <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-auto">
+                <div id="canvas-surface" className="relative min-h-full w-max min-w-full">
+                  <CircuitCanvas />
+                  <ComponentPicker />
+                  <SelectionActions />
+                  <RenameField />
+                  <CanvasHint />
+                </div>
+              </div>
+              <EmptyBoard />
+            </div>
+            <div className="col-span-2 row-start-2 flex min-h-14 items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
+              <SimulationControls />
             </div>
           </div>
-          <EmptyBoard />
         </div>
         <StatusBar />
       </main>

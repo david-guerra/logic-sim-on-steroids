@@ -173,6 +173,10 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     drawn.group.dataset.component = id;
     drawn.title.textContent = `${id} (${drawn.definition?.name ?? kindName(part)})`;
     drawn.label.textContent = shortId(id);
+    if (part.type !== "SUBCIRCUIT") {
+      const kind = drawn.group.querySelector<SVGTextElement>(".kind-label");
+      if (kind) kind.style.display = id.toUpperCase().replace(/_?\d+$/, "") === part.type ? "none" : "";
+    }
     drawn.handle.setAttribute("aria-label", `${id} (${drawn.definition?.name ?? part.type})`);
     if (drawn.toggle) {
       drawn.toggle.setAttribute("aria-label", `Toggle ${id}`);

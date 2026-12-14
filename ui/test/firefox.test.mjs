@@ -124,6 +124,18 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
     return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
   `);
   await expectOutputs("0", "0");
+  const gateLabels = (id) => driver.executeScript(`
+    return [...document.querySelectorAll('[data-component="' + arguments[0] + '"] text')]
+      .filter(label => label.getBoundingClientRect().width > 0).map(label => label.textContent);
+  `, id);
+  assert.deepEqual(await gateLabels("XOR"), ["XOR", "0"]);
+  const header = await (await find("header")).getRect();
+  assert.ok(header.height >= 48 && header.height <= 60);
+  const add = await (await find("#add-component")).getRect();
+  const reset = await (await find("#reset-simulation")).getRect();
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  assert.ok(add.x < canvas.x && add.y > header.height, "editing tools sit beside the canvas");
+  assert.ok(reset.x < 80 && reset.y >= canvas.y + canvas.height, "simulation sits at bottom left");
   assert.match(await (await find("#named-outputs")).getText(), /Turn on A and B/);
   for (const [input, sum, carry] of [["A", "1", "0"], ["B", "0", "1"], ["A", "1", "0"]]) {
     await click(`[data-component="${input}"] .switch-track`);
@@ -143,6 +155,11 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   const modifier = process.platform === "darwin" ? Key.COMMAND : Key.CONTROL;
   await chord("z", modifier);
   await expectOutputs("1", "0");
+  await driver.actions().doubleClick(await find('[data-component="XOR"] .component-handle')).perform();
+  await type("Parity", Key.ENTER);
+  assert.deepEqual(await gateLabels("Parity"), ["XOR", "Parity", "1"]);
+  await click('button[title^="Undo"]');
+  assert.deepEqual(await gateLabels("XOR"), ["XOR", "1"]);
   await driver.navigate().refresh();
   await expectOutputs("0", "0");
 });
@@ -272,6 +289,14 @@ test("Firefox starts the first-run flow from the home page at a narrow width", {
       });
   `);
   assert.equal(inView, true, "both switches and the output report fit the initial viewport");
+  assert.equal(await driver.executeScript(`
+    return document.documentElement.scrollWidth === innerWidth &&
+      [...document.querySelectorAll('header nav > button, header nav > a, #add-component, #reset-simulation')]
+        .every(control => {
+          const { left, right, top, bottom, width } = control.getBoundingClientRect();
+          return width > 0 && left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+        });
+  `), true, "the header and edge controls remain in reach");
   for (const id of ["A", "B"]) await (await driver.findElement(By.css(`[data-component="${id}"] .switch-track`))).click();
   await driver.wait(async () => (await namedOutputs(driver)).Carry === "1", 5000);
   assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "1" });
@@ -1247,7 +1272,7 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
     await expectInitial(value);
   };
 
-  assert.equal(await (await find("#step-clock")).isEnabled(), false);
+  assert.equal((await findAll("#step-clock")).length, 0, "a blank draft has no clock controls");
   await click("#add-component");
   const choices = await Promise.all((await findAll("#component-picker [data-place]"))
     .map((item) => item.getAttribute("data-place")));

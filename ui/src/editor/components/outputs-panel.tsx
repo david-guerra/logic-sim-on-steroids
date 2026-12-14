@@ -17,11 +17,11 @@ export function OutputsPanel() {
     <section
       id="named-outputs" aria-labelledby="named-outputs-heading" tabIndex={0}
       aria-describedby={unavailable ? "named-outputs-unavailable" : undefined}
-      className="flex max-h-24 flex-wrap items-baseline gap-x-5 gap-y-1 overflow-auto border-b bg-chrome px-4 py-1.5 text-xs focus-visible:-outline-offset-2"
+      className="mx-auto mt-3 flex max-h-24 max-w-[calc(100%-24px)] flex-wrap items-baseline justify-center gap-x-4 gap-y-1 overflow-auto rounded-xl border bg-chrome px-4 py-2 shadow-xs text-xs focus-visible:-outline-offset-2"
     >
       <h2 id="named-outputs-heading" className="font-semibold">Outputs</h2>
       {unavailable && <p id="named-outputs-unavailable" className="report-error">Simulation unavailable</p>}
-      <dl className="flex min-w-0 flex-wrap gap-x-5 gap-y-1">
+      <dl className="flex min-w-0 flex-wrap gap-x-5 font-mono gap-y-1">
         {outputs.map(({ part, index }) => {
           const value = unavailable ? "—" : String(componentValue(levels, part, index));
           return (
