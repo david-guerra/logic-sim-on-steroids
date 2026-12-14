@@ -5,8 +5,13 @@ import { choices, groups, type ComponentChoice } from "./component-choices";
 import { WorkspaceIcon } from "./workspace-icon";
 import { useEditorView } from "./editor-context";
 
+function choiceId(choice: ComponentChoice) {
+  return `choice-${choice.kind}`;
+}
+
 export function ComponentLibrary() {
   const { model, workspace: { camera } } = useEditorView();
+  const toggle = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState("");
@@ -21,8 +26,12 @@ export function ComponentLibrary() {
   const active = results[index];
 
   useLayoutEffect(() => {
+    if (!collapsed && toggle.current === document.activeElement) search.current?.focus();
+  }, [collapsed]);
+
+  useLayoutEffect(() => {
     if (active && search.current === document.activeElement) {
-      document.getElementById(`choice-${active.kind}`)?.scrollIntoView({ block: "nearest" });
+      document.getElementById(choiceId(active))?.scrollIntoView({ block: "nearest" });
     }
   }, [active, query]);
 
@@ -38,11 +47,13 @@ export function ComponentLibrary() {
     filter("");
   }
 
-  function navigate(event: KeyboardEvent<HTMLInputElement>) {
+  function navigate(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       filter("");
       model.focusSelection();
+    } else if (event.target !== search.current) {
+      return;
     } else if (event.key === "Enter" && active) {
       place(active);
     } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && results.length) {
@@ -59,21 +70,20 @@ export function ComponentLibrary() {
       style={{ width: collapsed ? 48 : 220 }}>
       <div className="flex items-center justify-between px-2 pt-2">
         {!collapsed && <h2 className="px-2 font-semibold">Components</h2>}
-        <Button size="icon-sm" variant="ghost" title={toggleLabel} aria-label={toggleLabel}
+        <Button ref={toggle} size="icon-sm" variant="ghost" title={toggleLabel} aria-label={toggleLabel}
           aria-expanded={!collapsed} aria-controls="library-content" onClick={() => {
             filter("");
             setCollapsed(!collapsed);
-            if (collapsed) requestAnimationFrame(() => search.current?.focus());
           }}>
           <WorkspaceIcon name="library" />
         </Button>
       </div>
       <div id="library-content" hidden={collapsed} className="flex min-h-0 flex-col">
-        <div className="relative m-3">
+        <div className="relative m-3" onKeyDown={navigate}>
           <Input ref={search} role="combobox" aria-label="Search components" placeholder="Search components"
             autoComplete="off" spellCheck={false} aria-expanded="true" aria-controls="component-results"
-            aria-activedescendant={active && `choice-${active.kind}`} aria-autocomplete="list"
-            value={query} onChange={event => filter(event.target.value)} onKeyDown={navigate}
+            aria-activedescendant={active && choiceId(active)} aria-autocomplete="list"
+            value={query} onChange={event => filter(event.target.value)}
             className="h-8 bg-background pr-8 md:text-[13px]" />
           {query && <Button variant="ghost" size="icon-xs" aria-label="Clear search" className="absolute top-1 right-1"
             onClick={() => { filter(""); search.current?.focus(); }}>×</Button>}
@@ -84,7 +94,7 @@ export function ComponentLibrary() {
             <div key={group} role="group" aria-label={group} className="mb-3">
               <h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">{group}</h3>
               {items.map(choice => (
-                <button key={choice.kind} type="button" role="option" tabIndex={-1} id={`choice-${choice.kind}`}
+                <button key={choice.kind} type="button" role="option" tabIndex={-1} id={choiceId(choice)}
                   aria-selected={choice === active} onClick={() => place(choice)}
                   className="flex h-8 w-full items-center gap-3 rounded-md px-2 hover:bg-accent
                     [aside:focus-within_&]:aria-selected:bg-background [aside:focus-within_&]:aria-selected:shadow-[inset_2px_0_var(--ink-strong)]">

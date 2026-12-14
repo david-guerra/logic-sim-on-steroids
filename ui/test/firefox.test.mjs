@@ -185,7 +185,12 @@ for (const theme of ["light", "dark"]) {
         return input.matches(':focus-visible') && getComputedStyle(input).boxShadow !== "none"
           && matchMedia("(prefers-color-scheme: " + arguments[0] + ")").matches;
       `, theme));
-      await type("x", Key.ESCAPE);
+      await type("x");
+      if (width === 1024) {
+        await type(Key.TAB);
+        assert.equal(await activeLabel(), "Clear search");
+      }
+      await type(Key.ESCAPE);
       assert.equal(await activeLabel(), "Circuit canvas");
       assert.equal(await search.getAttribute("value"), "");
     }
