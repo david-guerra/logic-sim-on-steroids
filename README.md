@@ -19,7 +19,7 @@ npm test
 npm run build:mcpb
 ```
 
-`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save circuits, step and reprogram the saved CPU, verify circuits through MCP, and test the bundled viewer in a sandboxed iframe. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
+`cargo test --locked` covers the gate truth tables, the half adder, the full adder, and the 2-bit counter. `npm run test:unit` builds the engine and runs the editor model's unit tests with the Rust engine as the validator. `npm test` also exercises the companion's save API, tests saved-circuit tools through stdio MCP, and checks the bare-netlist tools with the companion stopped. With desktop Firefox installed, run `npm run test:firefox` to build the Pages site locally, build and save circuits, step and reprogram the saved CPU, verify circuits through MCP, and test the bundled viewer in a sandboxed iframe. The suite runs headless by default so desktop window limits do not shrink the test canvas. Set `FIREFOX_HEADED=1` to watch it run. Set `FIREFOX_BINARY` if Selenium cannot find your Firefox executable.
 
 ## Browser editor
 
@@ -66,7 +66,7 @@ Each sheet supports up to 256 authored components and 512 wires. The browser edi
 
 ### Place a saved circuit
 
-After pairing the editor, open the component picker and choose a combinational circuit from **Saved circuits**. You can place a circuit that itself contains other saved circuits. The picker hides circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
+After pairing the editor, search **Components** by saved circuit name or choose a combinational circuit from **Saved circuits** in the quick picker. Use **Reload** in the library to update the list of choices. You can place a circuit that itself contains other saved circuits. Both lists hide circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
 
 A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
 
@@ -170,7 +170,7 @@ The trace reports `Y` as `1`, `0`, then `"X"`.
 
 ### Buses in the browser editor
 
-Choose a width from 2 to 8 bits in the component picker, then add a multi-bit input or output. The picker starts at 4 bits. Connect pins of the same width. Bus wires are thicker than one-bit wires. Select a multi-bit input to edit **Value**, then press Enter to apply the whole value. Use **Initial value** to set what the input reads when opening or resetting the circuit. Values use `0`, `1`, and `X`, most significant bit first, as in `10X0`.
+In the desktop library or quick picker, set **Bus width** to 2 through 8 bits before choosing a multi-bit input, multi-bit output, Split bus, or Join bus. The default is 4 bits. The status line shows the width while you preview a library choice. Connect pins of the same width. Bus wires are thicker than one-bit wires. Select a multi-bit input to edit **Value**, then press Enter to apply the whole value. Use **Initial value** to set what the input reads when opening or resetting the circuit. Values use `0`, `1`, and `X`, most significant bit first, as in `10X0`.
 
 Use a split to access individual bits and a join to combine them. Each lane is labeled with its bit number, starting at `0` for the least significant bit. An unplugged join lane reads `X`. The **Fixed zero** component gives a circuit a constant one-bit input without exposing a new pin when nested.
 

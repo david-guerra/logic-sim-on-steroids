@@ -20,6 +20,8 @@ const prefix = "/logic-sim-on-steroids/";
 
 async function openFirefox(t, { theme, browserZoom = false, largeSheet = false } = {}) {
   const options = new firefox.Options();
+  // Desktop window managers can clamp large sheets below the library breakpoint.
+  if (!process.env.FIREFOX_HEADED) options.addArguments("-headless");
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
   if (theme) options.setPreference("layout.css.prefers-color-scheme.content-override", theme === "dark" ? 0 : 1);
   const builder = new Builder().forBrowser("firefox").setFirefoxOptions(options);
@@ -855,6 +857,8 @@ test("wiring from a pin previews the connection and keeps the circuit intact whe
   await driver.actions().release().perform();
   assert.equal((await findAll(".pending-wire")).length, 0);
   assert.equal((await findAll(wireElement("xor", "a"))).length, 1);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("data-wire-to"), "xor.a");
+  assert.ok(distance(start, await pinCenter("A", "out")) < 1, "focusing the new wire keeps both pins in view");
 
   const xorA = await pinCenter("xor", "a");
   const bOut = await pinCenter("B", "out");

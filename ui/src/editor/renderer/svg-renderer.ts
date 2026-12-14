@@ -414,7 +414,12 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       if (target.kind === "canvas") root.focus({ preventScroll: true });
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
       else if (target.kind === "input") partsById.get(target.id)?.toggle?.focus();
-      else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();
+      else {
+        // Firefox can scroll to the SVG group origin when a new wire receives focus.
+        // Keep the endpoints where the user just connected them.
+        const route = [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire));
+        route?.group.focus({ preventScroll: true });
+      }
     },
     dispose: () => visibility.disconnect(),
   };

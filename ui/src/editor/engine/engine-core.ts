@@ -21,9 +21,9 @@ function explainWidthMismatch(reason: string) {
   const match = /^width mismatch from (\S+) \((\d+) bits\) to (\S+) \((\d+) bits\)$/.exec(reason);
   if (!match) return reason;
   const [, from, fromBits, to, toBits] = match;
-  const fix = Number(fromBits) > Number(toBits)
-    ? `Use a Split bus to break ${from} into single bits`
-    : `Use a Join bus to combine single bits into ${bits(toBits)} for ${to}`;
+  const fix = toBits === "1" ? `Use a Split bus to break ${from} into single bits`
+    : fromBits === "1" ? `Use a Join bus to combine single bits into ${bits(toBits)} for ${to}`
+    : `Use a Split bus and a Join bus to build ${bits(toBits)} for ${to}`;
   return `Bus width mismatch: ${from} carries ${bits(fromBits)} but ${to} takes ${bits(toBits)}. ${fix}, or connect pins of the same width.`;
 }
 
