@@ -27,7 +27,7 @@ Select **Try a half adder** on the Pages site to open an editable example. Turn 
 
 The editor fits the circuit when it opens. Press `F` to fit it again. Scroll over a pin to zoom around it, or use **−** and **+** to zoom around the center. Click the percentage to return to 100%. Drag with **Pan** or the middle mouse button to move around the sheet. **Select** or `Esc` leaves Pan mode.
 
-On desktop, search **Components** by name or type (for example, `DFF`). Click a result or use ↑ and ↓ followed by Enter to place it beside the selection or near the center of the view. Type a name and press Enter. Press Esc in search to return to the circuit. Collapse the library for more canvas space.
+On desktop, search **Components** by name or type (for example, `DFF`). Click a result to preview the symbol, then click or tap the canvas to place it. Esc cancels the preview. From search, use ↑ and ↓ followed by Enter to place beside the selection or near the center of the view. Type a name and press Enter. Press Esc in search to return to the circuit. Collapse the library for more canvas space.
 
 Select **Add component**, or double-click or right-click the canvas to open the component picker at the pointer. The component lands where you clicked with a default ID that you can type over right away. Double-click a component later to rename it. Drag a component to move it.
 

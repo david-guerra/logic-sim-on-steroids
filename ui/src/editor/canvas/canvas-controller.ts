@@ -1,7 +1,7 @@
 import type { CanvasView } from "./canvas-view";
 import type { Follow } from "../model/command-queue";
 import type { EditorModel, Selection } from "../model/editor-model";
-import { pinLocation, type Point } from "../model/layout";
+import { pinLocation, placementCenter, placementOrigin, type Point } from "../model/layout";
 import type { CanvasHit, CircuitRenderer } from "../renderer/circuit-renderer";
 
 /** Pointer travel that turns a press into a drag. */
@@ -70,6 +70,14 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     componentPress = undefined;
   }
 
+  function followPointer() {
+    const { interaction } = model.getState();
+    if (interaction.kind !== "placing" || !pointerOnCanvas) return;
+    const at = renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y);
+    renderer.movePreview(placementOrigin(interaction.part.type, at));
+  }
+  const unsubscribe = camera.subscribe(followPointer);
+
   const listeners: { [K in keyof HTMLElementEventMap]?: (event: HTMLElementEventMap[K]) => void } = {
     pointerdown(event) {
       if (!event.isPrimary || pan) return;
@@ -83,6 +91,10 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         return;
       }
       if (event.button !== 0) return;
+      if (model.getState().interaction.kind === "placing") {
+        event.preventDefault();
+        return;
+      }
       // A name still being typed is kept, and the press then acts on the renamed component.
       void model.settleRename();
       const hit = renderer.hitAt(event);
@@ -118,6 +130,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         pan.last = pointerOnCanvas;
         return;
       }
+      if (model.getState().interaction.kind === "placing") return followPointer();
       const point = at(event);
       if (wirePress?.pointer === event.pointerId) {
         travel(wirePress, screen(event));
@@ -163,7 +176,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       pointerOnCanvas = undefined;
     },
     click(event) {
-      if (!clickHandled) model.select(selectionOf(renderer.hitAt(event)));
+      if (clickHandled) return;
+      if (model.getState().interaction.kind === "placing") {
+        const center = placementCenter(at(event));
+        camera.reveal(center);
+        void model.placePreview(center);
+      } else model.select(selectionOf(renderer.hitAt(event)));
     },
     dblclick(event) {
       if (camera.isHand()) return;
@@ -208,6 +226,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   return {
     pointer: () => pointerOnCanvas && renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y),
     dispose() {
+      unsubscribe();
       for (const [type, listener] of Object.entries(listeners)) root.removeEventListener(type, listener as EventListener);
     },
   };

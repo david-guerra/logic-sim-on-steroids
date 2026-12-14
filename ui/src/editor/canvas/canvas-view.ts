@@ -34,7 +34,17 @@ export class CanvasView {
   attach(viewport: HTMLElement, renderer: CircuitRenderer) {
     this.renderer = renderer;
     this.restore();
-    const observer = new ResizeObserver(() => this.restore(this.capture()));
+    let top = viewport.getBoundingClientRect().top;
+    const observer = new ResizeObserver(() => {
+      const framing = this.capture();
+      const bounds = viewport.getBoundingClientRect();
+      // When the outputs strip grows above the canvas, keep the circuit under the pointer.
+      if (bounds.top !== top && Math.abs(bounds.bottom - top - this.size.height) < 1) {
+        framing.center.y += (bounds.top - top) / (2 * framing.scale);
+      }
+      top = bounds.top;
+      this.restore(framing);
+    });
     observer.observe(viewport);
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey || !event.deltaY) return;

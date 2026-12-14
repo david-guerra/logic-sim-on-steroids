@@ -26,6 +26,7 @@ export interface CircuitRenderer {
    * so moving a component or toggling an input keeps every other element in place.
    */
   render(state: EditorState): void;
+  movePreview(origin: Point): void;
   contentBounds(): Point & Size;
   setView(view: Point & Size & { scale: number }): void;
   /** Converts viewport coordinates, such as a pointer event's, to canvas coordinates. */

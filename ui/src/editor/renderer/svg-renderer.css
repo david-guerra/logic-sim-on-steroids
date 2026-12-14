@@ -68,3 +68,7 @@
 
 #circuit[data-hand], #circuit[data-hand] * { cursor: grab; }
 #circuit[data-panning], #circuit[data-panning] * { cursor: grabbing; }
+
+.placement-preview { opacity: .7; }
+#circuit .placement-preview .body { stroke: var(--ink-strong); stroke-dasharray: 4 2; }
+#circuit:has(.placement-preview), #circuit:has(.placement-preview) * { cursor: crosshair; }

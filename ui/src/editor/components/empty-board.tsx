@@ -6,7 +6,7 @@ import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 export function EmptyBoard() {
   const view = useEditorView();
   const canTryExample = view.workspace.canOpenHalfAdder(useEditor(pristineBlankDraft));
-  const empty = useEditor((state) => state.draft.netlist.components.length === 0 && state.interaction.kind !== "picking");
+  const empty = useEditor((state) => state.draft.netlist.components.length === 0 && state.interaction.kind === "idle");
   return (
     <div
       id="empty-board" hidden={!empty}

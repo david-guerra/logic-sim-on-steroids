@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { placementCenter } from "../model/layout";
 import { choices, groups, type ComponentChoice } from "./component-choices";
 import { WorkspaceIcon } from "./workspace-icon";
 import { useEditorView } from "./editor-context";
@@ -40,10 +41,17 @@ export function ComponentLibrary() {
     setIndex(0);
   }
 
-  function place(choice: ComponentChoice) {
+  function choose(choice: ComponentChoice, mode: "preview" | "immediate") {
     camera.setHand(false);
-    model.openPickerNear({ viewCenter: camera.capture().center });
-    void model.place(choice.kind);
+    const viewCenter = camera.capture().center;
+    if (mode === "preview") {
+      const at = placementCenter(viewCenter);
+      camera.reveal(at);
+      model.preview(choice.kind, at);
+    } else {
+      model.openPickerNear({ viewCenter });
+      void model.place(choice.kind);
+    }
     filter("");
   }
 
@@ -55,7 +63,7 @@ export function ComponentLibrary() {
     } else if (event.target !== search.current) {
       return;
     } else if (event.key === "Enter" && active) {
-      place(active);
+      choose(active, "immediate");
     } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && results.length) {
       const next = (index + (event.key === "ArrowDown" ? 1 : -1) + results.length) % results.length;
       setIndex(next);
@@ -95,7 +103,7 @@ export function ComponentLibrary() {
               <h3 className="px-2 py-1 text-xs font-medium text-muted-foreground">{group}</h3>
               {items.map(choice => (
                 <button key={choice.kind} type="button" role="option" tabIndex={-1} id={choiceId(choice)}
-                  aria-selected={choice === active} onClick={() => place(choice)}
+                  aria-selected={choice === active} onClick={event => choose(choice, event.detail > 0 ? "preview" : "immediate")}
                   className="flex h-8 w-full items-center gap-3 rounded-md px-2 hover:bg-accent
                     [aside:focus-within_&]:aria-selected:bg-background [aside:focus-within_&]:aria-selected:shadow-[inset_2px_0_var(--ink-strong)]">
                   <svg viewBox="0 0 20 14" aria-hidden="true" className="h-4 w-6 fill-none stroke-current stroke-[1.3]">

@@ -10,14 +10,21 @@ export function CanvasTools() {
   const { camera } = view.workspace;
   const hand = useSyncExternalStore(camera.subscribe, camera.isHand);
   const picking = useEditor((state) => state.interaction.kind === "picking");
+  const placing = useEditor((state) => state.interaction.kind === "placing");
+  const select = !hand && !placing && !picking;
+  function switchTool(pan: boolean) {
+    if (placing || view.model.getState().interaction.kind === "wiring") view.model.backOut();
+    camera.setHand(pan);
+    view.model.focusCanvas();
+  }
   return (
     <div role="group" aria-label="Canvas tools"
       className="mx-3 flex flex-col self-center rounded-xl border bg-chrome p-1 shadow-xs max-sm:row-start-2 max-sm:mb-3 max-sm:flex-row">
-      <Button variant={hand ? "ghost" : "default"} size="icon-sm" title="Select" aria-label="Select"
-        aria-pressed={!hand} onClick={() => camera.setHand(false)}><WorkspaceIcon name="select" /></Button>
+      <Button variant={select ? "default" : "ghost"} size="icon-sm" title="Select" aria-label="Select"
+        aria-pressed={select} onClick={() => switchTool(false)}><WorkspaceIcon name="select" /></Button>
       <Button variant={hand ? "default" : "ghost"} size="icon-sm" title="Pan" aria-label="Pan"
-        aria-pressed={hand} onClick={() => camera.setHand(true)}><WorkspaceIcon name="hand" /></Button>
-      <Button variant="ghost" size="icon-sm" id="add-component" aria-label="Add component" title="Add component (A)"
+        aria-pressed={hand} onClick={() => switchTool(true)}><WorkspaceIcon name="hand" /></Button>
+      <Button variant={placing || picking ? "default" : "ghost"} size="icon-sm" id="add-component" aria-label="Add component" title="Add component (A)"
         aria-haspopup="menu" aria-expanded={picking} aria-controls="component-picker" aria-keyshortcuts="A"
         onClick={() => openPickerHere(view)}>
         <WorkspaceIcon name="add" />

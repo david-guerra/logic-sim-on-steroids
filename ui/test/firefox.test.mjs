@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { Builder, By, Key, until } from "selenium-webdriver";
+import { Pointer } from "selenium-webdriver/lib/input.js";
 import firefox from "selenium-webdriver/firefox.js";
 import { launchCompanion, startCompanion } from "../../server/test/companion-process.mjs";
 import { measureDensePlayback } from "./dense-measurement.mjs";
@@ -148,11 +149,122 @@ test("the offline component library filters by name and type and places one name
   await driver.wait(async () => !(await findAll("[data-component]")).length, 3000);
 });
 
-test("clicking a library result places beside the selection and reveals it for naming", async (t) => {
-  const { driver, find, place, type, centerOf, click } = await openEditor(t);
+test("a library preview follows the pointer and cancels without editing the blank draft", async (t) => {
+  const { driver, find, findAll, click, type, centerOf, distance } = await openEditor(t);
+  await click("#choice-OUTPUT");
+  const spot = { x: 690, y: 310 };
+  await driver.actions().move(spot).perform();
+  assert.equal((await findAll("[data-component]")).length, 0);
+  assert.ok(distance(await centerOf(await find('[aria-label="OUTPUT preview"] .body')), spot) < 3);
+  await type(Key.ESCAPE);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "circuit");
+  assert.equal((await findAll('[aria-label="OUTPUT preview"]')).length, 0);
+  assert.ok(await (await find("#try-half-adder")).isDisplayed());
+  assert.equal(await (await find('[title^="Undo ("]')).isEnabled(), false);
+});
+
+test("the library reveals a legal preview beyond the sheet origin and Pan cancels it", async (t) => {
+  const { driver, find, findAll, click, centerOf } = await openEditor(t);
+  const area = await (await find("#canvas-scroll")).getRect();
+  await click('[aria-label="Pan"]');
+  for (let i = 0; i < 2; i++) {
+    await driver.actions().move({ x: area.x + 20, y: area.y + 20 }).press()
+      .move({ x: area.x + area.width - 20, y: area.y + area.height - 20 }).release().perform();
+  }
+  await click("#choice-XOR");
+  const preview = await centerOf(await find('[aria-label="XOR preview"] .body'));
+  assert.ok(preview.x < area.x + area.width && preview.y < area.y + area.height);
+  await click('[aria-label="Pan"]');
+  assert.equal((await findAll('[aria-label="XOR preview"]')).length, 0);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "circuit");
+});
+
+test("zoomed-out library placement keeps a rejected name and its explanation visible", async (t) => {
+  const { driver, find, click, type } = await openEditor(t);
+  await click('[aria-label="Zoom out"]');
+  await click('[aria-label="Zoom out"]');
+  const area = await (await find("#canvas-scroll")).getRect();
+  const bottom = area.y + area.height;
+  await click("#choice-AND");
+  await driver.actions().move({ x: area.x + 120, y: bottom - 8 }).click().perform();
+  await type("1st", Key.ENTER);
+  const hint = await find("#canvas-hint");
+  await driver.wait(until.elementIsVisible(hint), 2000);
+  const message = await hint.getRect();
+  const field = await (await find("#component-id")).getRect();
+  assert.ok(message.y + message.height <= bottom && field.y + field.height <= bottom);
+  assert.ok(message.y + message.height <= field.y || field.y + field.height <= message.y);
+  await type("Gate", Key.ENTER);
+  const actions = await find("#selection-actions");
+  await driver.wait(until.elementIsVisible(actions), 2000);
+  const toolbar = await actions.getRect();
+  assert.ok(toolbar.y >= area.y && toolbar.y + toolbar.height <= bottom);
+});
+
+test("a library tap places once at 100% and keeps the name field on screen", async (t) => {
+  const { driver, find, findAll, centerOf, distance } = await openEditor(t);
+  const finger = new Pointer("finger", Pointer.Type.TOUCH);
+  const tap = ({ x, y }) => driver.actions().insert(finger,
+    finger.move({ x: Math.round(x), y: Math.round(y) }), finger.press(), finger.release()).perform();
+  await tap(await centerOf(await find("#choice-OUTPUT")));
+  await driver.wait(until.elementLocated(By.css('[aria-label="OUTPUT preview"]')), 2000);
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const spot = { x: canvas.x + canvas.width - 35, y: canvas.y + 80 };
+  await tap(spot);
+  const handle = await driver.wait(until.elementLocated(By.css('[data-component="OUT1"] .component-handle')), 2000);
+  await driver.wait(async () => distance(await centerOf(handle), spot) < 3, 2000, "Output stays at the tap after the strip opens");
+  assert.equal((await findAll("[data-component]")).length, 1);
+  const field = await (await find("#component-id")).getRect();
+  assert.ok(field.width > 0 && field.x + field.width <= canvas.x + canvas.width);
+});
+
+test("library placement on a panned half adder keeps naming and wiring in separate undo steps", async (t) => {
+  const { driver, find, findAll, click, type, chord, point, centerOf, distance, pinCenter, drawWire, value } =
+    await openEditor(t, { example: true });
+  await click('[aria-label="Reset zoom to 100%"]');
+  const xor = await pinCenter("XOR", "out");
+  await driver.actions().scroll(Math.round(xor.x), Math.round(xor.y), 0, -120).perform();
+  const zoom = () => find('[aria-label="Reset zoom to 100%"]').then(button => button.getText());
+  await driver.wait(async () => parseInt(await zoom()) > 100, 2000);
+  await click('[aria-label="Pan"]');
+  await driver.actions().move(xor).press().move({ x: xor.x - 50, y: xor.y - 35 }).release().perform();
+  const anchor = await pinCenter("XOR", "out");
+  const scale = await zoom();
+  const spot = await point(495, 300);
+  await click("#choice-OUTPUT");
+  await driver.actions().move(spot).perform();
+  assert.ok(distance(await centerOf(await find('[aria-label="OUTPUT preview"] .body')), spot) < 4);
+  await driver.actions().click().perform();
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "component-id");
+  assert.equal(await (await find('[aria-label="Select"]')).getAttribute("aria-pressed"), "true");
+  await type("Probe", Key.ENTER);
+  const probe = '[data-component="Probe"] .component-handle';
+  const handle = await driver.wait(until.elementLocated(By.css(probe)), 3000);
+  assert.equal((await findAll("[data-component]")).length, 7);
+  assert.ok(distance(await centerOf(handle), spot) < 4);
+  assert.ok(distance(await pinCenter("XOR", "out"), anchor) < 2);
+  assert.equal(await zoom(), scale);
+  await drawWire("XOR", "Probe", "in");
+  await driver.wait(async () => await value("Probe") === "0", 3000);
+  await driver.actions().move(await centerOf(await find('[aria-label="Toggle B"]'))).click().perform();
+  await driver.wait(async () => await value("Probe") === "1" && await value("Sum") === "1", 3000);
+  await chord("z", Key.CONTROL);
+  await driver.wait(async () => await value("Probe") === "X", 3000);
+  await chord("z", Key.CONTROL);
+  await driver.wait(until.stalenessOf(handle), 3000);
+  assert.equal((await findAll("[data-component]")).length, 6);
+  await chord("z", Key.CONTROL, Key.SHIFT);
+  await driver.wait(until.elementLocated(By.css(probe)), 3000);
+  assert.equal(await value("Probe"), "X");
+  await chord("z", Key.CONTROL, Key.SHIFT);
+  await driver.wait(async () => await value("Probe") === "1", 3000);
+});
+
+test("Enter on a library result places beside the selection and reveals it for naming", async (t) => {
+  const { driver, find, place, type, centerOf } = await openEditor(t);
   await place("INPUT", "Source", 855, 170);
   await (await find('[aria-label="Search components"]')).sendKeys("xor");
-  await click('aside [role="option"]');
+  await type(Key.ENTER);
   assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "component-id");
   await type("Parity", Key.ENTER);
   const gate = await driver.wait(until.elementLocated(By.css('[data-component="Parity"] .component-handle')), 3000);

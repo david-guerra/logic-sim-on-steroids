@@ -5,7 +5,7 @@ import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
 import { componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
 import { PORT_OUT } from "../../circuit-pins";
-import { HANDLE_TOP, wireCurve, type Point } from "../model/layout";
+import { HANDLE_TOP, placementOrigin, wireCurve, type Point } from "../model/layout";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
 import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
 import "./svg-renderer.css";
@@ -107,6 +107,10 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   marker.append(svg("path", { d: "M -7,0 H 7 M 0,-7 V 7" }));
   marker.style.display = "none";
   overlay.append(marker);
+  const preview = svg("g", { role: "img", class: "placement-preview" });
+  function movePreview({ x, y }: Point) {
+    preview.setAttribute("transform", `translate(${x},${y})`);
+  }
   const pending = svg("path", { class: "pending-wire" });
 
   let netlist: AuthoringCircuit = { components: [], wires: [] };
@@ -305,6 +309,14 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   /** Draws the placement mark, the wire being connected, and the pins it can reach. */
   function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
+    if (interaction.kind === "placing") {
+      preview.replaceChildren();
+      const { group } = drawPart(preview, interaction.part, { x: 0, y: 0 });
+      group.removeAttribute("data-component");
+      preview.setAttribute("aria-label", `${interaction.part.type} preview`);
+      overlay.append(preview);
+      movePreview(placementOrigin(interaction.part.type, interaction.at));
+    } else preview.remove();
     marker.style.display = interaction.kind === "picking" ? "" : "none";
     if (interaction.kind === "picking") marker.setAttribute("transform", `translate(${interaction.at.x},${interaction.at.y})`);
     const wiring = interaction.kind === "wiring" ? interaction : undefined;
@@ -360,6 +372,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   return {
     element: root,
+    movePreview,
     contentBounds: () => symbolLayer.getBBox(),
     setView({ x, y, width, height, scale }) {
       root.setAttribute("viewBox", `${-x / scale} ${-y / scale} ${width / scale} ${height / scale}`);

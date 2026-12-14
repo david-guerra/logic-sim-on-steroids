@@ -1,11 +1,11 @@
-import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Kind } from "../../../../engine/types";
+import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Component, type Kind } from "../../../../engine/types";
 import { signalFromLevel, UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, pinKey, removeComponent, renameComponent,
   wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
 import { createCommandQueue, type Follow } from "./command-queue";
-import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, pinLocation, type Point } from "./layout";
+import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point } from "./layout";
 import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
@@ -37,6 +37,7 @@ export type Interaction =
   | { kind: "idle" }
   /** The component picker is open. A choice lands at `at`. */
   | { kind: "picking"; at: Point }
+  | { kind: "placing"; part: Component; at: Point }
   /**
    * A component's ID is being edited on the canvas. `origin` is the component's position, known before a newly
    * placed component passes the engine's check. `text` is what has been typed so far. `rejections` counts the typed
@@ -112,6 +113,7 @@ export function canRunClock({ draft, simulationProblem }: EditorState): boolean 
 export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem, simulationError }: EditorState): string {
   if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
   if (simulationError) return simulationError;
+  if (interaction.kind === "placing") return `Click or tap to place ${interaction.part.type}. Press Esc to cancel.`;
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
   if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
@@ -156,6 +158,7 @@ export interface EditorModel {
   returnToParent(resolve: ResolveSubcircuits, savedParentId?: string): Promise<void>;
   /** Returns keyboard focus to the selected item or the canvas. */
   focusSelection(): void;
+  focusCanvas(): void;
   focusInput(id: string): void;
   /** Resolves the latest definitions for the draft and its edit history. */
   refreshSubcircuits(resolve: ResolveSubcircuits, rootId?: string): Promise<void>;
@@ -174,6 +177,8 @@ export interface EditorModel {
   openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
+  preview(kind: Kind, at: Point): void;
+  placePreview(at: Point): Promise<void>;
   /** Places a component of `kind` where the picker opened, then opens its ID for editing. */
   place(kind: Kind | "LOW"): Promise<void>;
   placeBus(kind: BusComponent["type"], width: number): Promise<void>;
@@ -692,16 +697,19 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     return renaming() ? settleRename().then(then) : then();
   }
 
+  function primitive(kind: Kind): Component {
+    const id = defaultId(state.draft, kind);
+    return kind === "INPUT" ? { id, type: kind, initial: 0 } : { id, type: kind };
+  }
+
   function openPicker(point: Point) {
-    const center = bodyCenterX("INPUT");
-    const origin = clampPosition({ x: point.x - center, y: point.y });
-    const at = { x: origin.x + center, y: origin.y };
+    const at = placementCenter(point);
     return afterRename(() => update({ interaction: { kind: "picking", at }, selection: undefined }));
   }
 
   async function placePart(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
     const centerX = bodyCenterX(part.type);
-    const origin = clampPosition({ x: at.x - centerX, y: at.y });
+    const origin = placementOrigin(part.type, at);
     // Naming opens before the engine answers, so typing can start at once.
     startRename(part.id, origin, centerX);
     const reason = await commit(addComponent(state.draft, part, origin), undefined, context);
@@ -821,6 +829,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         });
       });
     },
+    focusCanvas() { focus({ kind: "canvas" }); },
     focusSelection() {
       focus(state.selection ?? { kind: "canvas" });
     },
@@ -882,12 +891,22 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (returnFocus) focus({ kind: "canvas" });
       });
     },
+    placePreview(at) {
+      return run(() => {
+        if (state.interaction.kind === "placing") return placePart(state.interaction.part, at);
+      });
+    },
+    preview(kind, at) {
+      void run(() => afterRename(() => {
+        const part = primitive(kind);
+        update({ interaction: { kind: "placing", part, at }, selection: undefined });
+        focus({ kind: "canvas" });
+      }));
+    },
     place(kind) {
       return run(() => {
         if (state.interaction.kind !== "picking") return;
-        const id = defaultId(state.draft, kind);
-        const part: AuthoringComponent = kind === "LOW" ? { id, type: kind }
-          : kind === "INPUT" ? { id, type: kind, initial: 0 } : { id, type: kind };
+        const part: AuthoringComponent = kind === "LOW" ? { id: defaultId(state.draft, kind), type: kind } : primitive(kind);
         return placePart(part, state.interaction.at);
       });
     },
@@ -1099,7 +1118,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     backOut() {
       void run(() => {
         const { interaction } = state;
-        if (interaction.kind === "picking") {
+        if (interaction.kind === "picking" || interaction.kind === "placing") {
           update({ interaction: { kind: "idle" } });
           focus({ kind: "canvas" });
         } else if (interaction.kind === "renaming") {

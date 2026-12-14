@@ -51,6 +51,16 @@ export function clampPosition({ x, y }: Point): Point {
   return { x: Math.max(12, x), y: Math.max(48, y) };
 }
 
+export function placementOrigin(type: AuthoringComponent["type"], at: Point) {
+  return clampPosition({ x: at.x - bodyCenterX(type), y: at.y });
+}
+
+/** The quick picker and library symbols share the same minimum placement center. */
+export function placementCenter(point: Point): Point {
+  const origin = placementOrigin("INPUT", point);
+  return { x: origin.x + bodyCenterX("INPUT"), y: origin.y };
+}
+
 /** The canvas size that fills a viewport and contains every component. */
 export function canvasSize(draft: Draft, definitions: Definitions, viewport: Size, paused: boolean): Size {
   let right = MIN_CANVAS.width;
