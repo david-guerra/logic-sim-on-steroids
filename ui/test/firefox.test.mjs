@@ -17,14 +17,15 @@ import { measureDensePlayback } from "./dense-measurement.mjs";
 const site = new URL("../../dist/site/", import.meta.url);
 const prefix = "/logic-sim-on-steroids/";
 
-async function openFirefox(t, { browserZoom = false } = {}) {
+async function openFirefox(t, { browserZoom = false, largeSheet = false } = {}) {
   const options = new firefox.Options();
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
   const builder = new Builder().forBrowser("firefox").setFirefoxOptions(options);
   if (browserZoom) builder.setFirefoxService(new firefox.ServiceBuilder().addArguments("--allow-system-access"));
   const driver = await builder.build();
   t.after(() => driver.quit());
-  await driver.manage().window().setRect({ width: 1240, height: 900 });
+  // The linked adder and ALU place parts as far as (1165, 635) inside the canvas.
+  await driver.manage().window().setRect(largeSheet ? { width: 1440, height: 1000 } : { width: 1240, height: 900 });
   return driver;
 }
 
@@ -61,9 +62,9 @@ async function servePages(t, { editorScript } = {}) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { fromSetupPage = false, browserZoom = false, example = false } = {}) {
+async function openEditor(t, { fromSetupPage = false, browserZoom = false, example = false, largeSheet = false } = {}) {
   const url = await servePages(t);
-  const driver = await openFirefox(t, { browserZoom });
+  const driver = await openFirefox(t, { browserZoom, largeSheet });
   if (fromSetupPage) {
     await driver.get(url);
     await driver.findElement(By.linkText("Open blank editor")).click();
@@ -870,7 +871,7 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ripple-adder-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
-  const { driver, find, findAll, click, place, value, type, point } = await openEditor(t);
+  const { driver, find, findAll, click, place, value, type, point } = await openEditor(t, { largeSheet: true });
   const focus = async (selector) => driver.executeScript("arguments[0].focus()", await find(selector));
   const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
   const routes = async () => Promise.all((await findAll("[data-wire-to]"))
@@ -2195,7 +2196,8 @@ async function saveAdderForAlu(code) {
 }
 
 test("Firefox builds a bus ALU and tests its placement through MCP", { timeout: 120_000 }, async (t) => {
-  const { code, client, driver, find, click, place, placeSaved, wire, value, setValue, save, reopen, connect } = await openSharedEditor(t);
+  const { code, client, driver, find, click, place, placeSaved, wire, value, setValue, save, reopen, connect } =
+    await openSharedEditor(t, undefined, { largeSheet: true });
   const { full, adder } = await saveAdderForAlu(code);
   await place("BUS_INPUT", "A", 85, 110);
   await place("BUS_INPUT", "B", 85, 315);
@@ -2301,7 +2303,7 @@ test("Firefox can reorder individual bus bits and show an undriven lane", { time
 
 test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifies both programs", { timeout: 90_000 }, async (t) => {
   const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
-  const { driver, find, click, type, chord, value, reopen, wire, disconnect, client, readCircuit, save } = await openSharedEditor(t, example);
+  const { driver, find, findAll, click, type, chord, value, reopen, wire, disconnect, client, readCircuit, save } = await openSharedEditor(t, example);
   const cpu = await readCircuit("4-bit CPU");
   const program = await readCircuit("CPU Program");
   const reset = { Accumulator: "0000", PC: "00", Halted: 0 };
@@ -2480,10 +2482,11 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   const updatedTrace = trace("0100", "0100");
   await stepThrough(updatedTrace);
   await testCircuit(updatedTrace, updated.revision);
-  await playback.click();
+  await click("#clock-playback");
   await reopen(program.id);
-  assert.equal(await playback.getText(), "Play");
-  assert.equal(await playback.isEnabled(), false);
+  assert.equal((await findAll("#clock-playback")).length, 0, "Program has no clock");
+  await reopen(cpu.id);
+  assert.equal(await (await find("#clock-playback")).getText(), "Play", "returning to the CPU leaves playback paused");
 });
 
 test("Firefox navigates nested placements and returns to an untitled draft", { timeout: 90_000 }, async (t) => {
