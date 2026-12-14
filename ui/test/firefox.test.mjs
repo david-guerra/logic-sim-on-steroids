@@ -17,9 +17,10 @@ import { measureDensePlayback } from "./dense-measurement.mjs";
 const site = new URL("../../dist/site/", import.meta.url);
 const prefix = "/logic-sim-on-steroids/";
 
-async function openFirefox(t, { browserZoom = false, largeSheet = false } = {}) {
+async function openFirefox(t, { theme, browserZoom = false, largeSheet = false } = {}) {
   const options = new firefox.Options();
   if (process.env.FIREFOX_BINARY) options.setBinary(process.env.FIREFOX_BINARY);
+  if (theme) options.setPreference("layout.css.prefers-color-scheme.content-override", theme === "dark" ? 0 : 1);
   const builder = new Builder().forBrowser("firefox").setFirefoxOptions(options);
   if (browserZoom) builder.setFirefoxService(new firefox.ServiceBuilder().addArguments("--allow-system-access"));
   const driver = await builder.build();
@@ -107,6 +108,11 @@ async function openEditor(t, { fromSetupPage = false, browserZoom = false, examp
   return { driver, find, findAll, click, board, point, centerOf, distance, type, chord, place, pinCenter, drawWire, value };
 }
 
+async function expectIdentity(find, name, status) {
+  assert.equal(await (await find("header h1")).getText(), name);
+  assert.equal(await (await find('header [role="status"]')).getText(), status);
+}
+
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
 const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
 const namedOutputs = (driver) => driver.executeScript(`
@@ -144,10 +150,12 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   }
   assert.equal(await warnsBeforeLeaving(), false, "live input changes leave the example clean");
 
+  await expectIdentity(find, "Half adder", "Unsaved draft");
   const wire = await find(wireElement("Sum", "in"));
   await driver.executeScript("arguments[0].focus()", wire);
   await type(Key.ENTER, Key.DELETE);
   await expectOutputs("X", "0");
+  await expectIdentity(find, "Half adder", "Unsaved changes");
   assert.deepEqual(await driver.executeScript(`
     return [...document.querySelectorAll('#named-outputs .signal-unknown')].map(bit => bit.textContent);
   `), ["X"]);
@@ -156,6 +164,7 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   const modifier = process.platform === "darwin" ? Key.COMMAND : Key.CONTROL;
   await chord("z", modifier);
   await expectOutputs("1", "0");
+  await expectIdentity(find, "Half adder", "Unsaved draft");
   await driver.actions().doubleClick(await find('[data-component="XOR"] .component-handle')).perform();
   await type("Parity", Key.ENTER);
   assert.deepEqual(await gateLabels("Parity"), ["XOR", "Parity", "1"]);
@@ -167,6 +176,7 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
 
 test("Firefox loads the half adder from a pristine blank editor", { timeout: 45_000 }, async (t) => {
   const { driver, find, findAll, click, type, chord } = await openEditor(t);
+  await expectIdentity(find, "Untitled circuit", "Unsaved draft");
   await (await find("#try-half-adder")).sendKeys(Key.ENTER);
   await driver.wait(() => driver.executeScript(`
     return document.activeElement.matches('[data-component="A"] .input-switch');
@@ -303,6 +313,61 @@ test("Firefox starts the first-run flow from the home page at a narrow width", {
   assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "1" });
 });
 
+for (const theme of ["light", "dark"]) {
+  test(`Firefox keeps a long circuit name and actions reachable in ${theme} mode`, { timeout: 45_000 }, async (t) => {
+    const url = await servePages(t);
+    const driver = await openFirefox(t, { theme });
+    await driver.get(url);
+    const name = "LongCircuit".repeat(7);
+    const workspace = await mkdtemp(join(tmpdir(), "logic-sim-header-"));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const code = await startCompanion(t, workspace);
+    const frame = await driver.executeScript(`
+      const frame = document.createElement('iframe');
+      frame.width = 390;
+      frame.height = 760;
+      frame.src = "editor.html?example=half-adder";
+      document.body.prepend(frame);
+      return frame;
+    `);
+    await driver.switchTo().frame(frame);
+    const find = (selector) => driver.wait(until.elementLocated(By.css(selector)), 5000);
+    const click = async (selector) => (await find(selector)).click();
+    assert.ok(await driver.executeScript(`return matchMedia("(prefers-color-scheme: ${theme})").matches`));
+    await click("#workspace-toggle");
+    await (await find("#pairing-code")).sendKeys(code);
+    await click("#workspace-connect");
+    await (await find("#circuit-name")).sendKeys(name);
+    await click("#workspace-save");
+    await find("#workspace-status");
+    await click("#workspace-close");
+    assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "workspace-toggle");
+    for (const width of [390, 320, 1024]) {
+      await driver.switchTo().defaultContent();
+      await driver.executeScript("arguments[0].width = arguments[1]", frame, width);
+      await driver.switchTo().frame(frame);
+      await expectIdentity(find, name, "Saved");
+      assert.equal(await driver.executeScript(`
+        const title = document.querySelector("header h1");
+        const status = document.querySelector("header [role=status]");
+        const undo = document.querySelector('button[title^="Undo"]');
+        const circuits = document.querySelector("#workspace-toggle");
+        return title.clientWidth > 0 && title.title === arguments[0] &&
+          status.scrollWidth <= status.clientWidth && status.getBoundingClientRect().bottom <= 54 &&
+          title.getBoundingClientRect().right <= undo.getBoundingClientRect().left &&
+          circuits.getBoundingClientRect().right <= innerWidth && document.documentElement.scrollWidth === innerWidth;
+      `, name), true, `header fits at ${width}px`);
+      if (width < 640) {
+        await click('[aria-label="More actions"]');
+        assert.ok(await (await find("#shortcuts-toggle")).isDisplayed());
+        assert.ok(await (await driver.findElement(By.linkText("Setup"))).isDisplayed());
+        await driver.actions().sendKeys(Key.ESCAPE).perform();
+        assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "More actions");
+      }
+    }
+  });
+}
+
 test("Firefox saves an edited example after consulting setup", { timeout: 45_000 }, async (t) => {
   const { driver, find, click, type } = await openEditor(t, { example: true });
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-first-save-"));
@@ -360,6 +425,14 @@ test("Firefox saves an edited example after consulting setup", { timeout: 45_000
   await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
   const saved = JSON.parse(await readFile(join(workspace, "first-half-adder.json"), "utf8"));
   assert.deepEqual(saved.netlist.components.filter(({ type }) => type === "INPUT").map(({ initial }) => initial), [0, 0]);
+  await click("#workspace-close");
+  await expectIdentity(find, "first-half-adder", "Saved");
+  await click('button[title^="Undo"]');
+  await expectIdentity(find, "first-half-adder", "Unsaved changes");
+  await click('button[title^="Redo"]');
+  await expectIdentity(find, "first-half-adder", "Saved");
+  await click("#workspace-toggle");
+  await driver.wait(until.elementIsEnabled(await find("#workspace-close")), 5000);
   await click(`#workspace-dialog [data-circuit-id="${saved.id}"]`);
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
   assert.equal(await position(), moved);
@@ -1599,11 +1672,13 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   await pair();
   for (const [name, { id, revision }] of Object.entries(circuits)) {
     await openCircuit(`Open ${name}`);
+    await expectIdentity(find, name, "Saved");
     savedPositions[name] = await position();
     await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
     await type(Key.ENTER, name === "first" ? Key.ARROW_UP : Key.ARROW_DOWN);
     draftPositions[name] = await position();
     assert.notEqual(draftPositions[name], savedPositions[name]);
+    await expectIdentity(find, name, "Unsaved changes");
     const result = await mcp.callTool({ name: "replace_wire_driver", arguments: {
       id, base_revision: revision, from: { component: "B", pin: "out" }, to: { component: "Q", pin: "in" },
     } });
@@ -1625,6 +1700,7 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
         delete window.recoverySetItem;
       `);
       await click("#workspace-close");
+      await expectIdentity(find, "second", "Save conflict");
       assert.equal(await position(), draftPositions.second);
       await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
       await type(Key.ENTER, Key.ARROW_DOWN);
@@ -1632,6 +1708,9 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
       await showCircuits();
     }
     assert.match(await (await find("#workspace-error")).getText(), new RegExp(`Save conflict.*${name}.*reload`));
+    await click("#workspace-close");
+    await expectIdentity(find, name, "Save conflict");
+    await showCircuits();
   }
 
   await cp(workspace, copy, { recursive: true });
@@ -1640,8 +1719,10 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   await driver.navigate().refresh();
   await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
   const otherDraft = await position() === draftPositions.first ? "second" : "first";
+  await expectIdentity(find, otherDraft === "first" ? "second" : "first", "Save conflict");
   await showCircuits();
   await openCircuit(`Open recovery draft for ${otherDraft}`);
+  await expectIdentity(find, otherDraft, "Save conflict");
   assert.equal(await position(), draftPositions[otherDraft], "both recovery drafts can be reviewed before pairing");
   await showCircuits();
   await pair();
@@ -1658,10 +1739,12 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   await showCircuits();
   await (await button("Open latest saved revision")).click();
   await openCircuit("Discard and open");
+  await expectIdentity(find, "second", "Saved");
   assert.equal(await position(), savedPositions.second);
 
   await driver.navigate().refresh();
   await driver.wait(until.elementLocated(By.id("workspace-toggle")), 5000);
+  await expectIdentity(find, "first", "Save conflict");
   assert.equal(await position(), draftPositions.first);
   await showCircuits();
   await pair();
@@ -1669,6 +1752,8 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   await (await button("Save draft as new circuit")).click();
   const status = await driver.wait(until.elementLocated(By.id("workspace-status")), 5000);
   assert.equal(await status.getText(), "Saved first-recovery.");
+  await click("#workspace-close");
+  await expectIdentity(find, "first-recovery", "Saved");
   const recovered = await readCircuit(workspace, "first-recovery");
   assert.notEqual(recovered.id, circuits.first.id);
   assert.notDeepEqual(recovered.positions.A, circuits.first.positions.A);
@@ -2357,6 +2442,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   assert.deepEqual(await panel.getRect(), panelPosition, "the Outputs strip stays in place");
   assert.equal(await panel.isDisplayed(), true);
   await driver.executeScript("document.querySelector('#canvas-scroll').scrollLeft = 0");
+  await expectIdentity(find, "4-bit CPU", "Saved");
   const originalTrace = trace("0011", "0010");
   await stepThrough(originalTrace);
   await testCircuit(originalTrace, program.revision);
@@ -2373,6 +2459,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await expectState(originalTrace[0], 1);
   await type(Key.SPACE);
   assert.equal(await playback.getText(), "Play");
+  await expectIdentity(find, "4-bit CPU", "Saved");
   assert.equal(await manualStep.isEnabled(), true);
   await driver.sleep(650);
   await expectState(originalTrace[0], 1);

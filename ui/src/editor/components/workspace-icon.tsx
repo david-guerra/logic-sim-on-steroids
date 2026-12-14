@@ -1,4 +1,5 @@
 const paths = {
+  more: "M5 12h.2M12 12h.2M19 12h.2",
   pulse: "M2 12h5V5h9v14h6",
   undo: "M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3",
   redo: "m15 4 6 6-6 6m6-6H10a6 6 0 0 0-6 6v3",

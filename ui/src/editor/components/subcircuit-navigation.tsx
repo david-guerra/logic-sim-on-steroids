@@ -8,7 +8,7 @@ export function SubcircuitNavigation() {
   const count = placements?.reduce((total, parent) => total + parent.count, 0) ?? 0;
   return (
     <section id="subcircuit-navigation" aria-label="Subcircuit navigation"
-      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-chrome px-4 py-1.5">
+      className="[overflow-wrap:anywhere] flex flex-wrap items-center gap-x-3 gap-y-1 border-b bg-chrome px-4 py-1.5">
       {parentName && (
         <>
           <Button id="subcircuit-back" variant="outline" size="sm" onClick={back} disabled={!companion}
