@@ -3,7 +3,7 @@ import type { CircuitDefinition } from "../../../../server/src/companion-protoco
 import { drawPart, svg } from "../../circuit-svg";
 import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
-import { componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
+import { placementLabel, componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
 import { PORT_OUT } from "../../circuit-pins";
 import { HANDLE_TOP, placementOrigin, wireCurve, type Point } from "../model/layout";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
@@ -97,6 +97,12 @@ function drawBusPart(part: BusComponent | { id: string; type: "LOW" }, pins: Pin
   return { group, value, bottom };
 }
 
+function drawSymbol(layer: SVGGElement, part: AuthoringComponent, definition: CircuitDefinition | undefined, pins: PinDescriptor[]) {
+  if (part.type === "SUBCIRCUIT") return drawSubcircuit(part, definition, pins);
+  if ("width" in part || part.type === "LOW") return drawBusPart(part, pins);
+  return { ...drawPart(layer, part, { x: 0, y: 0 }), bottom: 45 };
+}
+
 /** Draws the circuit as SVG in `root`. Each component and wire is a focusable element the tests and screen readers use. */
 export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): CircuitRenderer {
   const wireLayer = svg("g", { class: "editor-wires" });
@@ -124,11 +130,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   }, { root: viewport, rootMargin: "64px" });
 
   function createPart(part: AuthoringComponent, definition: CircuitDefinition | undefined, pinLayout: PinDescriptor[]): DrawnPart {
-    const drawnPart = part.type === "SUBCIRCUIT"
-      ? drawSubcircuit(part, definition, pinLayout)
-      : "width" in part || part.type === "LOW" ? drawBusPart(part, pinLayout)
-        : { ...drawPart(symbolLayer, part, { x: 0, y: 0 }), bottom: 45 };
-    const { group, value, bottom } = drawnPart;
+    const { group, value, bottom } = drawSymbol(symbolLayer, part, definition, pinLayout);
     const width = part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH - 16 : 93;
     const handle = svg("rect", {
       class: "component-handle", x: 8, y: HANDLE_TOP, width, height: bottom - HANDLE_TOP, rx: 6,
@@ -311,9 +313,12 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
     if (interaction.kind === "placing") {
       preview.replaceChildren();
-      const { group } = drawPart(preview, interaction.part, { x: 0, y: 0 });
+      const { part, context } = interaction;
+      const definition = definitionOf(part, context?.definitions ?? {});
+      const { group } = drawSymbol(preview, part, definition, pinsFor(part, definition));
+      preview.append(group);
       group.removeAttribute("data-component");
-      preview.setAttribute("aria-label", `${interaction.part.type} preview`);
+      preview.setAttribute("aria-label", `${placementLabel(interaction)} preview`);
       overlay.append(preview);
       movePreview(placementOrigin(interaction.part.type, interaction.at));
     } else preview.remove();

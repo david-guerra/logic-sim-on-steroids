@@ -42,3 +42,13 @@ export const choices: ComponentChoice[] = [
     icon: <><path d="M2 1.5Q10 1 15 7Q10 13 2 12.5Q6 7 2 1.5Z" /><circle cx="17" cy="7" r="2" /></>,
   },
 ];
+
+export const busChoices = [
+  { kind: "BUS_INPUT", type: "INPUT", label: "Multi-bit input",
+    icon: <><rect x="1.5" y="2" width="12" height="10" rx="2" /><path d="M13.5 6H19M13.5 8H19" /></> },
+  { kind: "BUS_OUTPUT", type: "OUTPUT", label: "Multi-bit output",
+    icon: <><rect x="6.5" y="2" width="12" height="10" rx="2" /><path d="M1 6H6.5M1 8H6.5" /></> },
+  { kind: "SPLIT", type: "SPLIT", label: "Split bus", icon: <path d="M1 6H9M1 8H9M9 2V12M9 2H19M9 7H19M9 12H19" /> },
+  { kind: "JOIN", type: "JOIN", label: "Join bus", icon: <path d="M19 6H11M19 8H11M11 2V12M11 2H1M11 7H1M11 12H1" /> },
+  { kind: "LOW", type: "LOW", label: "Fixed zero", icon: <><circle cx="7" cy="7" r="5" /><path d="M12 7H19" /></> },
+] as const;

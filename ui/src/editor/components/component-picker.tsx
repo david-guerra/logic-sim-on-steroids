@@ -1,12 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import type { CircuitDefinition, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
-import type { BusComponent } from "../../../../engine/types";
 import type { Point } from "../model/layout";
 import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
-import type { CompanionClient } from "../workspace/companion-client";
-import { choices } from "./component-choices";
+import { useSavedChoices } from "./use-saved-choices";
+import { busChoices, choices } from "./component-choices";
+export { choices } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
@@ -14,63 +13,17 @@ const itemClass = "w-full justify-start gap-2.5 rounded-[5px] pr-1.5 pl-2 text-[
   + "focus-visible:bg-accent focus-visible:shadow-[inset_2px_0_0_var(--ink-strong)] focus-visible:ring-0 "
   + "focus-visible:outline-none";
 
-const busChoices = [
-  { type: "INPUT", label: "Multi-bit input" }, { type: "OUTPUT", label: "Multi-bit output" },
-  { type: "SPLIT", label: "Split bus" }, { type: "JOIN", label: "Join bus" },
-] as const satisfies readonly { type: BusComponent["type"]; label: string }[];
-
 const byLetter = new Map(choices.map((choice) => [choice.key.toLowerCase(), choice.kind]));
 
 /** The menu of components, opened at the pointer. A choice lands where the menu opened. */
 export function ComponentPicker() {
-  const { model, workspace: { companion, saved, camera } } = useEditorView();
-  const draftRootId = useEditor((state) => state.rootId);
-  const rootId = saved?.id ?? draftRootId;
+  const { model, workspace: { camera } } = useEditorView();
   const at = useEditor((state) => (state.interaction.kind === "picking" ? state.interaction.at : undefined));
   const menu = useRef<HTMLDivElement>(null);
   const [widthChoice, setWidthChoice] = useState<{ at: Point; width: number }>();
   const busWidth = widthChoice && widthChoice.at === at ? widthChoice.width : DEFAULT_BUS_WIDTH;
 
-  const placing = useRef<Point | undefined>(undefined);
-  const [list, setList] = useState<{
-    at: Point;
-    companion: CompanionClient;
-    rootId?: string;
-    circuits?: SavedCircuitSummary[];
-    error?: string;
-  }>();
-  const currentList = list?.at === at && list?.companion === companion && list?.rootId === rootId ? list : undefined;
-
-  useEffect(() => {
-    if (!at || !companion) return;
-    let active = true;
-    const context = { at, companion, rootId };
-    void companion.listSubcircuits(rootId).then(
-      (circuits) => { if (active) setList({ ...context, circuits }); },
-      (error: Error) => { if (active) setList({ ...context, error: error.message }); },
-    );
-    return () => { active = false; };
-  }, [at, companion, rootId]);
-
-  async function placeSaved(id: string) {
-    const picker = model.getState().interaction;
-    if (!companion || !at || picker.kind !== "picking" || picker.at !== at || placing.current === at) return;
-    placing.current = at;
-    try {
-      let definitions: Record<string, CircuitDefinition> = {};
-      if (!Object.hasOwn(model.getState().definitions, id)) {
-        const { name, circuit: { netlist, revision }, definitions: dependencies } = await companion.openResolved(id);
-        definitions = { ...dependencies, [id]: { name, netlist, revision } };
-      }
-      if (model.getState().interaction === picker) await model.placeSubcircuit(id, definitions, rootId);
-    } catch (error) {
-      if (model.getState().interaction === picker) {
-        setList({ ...currentList, at, companion, rootId, error: error instanceof Error ? error.message : String(error) });
-      }
-    } finally {
-      if (placing.current === at) placing.current = undefined;
-    }
-  }
+  const { circuits, error, placeSaved } = useSavedChoices(at);
 
   useLayoutEffect(() => { if (at) camera.reveal(at); }, [at, camera]);
   useOverlayPosition(menu, at && (({ height }, project) => {
@@ -131,19 +84,18 @@ export function ComponentPicker() {
             {BUS_WIDTHS.map((width) => <option key={width} value={width}>{width} bits</option>)}
           </select>
         </label>
-        {busChoices.map(({ type, label }) => (
-          <Button key={type} variant="ghost" role="menuitem" data-place={type === "INPUT" || type === "OUTPUT" ? `BUS_${type}` : type}
-            onClick={() => void model.placeBus(type, busWidth)} className={itemClass + " h-[30px] py-0"}>
+        {busChoices.map(({ kind, type, label }) => (
+          <Button key={kind} variant="ghost" role="menuitem" data-place={kind}
+            onClick={() => void (type === "LOW" ? model.place(type) : model.placeBus(type, busWidth))}
+            className={itemClass + " h-[30px] py-0"}>
             {label}
           </Button>
         ))}
-        <Button variant="ghost" role="menuitem" data-place="LOW" onClick={() => void model.place("LOW")}
-          className={itemClass + " h-[30px] py-0"}>Fixed zero</Button>
       </div>
-      {currentList?.circuits && currentList.circuits.length > 0 && (
+      {circuits.length > 0 && (
         <div role="group" aria-labelledby="picker-saved-circuits" className="mt-1 grid border-t pt-1">
           <p id="picker-saved-circuits" className="px-2 py-1 text-xs text-muted-foreground">Saved circuits</p>
-          {currentList.circuits.map(({ id, name }) => (
+          {circuits.map(({ id, name }) => (
             <Button key={id} variant="ghost" role="menuitem" data-place={id} className={itemClass + " h-auto min-h-[30px] whitespace-normal break-all py-1 text-left"}
               onClick={() => void placeSaved(id)}>
               {name}
@@ -151,7 +103,7 @@ export function ComponentPicker() {
           ))}
         </div>
       )}
-      {currentList?.error && <p role="status" className="px-2 py-1 text-xs">{currentList.error}</p>}
+      {error && <p role="status" className="px-2 py-1 text-xs">{error}</p>}
     </div>
   );
 }

@@ -138,7 +138,7 @@ test("the offline component library filters by name and type and places one name
   assert.doesNotMatch(await (await find("aside")).getText(), /Ports|Logic gates/i);
   await click('[aria-label="Clear search"]');
   await type("pUt");
-  assert.deepEqual(await results(), ["Input", "Output"]);
+  assert.deepEqual(await results(), ["Input", "Output", "Multi-bit input", "Multi-bit output"]);
   await type(Key.ARROW_DOWN, Key.ENTER);
   assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "component-id");
   assert.equal(await (await find("#component-id")).getAttribute("value"), "OUT1");
@@ -1126,6 +1126,48 @@ test("Firefox builds, corrects, and simulates a half adder on the canvas", { tim
   await driver.findElement(By.linkText("Open blank editor"));
 });
 
+test("the library scrolls to long saved names and keeps built-ins available after a failed reload", async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-library-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const name = "WideCombinationalSignalSelectorWithNamedPorts";
+  const id = randomUUID();
+  await writeFile(join(workspace, `${name}.json`), JSON.stringify({
+    version: 1, id, revision: randomUUID(),
+    netlist: { components: [{ id: "A", type: "INPUT", initial: 0 }], wires: [] },
+    positions: { A: { x: 120, y: 120 } },
+  }));
+  const companion = await launchCompanion(t, workspace);
+  const { driver, find, findAll, click, type, chord } = await openEditor(t, { theme: "dark" });
+  await driver.manage().window().setRect({ width: 1024, height: 768 });
+  await click("#workspace-toggle");
+  await (await find("#pairing-code")).sendKeys(companion.code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
+  await click("#workspace-close");
+  const option = await driver.wait(until.elementLocated(By.id(`choice-${id}`)), 5000);
+  await click('[aria-label="Search components"]');
+  await type(Key.ARROW_UP);
+  const list = await find("#component-results");
+  assert.ok(await driver.executeScript(`
+    const [list, option] = arguments;
+    const bounds = list.getBoundingClientRect(), row = option.getBoundingClientRect();
+    return list.scrollTop > 0 && list.scrollWidth <= list.clientWidth &&
+      row.top >= bounds.top - 1 && row.bottom <= bounds.bottom + 1;
+  `, list, option));
+  assert.equal((await option.getText()).replace(/\s/g, ""), name);
+  await type(Key.ENTER);
+  await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
+  await type("Selector", Key.ENTER);
+  await driver.wait(until.elementLocated(By.css('[data-component="Selector"]')), 3000);
+  await chord("z", Key.CONTROL);
+  await driver.wait(async () => !(await findAll("[data-component]")).length, 3000);
+  await companion.stop();
+  await click('[aria-label="Reload saved circuits"]');
+  await driver.wait(until.elementTextContains(await find("aside"), "Could not reach the companion"), 5000);
+  await click("#choice-AND");
+  assert.ok(await (await find('[aria-label="AND preview"]')).isDisplayed());
+});
+
 test("Firefox places a saved full adder and simulates its named pins", { timeout: 90_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-linked-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -1295,9 +1337,24 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
     await place("INPUT", `a${bit}`, 100, y);
     await place("INPUT", `b${bit}`, 255, y);
     await place("OUTPUT", `s${bit}`, 820, y);
-    await driver.actions().move(await point(530, y)).doubleClick().perform();
-    const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
-    await item.click();
+    if (bit === 0) {
+      await click('[aria-label="Search components"]');
+      await type("fULL ad");
+      const choice = await driver.wait(until.elementLocated(By.css('aside [aria-label="Saved circuits"] [role="option"]')), 3000);
+      assert.equal(await choice.getText(), "Full adder");
+      await choice.click();
+      const preview = await driver.wait(until.elementLocated(By.css('[aria-label="Full adder preview"]')), 3000);
+      assert.match(await preview.getText(), /carry_in/);
+      await type(Key.ESCAPE);
+      await driver.wait(until.stalenessOf(preview), 3000);
+      await click(`#choice-${fullAdder.id}`);
+      await driver.wait(until.elementLocated(By.css('[aria-label="Full adder preview"]')), 3000);
+      await driver.actions().move(await point(530, y)).click().perform();
+    } else {
+      await driver.actions().move(await point(530, y)).doubleClick().perform();
+      const item = await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
+      await item.click();
+    }
     await driver.wait(until.elementIsVisible(await find("#component-id")), 5000);
     await type(`adder${bit}`, Key.ENTER);
     await wire(`a${bit}`, "out", `adder${bit}`, "a");
@@ -1526,6 +1583,10 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
     trace: expected_outputs.map((expected, step) => ({ step, actual: expected, expected, passed: true })),
   });
 
+  await reopen(fullAdder.id);
+  await driver.wait(until.elementTextContains(await find("aside"), "No eligible saved circuits"), 5000);
+  assert.equal((await findAll('aside [aria-label="Saved circuits"] [role="option"]')).length, 0,
+    "the open circuit, its parent and its indirect dependent cannot be placed");
   await reopen(saved.id);
   await driver.actions().move(await point(665, 635)).doubleClick().perform();
   await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
@@ -2507,9 +2568,18 @@ async function openSharedEditor(t, sourceWorkspace, options) {
 }
 
 test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, async (t) => {
-  const { driver, find, click, place, value, save, reopen, wire, setValue, client } = await openSharedEditor(t);
-  await place("BUS_INPUT", "A", 145, 150);
-  await place("BUS_OUTPUT", "Result", 600, 150);
+  const { driver, find, click, place, value, save, reopen, wire, setValue, client, point, type } = await openSharedEditor(t);
+  await click('aside select option[value="8"]');
+  await click("#choice-SPLIT");
+  assert.match(await (await find("#status")).getText(), /8-bit SPLIT/);
+  await type(Key.ESCAPE);
+  await click('aside select option[value="4"]');
+  for (const [kind, name, x] of [["INPUT", "A", 145], ["OUTPUT", "Result", 600]]) {
+    await click(`#choice-BUS_${kind}`);
+    assert.ok(await (await find(`[aria-label="4-bit ${kind} preview"]`)).isDisplayed());
+    await driver.actions().move(await point(x, 150)).click().perform();
+    await type(name, Key.ENTER);
+  }
   await place("OUTPUT", "scalar", 600, 325);
   await wire("A", "out", "Result", "in");
   assert.equal(await (await find(wireElement("Result", "in"))).getAttribute("data-width"), "4");
@@ -2529,6 +2599,7 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
   await click(pin("A", "out"));
   await click(pin("scalar", "in"));
   assert.equal((await driver.findElements(By.css(wireElement("scalar", "in")))).length, 0);
+  assert.match(await (await find("#canvas-hint")).getText(), /width mismatch.*4 bits.*1 bit/s);
   await setValue("A", "Initial value", "0111");
   await setValue("A", "Value", "10X0");
   await click("#reset-simulation");

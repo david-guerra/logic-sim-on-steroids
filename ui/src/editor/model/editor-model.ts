@@ -37,7 +37,7 @@ export type Interaction =
   | { kind: "idle" }
   /** The component picker is open. A choice lands at `at`. */
   | { kind: "picking"; at: Point }
-  | { kind: "placing"; part: Component; at: Point }
+  | { kind: "placing"; part: AuthoringComponent; at: Point; context?: DefinitionContext }
   /**
    * A component's ID is being edited on the canvas. `origin` is the component's position, known before a newly
    * placed component passes the engine's check. `text` is what has been typed so far. `rejections` counts the typed
@@ -109,11 +109,17 @@ export function canRunClock({ draft, simulationProblem }: EditorState): boolean 
   return simulationProblem === undefined && draft.netlist.components.some(({ type }) => type === "CLOCK");
 }
 
+export function placementLabel({ part, context }: Extract<Interaction, { kind: "placing" }>) {
+  if ("width" in part) return `${part.width}-bit ${part.type}`;
+  if (part.type === "SUBCIRCUIT") return context?.definitions[part.circuitId]?.name ?? part.type;
+  return part.type;
+}
+
 /** A sentence for the status line describing what the user can do next. */
 export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem, simulationError }: EditorState): string {
   if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
   if (simulationError) return simulationError;
-  if (interaction.kind === "placing") return `Click or tap to place ${interaction.part.type}. Press Esc to cancel.`;
+  if (interaction.kind === "placing") return `Click or tap to place ${placementLabel(interaction)}. Press Esc to cancel.`;
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
   if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
@@ -177,13 +183,12 @@ export interface EditorModel {
   openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
-  preview(kind: Kind, at: Point): void;
   placePreview(at: Point): Promise<void>;
-  /** Places a component of `kind` where the picker opened, then opens its ID for editing. */
-  place(kind: Kind | "LOW"): Promise<void>;
-  placeBus(kind: BusComponent["type"], width: number): Promise<void>;
+  /** Preview at the supplied point, or commit at the open picker when omitted. */
+  place(kind: Kind | "LOW", previewAt?: Point): Promise<void>;
+  placeBus(kind: BusComponent["type"], width: number, previewAt?: Point): Promise<void>;
   /** Places a saved circuit using the definitions resolved for this draft. */
-  placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string): Promise<void>;
+  placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string, previewAt?: Point): Promise<void>;
 
   startRename(id: string): void;
   /** Records the ID typed so far. It applies at once, so a text field can show it as typed. */
@@ -606,6 +611,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   function applyRefreshedDefinitions(context: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>) {
     let interaction = state.interaction;
     const wasWiring = interaction.kind === "wiring";
+    if (interaction.kind === "placing" && interaction.context) {
+      interaction = { ...interaction, context: { ...context, definitions: { ...interaction.context.definitions, ...context.definitions } } };
+    }
     if (interaction.kind === "wiring") {
       const { anchor } = interaction;
       const part = findComponent(state.draft, anchor.component);
@@ -616,7 +624,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         : { ...interaction, anchor: { ...anchor }, targets: new Map(), snapped: undefined };
     }
     update({
-      ...context, ...simulation, ...(wasWiring && { interaction, notice: undefined }),
+      ...context, ...simulation, interaction, ...(wasWiring && { notice: undefined }),
       announcement: simulation.simulationProblem ? undefined : "Subcircuits refreshed.",
     });
     if (interaction.kind === "wiring") checkTargets(interaction);
@@ -705,6 +713,16 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   function openPicker(point: Point) {
     const at = placementCenter(point);
     return afterRename(() => update({ interaction: { kind: "picking", at }, selection: undefined }));
+  }
+
+  function offerPart(part: AuthoringComponent, previewAt?: Point, context?: DefinitionContext) {
+    if (previewAt) {
+      return afterRename(() => {
+        update({ interaction: { kind: "placing", part, at: previewAt, context }, selection: undefined });
+        focus({ kind: "canvas" });
+      });
+    }
+    if (state.interaction.kind === "picking") return placePart(part, state.interaction.at, context);
   }
 
   async function placePart(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
@@ -893,38 +911,29 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     placePreview(at) {
       return run(() => {
-        if (state.interaction.kind === "placing") return placePart(state.interaction.part, at);
+        if (state.interaction.kind === "placing") return placePart(state.interaction.part, at, state.interaction.context);
       });
     },
-    preview(kind, at) {
-      void run(() => afterRename(() => {
-        const part = primitive(kind);
-        update({ interaction: { kind: "placing", part, at }, selection: undefined });
-        focus({ kind: "canvas" });
-      }));
-    },
-    place(kind) {
+    place(kind, previewAt) {
       return run(() => {
-        if (state.interaction.kind !== "picking") return;
         const part: AuthoringComponent = kind === "LOW" ? { id: defaultId(state.draft, kind), type: kind } : primitive(kind);
-        return placePart(part, state.interaction.at);
+        return offerPart(part, previewAt);
       });
     },
-    placeBus(kind, width) {
+    placeBus(kind, width, previewAt) {
       return run(() => {
-        if (state.interaction.kind !== "picking" || !validBusWidth(width)) return;
+        if (!validBusWidth(width)) return;
         const id = defaultId(state.draft, kind);
         const part = kind === "INPUT" ? { id, type: kind, width, initial: "0".repeat(width) } : { id, type: kind, width };
-        return placePart(part, state.interaction.at);
+        return offerPart(part, previewAt);
       });
     },
-    placeSubcircuit(circuitId, definitions, rootId) {
+    placeSubcircuit(circuitId, definitions, rootId, previewAt) {
       return run(() => {
-        if (state.interaction.kind !== "picking") return;
         // Keep every placement of a saved circuit on the revision already loaded in this draft.
         const combined = { ...definitions, ...state.definitions };
         const id = defaultId(state.draft, "SUBCIRCUIT");
-        return placePart({ id, type: "SUBCIRCUIT", circuitId }, state.interaction.at, { definitions: combined, rootId: rootId ?? state.rootId });
+        return offerPart({ id, type: "SUBCIRCUIT", circuitId }, previewAt, { definitions: combined, rootId: rootId ?? state.rootId });
       });
     },
 

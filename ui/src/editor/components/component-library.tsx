@@ -2,11 +2,17 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { placementCenter } from "../model/layout";
-import { choices, groups, type ComponentChoice } from "./component-choices";
+import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
+import { busChoices, choices, groups, type ComponentChoice } from "./component-choices";
 import { WorkspaceIcon } from "./workspace-icon";
+import { useSavedChoices } from "./use-saved-choices";
 import { useEditorView } from "./editor-context";
 
-function choiceId(choice: ComponentChoice) {
+type LibraryChoice = ComponentChoice | typeof busChoices[number] | {
+  kind: string; label: string; saved: true;
+};
+
+function choiceId(choice: LibraryChoice) {
   return `choice-${choice.kind}`;
 }
 
@@ -17,14 +23,24 @@ export function ComponentLibrary() {
   const [collapsed, setCollapsed] = useState(false);
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
+  const [width, setWidth] = useState(DEFAULT_BUS_WIDTH);
+  const saved = useSavedChoices(collapsed ? undefined : "library");
   const term = query.trim().toLowerCase();
-  const sections = groups.map(group => ({
-    group,
-    items: choices.filter(choice => choice.group === group &&
-      (choice.label.toLowerCase().includes(term) || choice.kind.toLowerCase().includes(term))),
-  }));
+  const matches = (choice: LibraryChoice) =>
+    choice.label.toLowerCase().includes(term) || choice.kind.toLowerCase().includes(term);
+  const buses = busChoices.filter(matches);
+  const sections: { group: string; items: LibraryChoice[] }[] = [
+    ...groups.map(group => ({ group, items: choices.filter(choice => choice.group === group && matches(choice)) })),
+    { group: "Buses", items: buses },
+    { group: "Saved circuits", items: saved.circuits.filter(({ name }) => name.toLowerCase().includes(term))
+      .map(({ id, name }) => ({ kind: id, label: name, saved: true })) },
+  ];
   const results = sections.flatMap(section => section.items);
-  const active = results[index];
+  const active = results[index] ?? results[0];
+  const status = saved.offline ? "Connect in Circuits to use saved circuits."
+    : saved.loading ? "Loading saved circuits…"
+    : saved.opening ? "Opening saved circuit…"
+    : saved.error ?? (!saved.circuits.length ? "No eligible saved circuits" : undefined);
 
   useLayoutEffect(() => {
     if (!collapsed && toggle.current === document.activeElement) search.current?.focus();
@@ -41,16 +57,17 @@ export function ComponentLibrary() {
     setIndex(0);
   }
 
-  function choose(choice: ComponentChoice, mode: "preview" | "immediate") {
+  function choose(choice: LibraryChoice, mode: "preview" | "immediate") {
     camera.setHand(false);
     const viewCenter = camera.capture().center;
-    if (mode === "preview") {
-      const at = placementCenter(viewCenter);
-      camera.reveal(at);
-      model.preview(choice.kind, at);
+    const at = mode === "preview" ? placementCenter(viewCenter) : undefined;
+    if (at) camera.reveal(at);
+    if ("saved" in choice) {
+      void saved.placeSaved(choice.kind, at ?? "immediate");
     } else {
-      model.openPickerNear({ viewCenter });
-      void model.place(choice.kind);
+      if (!at) model.openPickerNear({ viewCenter });
+      if ("type" in choice && choice.type !== "LOW") void model.placeBus(choice.type, width, at);
+      else void model.place(choice.kind, at);
     }
     filter("");
   }
@@ -96,7 +113,16 @@ export function ComponentLibrary() {
           {query && <Button variant="ghost" size="icon-xs" aria-label="Clear search" className="absolute top-1 right-1"
             onClick={() => { filter(""); search.current?.focus(); }}>×</Button>}
         </div>
-        {!active && <p role="status" className="px-4 text-muted-foreground">No components found</p>}
+        {buses.some(choice => choice.type !== "LOW") && (
+          <label className="mb-2 flex items-center justify-between px-4 text-xs text-muted-foreground">
+            Bus width
+            <select className="rounded border bg-background px-1 py-1 text-foreground" value={width}
+              onChange={event => setWidth(Number(event.currentTarget.value))}>
+              {BUS_WIDTHS.map(bits => <option key={bits} value={bits}>{bits} bits</option>)}
+            </select>
+          </label>
+        )}
+        {!active && !saved.loading && <p role="status" className="px-4 text-muted-foreground">No components found</p>}
         <div role="listbox" id="component-results" aria-label="Components" className="overflow-y-auto px-2 pb-3">
           {sections.map(({ group, items }) => items.length > 0 && (
             <div key={group} role="group" aria-label={group} className="mb-3">
@@ -104,16 +130,23 @@ export function ComponentLibrary() {
               {items.map(choice => (
                 <button key={choice.kind} type="button" role="option" tabIndex={-1} id={choiceId(choice)}
                   aria-selected={choice === active} onClick={event => choose(choice, event.detail > 0 ? "preview" : "immediate")}
-                  className="flex h-8 w-full items-center gap-3 rounded-md px-2 hover:bg-accent
+                  className="flex min-h-8 w-full items-center gap-3 rounded-md px-2 py-1 text-left [overflow-wrap:anywhere] hover:bg-accent
                     [aside:focus-within_&]:aria-selected:bg-background [aside:focus-within_&]:aria-selected:shadow-[inset_2px_0_var(--ink-strong)]">
-                  <svg viewBox="0 0 20 14" aria-hidden="true" className="h-4 w-6 fill-none stroke-current stroke-[1.3]">
-                    {choice.icon}
+                  <svg viewBox="0 0 20 14" aria-hidden="true" className="h-4 w-6 shrink-0 fill-none stroke-current stroke-[1.3]">
+                    {"saved" in choice
+                      ? <path d="M4 1H16V13H4ZM0 4H4M0 10H4M16 4H20M16 10H20" />
+                      : choice.icon}
                   </svg>
                   {choice.label}
                 </button>
               ))}
             </div>
           ))}
+        </div>
+        <div className="flex max-h-32 shrink-0 items-center gap-2 overflow-y-auto border-t px-3 py-2 text-xs text-muted-foreground">
+          <p role="status" className="flex-1 [overflow-wrap:anywhere]">{status ?? "Saved circuits"}</p>
+          {!saved.offline && <Button variant="ghost" size="sm" disabled={Boolean(saved.loading)}
+            aria-label="Reload saved circuits" onClick={saved.reload}>Reload</Button>}
         </div>
       </div>
     </aside>
