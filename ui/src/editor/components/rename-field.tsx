@@ -8,14 +8,13 @@ import { useOverlayPosition } from "./use-overlay-position";
 export function RenameField() {
   const { model } = useEditorView();
   const renaming = useEditor((state) => (state.interaction.kind === "renaming" ? state.interaction : undefined));
-  const bounds = useEditor((state) => state.bounds);
   const form = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  useOverlayPosition(form, renaming && (({ width }) => ({
-    left: renaming.origin.x + renaming.centerX - width / 2,
-    top: renaming.origin.y + HANDLE_TOP - 3,
-  })), bounds);
+  useOverlayPosition(form, renaming && (({ width }, project) => {
+    const { x, y } = project({ x: renaming.origin.x + renaming.centerX, y: renaming.origin.y + HANDLE_TOP });
+    return { x: x - width / 2, y: y - 3 };
+  }));
   // Opening the field, or a rejected ID, selects the text so typing replaces it.
   useLayoutEffect(() => {
     if (!renaming) return;

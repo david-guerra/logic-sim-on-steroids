@@ -121,6 +121,103 @@ const namedOutputs = (driver) => driver.executeScript(`
   ]));
 `);
 
+test("Firefox fits the half adder and zooms around the pointer", async (t) => {
+  const { driver, find, click, type, pinCenter, distance } = await openEditor(t, { example: true });
+  const zoom = () => find('[aria-label="Reset zoom to 100%"]');
+  for (const [width, height] of [[1440, 900], [1024, 768]]) {
+    await driver.manage().window().setRect({ width, height });
+    if (width === 1440) {
+      await driver.navigate().refresh();
+      await driver.wait(until.elementLocated(By.css('[data-component="Carry"]')), 5000);
+    } else await type("f");
+    const area = await (await find("#canvas-scroll")).getRect();
+    const parts = await driver.executeScript(`
+      return [...document.querySelectorAll('[data-component]')].map(part => part.getBoundingClientRect().toJSON());
+    `);
+    assert.equal(parts.length, 6);
+    for (const part of parts) {
+      assert.ok(part.left > area.x && part.top > area.y && part.right < area.x + area.width
+        && part.bottom < area.y + area.height, JSON.stringify({ part, area }));
+    }
+    assert.ok(parseInt(await (await zoom()).getText()) <= 200);
+  }
+  await (await zoom()).click();
+  assert.equal(await (await zoom()).getText(), "100%");
+  const anchor = await pinCenter("A", "out");
+  await driver.actions().scroll(Math.round(anchor.x), Math.round(anchor.y), 0, -120).perform();
+  await driver.wait(async () => parseInt(await (await zoom()).getText()) > 100, 2000);
+  assert.ok(distance(anchor, await pinCenter("A", "out")) < 2);
+  await click('[aria-label="Zoom out"]');
+  await click('[aria-label="Fit circuit"]');
+  await expectIdentity(find, "Half adder", "Unsaved draft");
+});
+
+test("Firefox keeps the picker and its placement in view near the sheet origin", async (t) => {
+  const { driver, find, click, type, centerOf, distance } = await openEditor(t);
+  await driver.manage().window().setRect({ width: 1024, height: 500 });
+  await click('[aria-label="Pan"]');
+  await driver.actions().move({ x: 160, y: 120 }).press().move({ x: 520, y: 210 }).release().perform();
+  await type(Key.ESCAPE);
+  await driver.actions().move({ x: 180, y: 145 }).doubleClick().perform();
+  const area = await (await find("#canvas-scroll")).getRect();
+  const picker = await (await find("#component-picker")).getRect();
+  assert.ok(picker.y >= area.y && picker.y + picker.height <= area.y + area.height);
+  const marker = await centerOf(await find(".placement-marker"));
+  await click('#component-picker [data-place="INPUT"]');
+  await type(Key.ENTER);
+  assert.ok(distance(marker, await centerOf(await find('[data-component="A"] .component-handle'))) < 3);
+});
+
+test("Firefox pans over pins and edits a zoomed circuit without changing other positions", async (t) => {
+  const { driver, find, click, type, place, pinCenter, distance, centerOf, drawWire, save, reopen, value } =
+    await openSharedEditor(t);
+  await place("INPUT", "Source", 220, 200);
+  await place("OUTPUT", "Unused", 420, 470);
+  const original = await save("Probe");
+  await click('[aria-label="Zoom in"]');
+  await click('[aria-label="Pan"]');
+  const start = await pinCenter("Source", "out");
+  await driver.actions().move(start).press().move({ x: start.x + 80, y: start.y + 40 }).release().perform();
+  await click('[aria-label="Select"]');
+  const after = await pinCenter("Source", "out");
+  assert.ok(distance(after, { x: start.x + 80, y: start.y + 40 }) < 2);
+  await driver.actions().move(after).press(1).move({ x: after.x - 30, y: after.y }).release(1).perform();
+  assert.ok(distance(await pinCenter("Source", "out"), { x: after.x - 30, y: after.y }) < 2);
+  await expectIdentity(find, "Probe", "Saved");
+  const spot = { x: 560, y: 380 };
+  await driver.actions().move(spot).doubleClick().perform();
+  await click('#component-picker [data-place="OUTPUT"]');
+  assert.ok(distance(await centerOf(await find("#component-id")), spot) < 70);
+  await type("Probe", Key.ENTER);
+  const handle = await find('[data-component="Probe"] .component-handle');
+  const before = await centerOf(handle);
+  assert.ok(distance(before, spot) < 4);
+  await driver.actions().move(before).press().move({ x: before.x + 75, y: before.y + 50 }).release().perform();
+  assert.ok(distance(await centerOf(handle), { x: before.x + 75, y: before.y + 50 }) < 2);
+  await drawWire("Source", "Probe", "in");
+  const checkWire = async () => {
+    const ends = await driver.executeScript(`
+      const path = arguments[0].querySelector('.wire-line');
+      return [0, path.getTotalLength()].map(length =>
+        DOMPoint.fromPoint(path.getPointAtLength(length)).matrixTransform(path.getScreenCTM()).toJSON());
+    `, await find(wireElement("Probe", "in")));
+    assert.ok(distance(ends[0], await pinCenter("Source", "out")) < 2);
+    assert.ok(distance(ends[1], await pinCenter("Probe", "in")) < 2);
+  };
+  await checkWire();
+  await drawWire("Source", "Probe", "in");
+  const hint = await find("#canvas-hint");
+  assert.match(await hint.getText(), /multiple drivers|already/i);
+  assert.ok(distance(await centerOf(hint), await pinCenter("Probe", "in")) < 120);
+  assert.equal(await (await find('[aria-label="Reset zoom to 100%"]')).getText(), "125%");
+  const saved = await save("Probe", { updating: true });
+  assert.deepEqual(saved.positions.Source, original.positions.Source);
+  await reopen(saved.id);
+  await checkWire();
+  await click('[data-component="Source"] .switch-track');
+  assert.equal(await value("Probe"), "1");
+});
+
 test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async (t) => {
   const { driver, find, click, type, chord } = await openEditor(t, { example: true });
   const expectOutputs = (Sum, Carry) => driver.wait(async () => {
@@ -940,7 +1037,8 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
   await click("#workspace-save");
   await driver.wait(until.elementLocated(By.id("workspace-error")), 5000);
   await click("#workspace-close");
-  await placeSaved(named, "Recovered", 580, 230);
+  await type("f");
+  await placeSaved(named, "Recovered", 380, 230);
   await driver.navigate().refresh();
   const recoveredPin = await driver.wait(until.elementLocated(By.css(pin("Recovered", "in"))), 5000);
   assert.equal(await recoveredPin.getAttribute("aria-label"), "Recovered.in output pin");
@@ -2448,7 +2546,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   assert.ok(scrollLeft > 0, "the CPU canvas scrolled");
   assert.deepEqual(await panel.getRect(), panelPosition, "the Outputs strip stays in place");
   assert.equal(await panel.isDisplayed(), true);
-  await driver.executeScript("document.querySelector('#canvas-scroll').scrollLeft = 0");
+  await click('[aria-label="Fit circuit"]');
   await expectIdentity(find, "4-bit CPU", "Saved");
   const originalTrace = trace("0011", "0010");
   await stepThrough(originalTrace);
@@ -2500,7 +2598,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   };
   const scroll = (...coordinates) => driver.executeScript(`
     const viewport = document.querySelector('#canvas-scroll');
-    if (arguments.length) viewport.scrollTo(arguments[0], arguments[1]);
+    if (arguments.length) viewport.scrollBy(arguments[0], arguments[1]);
     return [viewport.scrollLeft, viewport.scrollTop];
   `, ...coordinates);
 
@@ -2515,7 +2613,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   );
   assert.equal(await warnsOnLeave(), true, "the CPU layout edit is unsaved");
   await focus(handle("Program"));
-  const savedScroll = await scroll(120, 35);
+  const savedScroll = await scroll(15, 10);
   assert.ok(savedScroll[0] > 0, "the parent viewport moved before opening Program");
   await type(Key.ENTER, "o");
   await driver.wait(until.elementLocated(By.id("subcircuit-back")), 5000);
@@ -2685,8 +2783,9 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
   assert.equal((await findAll("[data-component]")).length, 256);
   assert.equal((await findAll("[data-wire-to]")).length, 512);
   const farHandle = '[data-component="Clock4"] .component-handle';
+  await click('[aria-label="Reset zoom to 100%"]');
   await driver.executeScript(`
-    document.querySelector('#canvas-scroll').scrollTo(0, 0);
+    document.querySelector('[data-component="Clock1"]').scrollIntoView({ block: "start", inline: "start" });
     document.querySelector('[data-component="Result3"] [data-pin="in"]').focus({ preventScroll: true });
   `);
   assert.ok(await driver.executeScript(`
@@ -2698,7 +2797,7 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
     return document.activeElement === handle && handle.getBoundingClientRect().right <= innerWidth
       && getComputedStyle(handle.parentElement).opacity === '1';
   `, farHandle), 5000, "Tab brings the offscreen component into view");
-  await driver.executeScript("document.querySelector('#canvas-scroll').scrollTo(0, 0);");
+  await click('[aria-label="Fit circuit"]');
   await click('[data-component="Clock1"] .component-handle');
   await type(Key.ARROW_RIGHT);
   await click("#step-clock");

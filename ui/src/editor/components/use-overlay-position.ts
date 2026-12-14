@@ -1,20 +1,28 @@
 import { useLayoutEffect, type RefObject } from "react";
-import type { Size } from "../model/layout";
+import type { Point, Size } from "../model/layout";
+import { useEditorView } from "./editor-context";
 
-/** Where an overlay's top-left corner goes, given its rendered size. */
-export type OverlayPlacement = (size: Size) => { left: number; top: number };
+export type OverlayPlacement = (size: Size, project: (point: Point) => Point) => Point;
 
-/**
- * Positions an overlay at canvas coordinates after each render, kept inside the canvas. Canvas units match CSS
- * pixels, so the overlay shares the canvas's coordinate space.
- */
-export function useOverlayPosition(ref: RefObject<HTMLElement | null>, place: OverlayPlacement | undefined, canvas: Size) {
+/** Project the anchor, keeping form controls and their offsets in screen pixels. */
+export function useOverlayPosition(ref: RefObject<HTMLElement | null>, place: OverlayPlacement | undefined) {
+  const { workspace: { camera }, viewport } = useEditorView();
   useLayoutEffect(() => {
     const overlay = ref.current;
-    if (!overlay || !place) return;
-    const size = { width: overlay.offsetWidth, height: overlay.offsetHeight };
-    const { left, top } = place(size);
-    overlay.style.left = `${Math.max(4, Math.min(left, canvas.width - size.width - 4))}px`;
-    overlay.style.top = `${Math.max(4, Math.min(top, canvas.height - size.height - 4))}px`;
+    const frame = viewport.current;
+    if (!overlay || !frame || !place) return;
+    const position = () => {
+      const width = overlay.offsetWidth;
+      const height = overlay.offsetHeight;
+      const { scrollLeft, scrollTop, clientWidth, clientHeight } = frame;
+      const { x, y } = place({ width, height }, (point) => {
+        const surface = camera.toSurface(point);
+        return { x: surface.x - scrollLeft, y: surface.y - scrollTop };
+      });
+      overlay.style.left = `${Math.max(4, Math.min(x, clientWidth - width - 4))}px`;
+      overlay.style.top = `${Math.max(4, Math.min(y, clientHeight - height - 4))}px`;
+    };
+    position();
+    return camera.subscribe(position);
   });
 }

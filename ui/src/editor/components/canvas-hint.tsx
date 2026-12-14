@@ -10,10 +10,12 @@ const NOTICE_MS = 6000;
 export function CanvasHint() {
   const { model } = useEditorView();
   const notice = useEditor((state) => state.notice);
-  const bounds = useEditor((state) => state.bounds);
   const hint = useRef<HTMLParagraphElement>(null);
 
-  useOverlayPosition(hint, notice && (({ width }) => ({ left: notice.at.x - width / 2, top: notice.at.y + 16 })), bounds);
+  useOverlayPosition(hint, notice && (({ width }, project) => {
+    const { x, y } = project(notice.at);
+    return { x: x - width / 2, y: y + 16 };
+  }));
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => model.dismissNotice(notice.id), NOTICE_MS);

@@ -5,7 +5,7 @@ import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
 import { componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
 import { PORT_OUT } from "../../circuit-pins";
-import { HANDLE_TOP, wireCurve, type Point, type Size } from "../model/layout";
+import { HANDLE_TOP, wireCurve, type Point } from "../model/layout";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
 import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
 import "./svg-renderer.css";
@@ -343,12 +343,6 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     for (const { wire, group } of routes.values()) group.setAttribute("aria-pressed", String(wireKey(wire) === selectedWire));
   }
 
-  function resize({ width, height }: Size) {
-    root.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    root.style.width = `${width}px`;
-    root.style.height = `${height}px`;
-  }
-
   function hitAtElement(target: EventTarget | null): CanvasHit {
     const element = target instanceof Element ? target : null;
     const group = element?.closest<SVGGElement>("[data-component]");
@@ -366,11 +360,21 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   return {
     element: root,
+    contentBounds: () => symbolLayer.getBBox(),
+    setView({ x, y, width, height, scale }) {
+      root.setAttribute("viewBox", `${-x / scale} ${-y / scale} ${width / scale} ${height / scale}`);
+      root.style.width = `${width}px`;
+      root.style.height = `${height}px`;
+      const spacing = 24 * scale * 2 ** -Math.floor(Math.log2(scale));
+      root.style.setProperty("--origin-x", `${x}px`);
+      root.style.setProperty("--origin-y", `${y}px`);
+      root.style.setProperty("--spacing-grid", `${spacing}px`);
+      root.style.setProperty("--grid-position", `${x - spacing / 2}px ${y - spacing / 2}px`);
+    },
     render(state) {
-      const { draft, definitions, levels, interaction, selection, bounds, simulationProblem } = state;
+      const { draft, definitions, levels, interaction, selection, simulationProblem } = state;
       const pinsChanged = definitions !== last?.definitions;
       const structure = pinsChanged || draft.netlist !== last?.draft.netlist;
-      if (bounds !== last?.bounds) resize(bounds);
       if (structure) reconcile(draft.netlist, definitions, simulationProblem !== undefined);
       if (structure || draft.positions !== last?.draft.positions) {
         reposition(draft.positions, pinsChanged || (structure && Boolean(simulationProblem || last?.simulationProblem)));
@@ -389,7 +393,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     hitAt: (event) => hitAtElement(event.target),
     hitAtPoint: (clientX, clientY) => hitAtElement(document.elementFromPoint(clientX, clientY)),
     focus(target: FocusTarget) {
-      if (target.kind === "canvas") root.focus();
+      if (target.kind === "canvas") root.focus({ preventScroll: true });
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
       else if (target.kind === "input") partsById.get(target.id)?.toggle?.focus();
       else [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire))?.group.focus();

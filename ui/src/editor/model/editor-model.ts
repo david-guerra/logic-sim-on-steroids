@@ -5,7 +5,7 @@ import {
   wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
 import { createCommandQueue, type Follow } from "./command-queue";
-import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, MIN_CANVAS, pinLocation, type Point, type Size } from "./layout";
+import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, pinLocation, type Point } from "./layout";
 import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
@@ -82,8 +82,6 @@ export interface EditorState extends DefinitionContext {
   canRedo: boolean;
   /** A result to report until the selection or interaction changes, such as a toggled input's new value. */
   announcement: string | undefined;
-  /** The canvas size, which keeps components on the canvas. */
-  bounds: Size;
   /** The latest request to move keyboard focus. Each request has a new `id`. */
   focus: { id: number; target: FocusTarget } | undefined;
 }
@@ -237,8 +235,6 @@ export interface EditorModel {
   backOut(): void;
   /** Hides a notice once it has been shown long enough. A newer notice stays. */
   dismissNotice(id: number): void;
-  /** Sets the canvas size that keeps components on the canvas. */
-  setBounds(size: Size): void;
 }
 
 /** The distance one arrow key moves a component. */
@@ -295,7 +291,7 @@ function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], red
 export function createEditorModel(engine: CircuitEngine): EditorModel {
   let state: EditorState = {
     draft: EMPTY, definitions: {}, levels: { components: new Uint8Array(), pins: {} }, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
-    playing: false, canUndo: false, canRedo: false, announcement: undefined, bounds: MIN_CANVAS, focus: undefined,
+    playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined,
   };
   const listeners = new Set<() => void>();
   const queue = createCommandQueue();
@@ -696,13 +692,16 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     return renaming() ? settleRename().then(then) : then();
   }
 
-  function openPicker(at: Point) {
+  function openPicker(point: Point) {
+    const center = bodyCenterX("INPUT");
+    const origin = clampPosition({ x: point.x - center, y: point.y });
+    const at = { x: origin.x + center, y: origin.y };
     return afterRename(() => update({ interaction: { kind: "picking", at }, selection: undefined }));
   }
 
   async function placePart(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
     const centerX = bodyCenterX(part.type);
-    const origin = clampPosition({ x: at.x - centerX, y: at.y }, state.bounds);
+    const origin = clampPosition({ x: at.x - centerX, y: at.y });
     // Naming opens before the engine answers, so typing can start at once.
     startRename(part.id, origin, centerX);
     const reason = await commit(addComponent(state.draft, part, origin), undefined, context);
@@ -957,7 +956,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
           update({ interaction: { kind: "moving", id: current } });
         }
         const { draft } = state;
-        update({ draft: { ...draft, positions: new Map(draft.positions).set(current, clampPosition(to, state.bounds)) } });
+        update({ draft: { ...draft, positions: new Map(draft.positions).set(current, clampPosition(to)) } });
       });
     },
     dropComponent() {
@@ -969,7 +968,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const from = state.draft.positions.get(current);
         if (!from) return;
         drop();
-        const to = clampPosition({ x: from.x + steps.x * GRID_STEP, y: from.y + steps.y * GRID_STEP }, state.bounds);
+        const to = clampPosition({ x: from.x + steps.x * GRID_STEP, y: from.y + steps.y * GRID_STEP });
         if (samePoint(from, to)) return;
         const before = state.draft;
         update({ draft: { ...before, positions: new Map(before.positions).set(current, to) } });
@@ -1115,9 +1114,6 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     dismissNotice(id) {
       if (state.notice?.id === id) update({ notice: undefined });
-    },
-    setBounds(bounds) {
-      if (bounds.width !== state.bounds.width || bounds.height !== state.bounds.height) update({ bounds });
     },
   };
 }

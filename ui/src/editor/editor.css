@@ -86,9 +86,13 @@
 }
 
 /* The dotted grid behind the circuit. */
-.canvas-surface {
-  background-image: radial-gradient(var(--grid) 1px, transparent 1.2px);
-  background-size: 24px 24px;
+#circuit {
+  background-image:
+    linear-gradient(to right, var(--surface) var(--origin-x), transparent var(--origin-x)),
+    linear-gradient(to bottom, var(--surface) var(--origin-y), transparent var(--origin-y)),
+    radial-gradient(var(--grid) 1px, transparent 1.2px);
+  background-size: auto, auto, var(--spacing-grid) var(--spacing-grid);
+  background-position: 0 0, 0 0, var(--grid-position);
 }
 
 .signal-unknown { color: var(--unknown-text); }

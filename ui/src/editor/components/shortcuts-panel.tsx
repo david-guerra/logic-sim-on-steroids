@@ -3,6 +3,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { MOD_KEY } from "./keys";
 
 const shortcuts: [ReactNode, string][] = [
+  [<Kbd>F</Kbd>, "Fit the circuit in view"],
   [<Kbd>A</Kbd>, "Add a component at the pointer"],
   [<><Kbd>Arrows</Kbd> or letter</>, "Move through the picker or choose a component by its shown letter"],
   [<><Kbd>Enter</Kbd> or <Kbd>Space</Kbd></>, "Select, toggle a focused switch, or start and finish a wire on a pin"],

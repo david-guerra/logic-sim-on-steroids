@@ -35,13 +35,13 @@ npm run build:site
 DENSE_SHEET_MEASURE=target node --test --test-name-pattern='Firefox measures dense-sheet playback' ui/test/firefox.test.mjs
 ```
 
-To reproduce the before-and-after comparison, build `df261d4` with the current `ui/test/firefox.test.mjs` and `ui/test/dense-measurement.mjs` copied into the checkout. Use target mode on both builds. The harness prints all four measurements before checking the thresholds.
+To reproduce the before-and-after comparison, build `df261d4` with the current `ui/test/firefox.test.mjs` and `ui/test/dense-measurement.mjs` copied into the checkout. Use target mode on both builds. The harness prints the measurements before checking the four historical thresholds.
 
 To reproduce the original baseline, build `c72168b` with `examples/dense-sheet/generate.mjs`, `ui/test/firefox.test.mjs`, and `ui/test/dense-measurement.mjs` copied into the checkout. Run the same command with `DENSE_SHEET_MEASURE=baseline`. The harness first checks that the original build rejects the 256-component, 512-wire sheet in Firefox and MCP. It then generates a comparable 16-tile sheet at the original 128-component and 256-wire limits. For wire starts, the harness removes the last tile's output wire so the engine has room to accept a prospective connection. Pause, pan, and zoom use the full sheets. A separate Firefox regression opens, saves, reopens, and steps the full 512-wire sheet and checks the same saved revision through MCP. It adds one component or one wire in separate fixtures to verify that both clients reject each excess independently.
 
 The harness starts playback and waits for `Result1` to change before each of 30 wire-start samples and 30 Pause samples. It holds a pointer press on `Clock1.out` until `Join1.bit6` is marked eligible. It measures each latency from the input event through the first animation frame after a frame sees the expected target marker or button text.
 
-For pan, the harness runs six alternating 640 CSS pixel smooth horizontal scrolls and records the intervals between frames in which the canvas scroll offset changes. For zoom, it drives 120 visual viewport scale changes in five ramps from 1× to 1.3× and back with Firefox's `setResolutionAndScaleTo` test API. It records the intervals between animation frames in which the scale changes. These frame timings serve as proxies for painted feedback. Firefox page zoom stays at 50% throughout. The harness reports nearest-rank p95 and checks the four thresholds in target mode. [Firefox visual zoom test API](https://searchfox.org/firefox-main/source/dom/interfaces/base/nsIDOMWindowUtils.idl)
+For navigation, the harness starts at the circuit origin with editor zoom at 100%. For pan, it runs six alternating 640 CSS pixel smooth horizontal scrolls and records the intervals between frames in which the canvas scroll offset changes. For zoom, it drives 120 visual viewport scale changes in five ramps from 1× to 1.3× and back with Firefox's `setResolutionAndScaleTo` test API. It records the intervals between animation frames in which the scale changes. On builds with editor zoom, the harness also dispatches 120 wheel events over a fixed canvas point, alternating direction every 12 frames. This measures the editor zoom path separately from Firefox visual zoom. These frame timings serve as proxies for painted feedback. Firefox page zoom stays at 50% throughout. The harness reports nearest-rank p95 and checks the four thresholds in target mode. [Firefox visual zoom test API](https://searchfox.org/firefox-main/source/dom/interfaces/base/nsIDOMWindowUtils.idl)
 
 ### Historical runs from #20
 
@@ -69,3 +69,15 @@ Both runs used Firefox 162.0 on the MacBook Air and viewport described above. At
 | Target | ≤100 ms | ≤100 ms | ≤33 ms | ≤33 ms |
 
 The saved CPU regression exercises 26 authored components and 48 wires at the root, with 244 components and 408 wires counted across linked placements. It steps the CPU, runs it with Play and Pause, edits the linked program, and verifies both program traces through MCP. The editor model separately drives a slow clock step and checks that Pause lets that step finish and prevents further automatic steps from queuing.
+
+### Canvas navigation in #36
+
+Headless Firefox 162.0 at 50% page zoom and 100% editor zoom showed 120 of 256 components in a 2412 × 1400 CSS pixel canvas. The historical desktop run above showed 132, so the timings compare different visible workloads. The isolated run met all four thresholds. A concurrent run with other Firefox tests reached 33.3 ms for both zoom measurements.
+
+| p95 | Historical desktop | Headless #36 |
+| --- | ---: | ---: |
+| Wire start | 50.0 ms | 50.0 ms |
+| Pause | 26.0 ms | 31.0 ms |
+| Horizontal pan | 17.1 ms | 16.7 ms |
+| Firefox visual zoom | 16.7 ms | 16.7 ms |
+| Editor wheel zoom | Unavailable | 16.7 ms |

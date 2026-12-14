@@ -53,11 +53,10 @@ const byLetter = new Map(choices.map((choice) => [choice.key.toLowerCase(), choi
 
 /** The menu of components, opened at the pointer. A choice lands where the menu opened. */
 export function ComponentPicker() {
-  const { model, workspace: { companion, saved } } = useEditorView();
+  const { model, workspace: { companion, saved, camera } } = useEditorView();
   const draftRootId = useEditor((state) => state.rootId);
   const rootId = saved?.id ?? draftRootId;
   const at = useEditor((state) => (state.interaction.kind === "picking" ? state.interaction.at : undefined));
-  const bounds = useEditor((state) => state.bounds);
   const menu = useRef<HTMLDivElement>(null);
   const [widthChoice, setWidthChoice] = useState<{ at: Point; width: number }>();
   const busWidth = widthChoice && widthChoice.at === at ? widthChoice.width : DEFAULT_BUS_WIDTH;
@@ -103,10 +102,11 @@ export function ComponentPicker() {
     }
   }
 
-  useOverlayPosition(menu, at && (({ height }) => ({
-    left: at.x + 12,
-    top: at.y - height / 2,
-  })), bounds);
+  useLayoutEffect(() => { if (at) camera.reveal(at); }, [at, camera]);
+  useOverlayPosition(menu, at && (({ height }, project) => {
+    const { x, y } = project(at);
+    return { x: x + 12, y: y - height / 2 };
+  }));
   useLayoutEffect(() => {
     if (at) menu.current?.querySelector<HTMLButtonElement>("[data-place]")?.focus();
   }, [at]);
@@ -138,7 +138,7 @@ export function ComponentPicker() {
   return (
     <div
       ref={menu} id="component-picker" role="menu" aria-label="Add component" hidden={!at} onKeyDown={onKeyDown}
-      className="absolute z-10 grid max-h-[360px] w-[172px] overflow-y-auto rounded-lg border border-border-strong bg-popover p-1 shadow-float"
+      className="absolute z-10 grid max-h-[min(360px,calc(100cqh-8px))] w-[172px] overflow-y-auto rounded-lg border border-border-strong bg-popover p-1 shadow-float"
     >
       {choices.map(({ kind, label, key, icon }) => (
         <Button

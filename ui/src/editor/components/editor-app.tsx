@@ -4,7 +4,7 @@ import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
 import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
-import { AddComponent, SimulationControls } from "./canvas-tools";
+import { CanvasTools, SimulationControls, ZoomControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
 import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
@@ -29,6 +29,7 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
       // Esc backs out of one thing at a time: the shortcuts, then whatever the model has open.
       if (key === "Escape") {
         if (shortcutsOpen) setShortcutsOpen(false);
+        else if (view.workspace.camera.isHand()) view.workspace.camera.setHand(false);
         else model.backOut();
         return;
       }
@@ -44,6 +45,7 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
       const { selection } = model.getState();
       const selectedId = selection?.kind === "component" ? selection.id : undefined;
       if (key === "a" || key === "A") openPickerHere(view);
+      else if (key.toLowerCase() === "f") view.workspace.camera.restore();
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
       else if (key === "c" || key === "C") void model.stepClock();
       else if (key === "r" || key === "R") void model.resetSimulation();
@@ -109,21 +111,20 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
         <div className="flex min-h-0 flex-col">
           <OutputsPanel />
           <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
-            <AddComponent />
-            <div className="relative col-start-2 row-start-1 min-h-0 max-sm:col-span-2">
-              <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-auto">
-                <div id="canvas-surface" className="canvas-surface relative min-h-full w-max min-w-full">
-                  <CircuitCanvas />
-                  <ComponentPicker />
-                  <SelectionActions />
-                  <RenameField />
-                  <CanvasHint />
-                </div>
+            <CanvasTools />
+            <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
+              <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
+                <CircuitCanvas />
               </div>
+              <ComponentPicker />
+              <SelectionActions />
+              <RenameField />
+              <CanvasHint />
               <EmptyBoard />
             </div>
-            <div className="col-span-2 row-start-2 flex min-h-14 items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
+            <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
               <SimulationControls />
+              <ZoomControls />
             </div>
           </div>
         </div>

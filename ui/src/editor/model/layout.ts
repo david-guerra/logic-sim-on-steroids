@@ -6,7 +6,7 @@ import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definition
 
 export type { Point };
 
-/** The canvas's size in canvas units. Canvas units match CSS pixels, so overlays can use canvas coordinates. */
+/** The canvas's size in canvas units. */
 export interface Size { width: number; height: number }
 
 /** The smallest canvas, before components or the viewport make it larger. */
@@ -47,8 +47,8 @@ export function pinLocation(
 }
 
 /** Keeps a component's origin far enough inside the canvas for its body and label to show. */
-export function clampPosition({ x, y }: Point, { width, height }: Size): Point {
-  return { x: Math.max(12, Math.min(x, width - 120)), y: Math.max(48, Math.min(y, height - 48)) };
+export function clampPosition({ x, y }: Point): Point {
+  return { x: Math.max(12, x), y: Math.max(48, y) };
 }
 
 /** The canvas size that fills a viewport and contains every component. */

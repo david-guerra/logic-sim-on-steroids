@@ -1,19 +1,28 @@
+import { useSyncExternalStore } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { canRunClock } from "../model/editor-model";
 import { openPickerHere, useEditor, useEditorView } from "./editor-context";
 import { WorkspaceIcon } from "./workspace-icon";
 
-export function AddComponent() {
+export function CanvasTools() {
   const view = useEditorView();
+  const { camera } = view.workspace;
+  const hand = useSyncExternalStore(camera.subscribe, camera.isHand);
   const picking = useEditor((state) => state.interaction.kind === "picking");
   return (
-    <Button variant="outline" size="icon-lg" id="add-component" aria-label="Add component" title="Add component (A)"
-      aria-haspopup="menu" aria-expanded={picking} aria-controls="component-picker" aria-keyshortcuts="A"
-      className="mx-3 self-center rounded-xl bg-chrome max-sm:row-start-2 max-sm:mb-3 max-sm:size-11"
-      onClick={() => openPickerHere(view)}>
-      <WorkspaceIcon name="add" />
-    </Button>
+    <div role="group" aria-label="Canvas tools"
+      className="mx-3 flex flex-col self-center rounded-xl border bg-chrome p-1 shadow-xs max-sm:row-start-2 max-sm:mb-3 max-sm:flex-row">
+      <Button variant={hand ? "ghost" : "default"} size="icon-sm" title="Select" aria-label="Select"
+        aria-pressed={!hand} onClick={() => camera.setHand(false)}><WorkspaceIcon name="select" /></Button>
+      <Button variant={hand ? "default" : "ghost"} size="icon-sm" title="Pan" aria-label="Pan"
+        aria-pressed={hand} onClick={() => camera.setHand(true)}><WorkspaceIcon name="hand" /></Button>
+      <Button variant="ghost" size="icon-sm" id="add-component" aria-label="Add component" title="Add component (A)"
+        aria-haspopup="menu" aria-expanded={picking} aria-controls="component-picker" aria-keyshortcuts="A"
+        onClick={() => openPickerHere(view)}>
+        <WorkspaceIcon name="add" />
+      </Button>
+    </div>
   );
 }
 
@@ -43,6 +52,25 @@ export function SimulationControls() {
         <WorkspaceIcon name="reset" /><span className="max-sm:sr-only">Reset simulation</span>
         <Kbd className="max-sm:hidden">R</Kbd>
       </Button>
+    </div>
+  );
+}
+
+export function ZoomControls() {
+  const { workspace: { camera } } = useEditorView();
+  const scale = useSyncExternalStore(camera.subscribe, camera.zoomLevel);
+  return (
+    <div role="group" aria-label="Canvas zoom" className="ml-auto flex items-center rounded-xl border bg-chrome p-1 shadow-xs">
+      <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out" onClick={() => camera.zoom(scale / 1.25)}>
+        <WorkspaceIcon name="minus" />
+      </Button>
+      <Button variant="ghost" size="sm" className="w-14 font-mono" aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
+        onClick={() => camera.zoom(1)}>{Math.round(scale * 100)}%</Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Zoom in" title="Zoom in" onClick={() => camera.zoom(scale * 1.25)}>
+        <WorkspaceIcon name="add" />
+      </Button>
+      <Button variant="ghost" size="icon-sm" aria-label="Fit circuit" title="Fit circuit (F)" aria-keyshortcuts="F"
+        onClick={() => camera.restore()}><WorkspaceIcon name="fit" /></Button>
     </div>
   );
 }

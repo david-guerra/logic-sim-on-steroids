@@ -65,3 +65,6 @@
 #circuit[data-wiring] .editor-pin[data-target="blocked"] { opacity: .28; fill: var(--surface); }
 #circuit[data-wiring] .editor-pin[data-target="blocked"][data-snapped] { opacity: 1; stroke: var(--ink-strong); stroke-dasharray: 2 2; }
 #circuit[data-wiring] .editor-pin:is([data-anchor], [data-target="compatible"][data-snapped]) { r: 7px; fill: var(--ink-strong); stroke: var(--ink-strong); }
+
+#circuit[data-hand], #circuit[data-hand] * { cursor: grab; }
+#circuit[data-panning], #circuit[data-panning] * { cursor: grabbing; }

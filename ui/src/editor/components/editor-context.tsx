@@ -37,10 +37,7 @@ export function useEditor<T>(select: (state: EditorState) => T): T {
 }
 
 /** Opens the component picker without a double-click: at the pointer, beside the selection, or mid-view. */
-export function openPickerHere({ model, viewport, pointer }: EditorView) {
-  const element = viewport.current;
-  const viewCenter = element
-    ? { x: element.scrollLeft + element.clientWidth / 2, y: element.scrollTop + element.clientHeight / 2 }
-    : { x: 480, y: 240 };
-  model.openPickerNear({ pointer: pointer.current(), viewCenter });
+export function openPickerHere({ model, workspace: { camera }, pointer }: EditorView) {
+  camera.setHand(false);
+  model.openPickerNear({ pointer: pointer.current(), viewCenter: camera.capture().center });
 }

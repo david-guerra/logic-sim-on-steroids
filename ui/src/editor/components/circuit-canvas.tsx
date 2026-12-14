@@ -10,56 +10,54 @@ import { useEditorView } from "./editor-context";
  * from the editor model, so pointer moves and simulation steps never re-render React components.
  */
 export function CircuitCanvas() {
-  const { model, viewport, pointer } = useEditorView();
+  const { model, viewport, pointer, workspace: { camera } } = useEditorView();
   const canvas = useRef<SVGSVGElement>(null);
 
   useEffect(() => {
     const renderer = createSvgRenderer(canvas.current!, viewport.current!);
-    const controller = attachCanvasController(model, renderer);
+    const controller = attachCanvasController(model, renderer, camera);
     pointer.current = controller.pointer;
-    let fittedTo: EditorState | undefined;
+    let sizedFor: EditorState | undefined;
     let focusRequest: number | undefined;
 
     /** Grows the canvas to fill the viewport and contain every component. */
-    function fit() {
+    function sizeSheet() {
       const scroller = viewport.current;
       if (!scroller) return;
       const viewSize = { width: scroller.clientWidth, height: scroller.clientHeight };
       const { draft, definitions, simulationProblem } = model.getState();
-      model.setBounds(canvasSize(draft, definitions, viewSize, simulationProblem !== undefined));
+      camera.resizeSheet(canvasSize(draft, definitions, viewSize, simulationProblem !== undefined));
     }
 
     function draw() {
       const state = model.getState();
       // A drag keeps the canvas size until it ends, so the dragged component stays under the pointer.
-      if (state.interaction.kind !== "moving" && (state.draft !== fittedTo?.draft || state.definitions !== fittedTo?.definitions)) {
-        fittedTo = state;
-        fit();
+      if (state.interaction.kind !== "moving" && (state.draft !== sizedFor?.draft || state.definitions !== sizedFor?.definitions)) {
+        sizedFor = state;
+        sizeSheet();
       }
-      const latest = model.getState();
-      renderer.render(latest);
-      if (latest.focus && latest.focus.id !== focusRequest) {
-        focusRequest = latest.focus.id;
-        renderer.focus(latest.focus.target);
+      renderer.render(state);
+      if (state.focus && state.focus.id !== focusRequest) {
+        focusRequest = state.focus.id;
+        renderer.focus(state.focus.target);
       }
     }
 
     draw();
     const unsubscribe = model.subscribe(draw);
-    const resizing = new ResizeObserver(fit);
-    if (viewport.current) resizing.observe(viewport.current);
+    const detach = camera.attach(viewport.current!, renderer);
     return () => {
-      resizing.disconnect();
+      detach();
       unsubscribe();
       controller.dispose();
       renderer.dispose();
       pointer.current = () => undefined;
     };
-  }, [model, viewport, pointer]);
+  }, [model, viewport, pointer, camera]);
 
   return (
     <svg
-      ref={canvas} id="circuit" tabIndex={0} aria-label="Circuit canvas" aria-describedby="status" aria-keyshortcuts="A"
+      ref={canvas} id="circuit" tabIndex={0} aria-label="Circuit canvas" aria-describedby="status" aria-keyshortcuts="A F"
     />
   );
 }
