@@ -2599,7 +2599,7 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
   await click(pin("A", "out"));
   await click(pin("scalar", "in"));
   assert.equal((await driver.findElements(By.css(wireElement("scalar", "in")))).length, 0);
-  assert.match(await (await find("#canvas-hint")).getText(), /width mismatch.*4 bits.*1 bit/s);
+  assert.match(await (await find("#canvas-hint")).getText(), /width mismatch: A\.out carries 4 bits but scalar\.in takes 1 bit\. Use a Split bus/);
   await setValue("A", "Initial value", "0111");
   await setValue("A", "Value", "10X0");
   await click("#reset-simulation");
