@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
+import { BusValueField } from "./bus-value-field";
 import { Button } from "@/components/ui/button";
 import { findComponent, pinKey, wireKey } from "../model/circuit-edits";
 import { bodyCenterX, HANDLE_TOP, pinLocation, wireMidpoint } from "../model/layout";
@@ -11,25 +12,6 @@ const actionButton = "h-[26px] rounded-[5px] px-2.5 text-xs font-medium text-bac
   + "focus-visible:outline-background";
 
 const fieldClass = "h-[24px] rounded-sm border border-current bg-primary px-1 text-background focus-visible:outline-background";
-
-function BusValueField({ label, value, onCommit }: { label: string; value: string; onCommit: (value: string) => Promise<void> }) {
-  const [edit, setEdit] = useState<string>();
-  return (
-    <form className="flex items-center px-1" onSubmit={(event) => {
-      event.preventDefault();
-      const next = edit ?? value;
-      setEdit(undefined);
-      void onCommit(next);
-    }}>
-      <label className="flex items-center gap-1 text-xs font-medium text-background">
-        {label}
-        <input type="text" spellCheck={false} autoComplete="off" value={edit ?? value}
-          className={`${fieldClass} w-20 font-mono`} onChange={(event) => setEdit(event.currentTarget.value.toUpperCase())}
-          onBlur={() => setEdit(undefined)} />
-      </label>
-    </form>
-  );
-}
 
 /** The actions for the selected component or wire, shown beside it while nothing else is under way. */
 export function SelectionActions() {
