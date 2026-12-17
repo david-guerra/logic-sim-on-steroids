@@ -25,6 +25,8 @@ npm run build:mcpb
 
 Select **Try a half adder** on the Pages site to open an editable example. Turn on both inputs to see `Sum = 0` and `Carry = 1`. Choose **Open blank editor** to start from scratch. To run the site locally, build it with `npm run build:site` and open `dist/site/index.html`.
 
+The live strip above the canvas lists inputs followed by read-only outputs. Click a single-bit input to toggle it, or select a bus input, type its bits and press Enter. Esc cancels the edit. These changes affect the running simulation only. To browse long lists, focus either group and use the arrow keys. An `X` marks an unknown bit. A dash means simulation is unavailable.
+
 The editor fits the circuit when it opens. Press `F` to fit it again. Scroll over a pin to zoom around it, or use **−** and **+** to zoom around the center. Click the percentage to return to 100%. Drag with **Pan** or the middle mouse button to move around the sheet. **Select** or `Esc` leaves Pan mode.
 
 On desktop, search **Components** by name or type (for example, `DFF`). Click a result to preview the symbol, then click or tap the canvas to place it. Esc cancels the preview. From search, use ↑ and ↓ followed by Enter to place beside the selection or near the center of the view. Type a name and press Enter. Press Esc in search to return to the circuit. Collapse the library for more canvas space.

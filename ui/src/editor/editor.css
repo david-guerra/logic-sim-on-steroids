@@ -107,3 +107,46 @@
 .legend path { stroke: var(--signal); stroke-width: 1.5; }
 .legend [data-level="1"] path { stroke-width: 3; }
 .legend [data-level="X"] path { stroke-dasharray: 4 3; }
+
+/* Give short groups their intrinsic width before sharing the remaining space. */
+.signal-strip { grid-auto-flow: column; grid-auto-columns: minmax(0, auto); }
+.signal-group {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  padding-inline: 6px;
+}
+.signal-group + .signal-group { border-left: 1px solid var(--line-strong); }
+.signal-group h2 { font-weight: 600; padding-inline: 6px; }
+.signal-strip small { font: 11px var(--sans); color: var(--muted); }
+/* Local backgrounds travel with the content, uncovering a shadow at each scrollable edge. */
+.signal-list {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+  font-family: var(--mono);
+  background:
+    linear-gradient(to right, var(--chrome) 50%, transparent) left / 28px 100% local,
+    linear-gradient(to left, var(--chrome) 50%, transparent) right / 28px 100% local,
+    linear-gradient(to right, var(--line-strong), transparent) left / 12px 100% scroll,
+    linear-gradient(to left, var(--line-strong), transparent) right / 12px 100% scroll;
+  background-repeat: no-repeat;
+}
+.signal-list :focus-visible { outline-offset: -2px; }
+.signal-bits {
+  display: inline-block;
+  min-width: 21px;
+  padding-inline: 5px;
+  border-radius: 5px;
+  line-height: 21px;
+  text-align: center;
+  background: var(--line);
+}
+.signal-bits[data-level="1"] { background: var(--highlight); color: var(--surface); }
+@media (max-width: 640px) {
+  .signal-strip { grid-auto-flow: row; }
+  .signal-group + .signal-group { border-left: 0; border-top: 1px solid var(--line-strong); }
+}

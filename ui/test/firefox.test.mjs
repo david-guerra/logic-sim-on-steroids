@@ -435,10 +435,15 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   assert.ok(add.x < canvas.x && add.y > header.height, "editing tools sit beside the canvas");
   assert.ok(reset.x >= add.x - 10 && reset.x < canvas.x && reset.y >= canvas.y + canvas.height, "simulation sits at bottom left");
   assert.match(await (await find("#named-outputs")).getText(), /Turn on A and B/);
-  for (const [input, sum, carry] of [["A", "1", "0"], ["B", "0", "1"], ["A", "1", "0"]]) {
+  await click('#named-inputs [aria-label="Toggle input A"]');
+  await expectOutputs("1", "0");
+  assert.equal(await (await find('[data-component="A"] .node-value')).getText(), "1");
+  for (const [input, sum, carry] of [["B", "0", "1"], ["A", "1", "0"]]) {
     await click(`[data-component="${input}"] .switch-track`);
     await expectOutputs(sum, carry);
   }
+  assert.equal(await (await find('#named-inputs [aria-label="Toggle input B"]')).getAttribute("aria-pressed"), "true");
+  assert.equal(await (await find('[title^="Undo ("]')).isEnabled(), false);
   assert.equal(await warnsBeforeLeaving(), false, "live input changes leave the example clean");
 
   await expectIdentity(find, "Half adder", "Unsaved draft");
@@ -737,6 +742,44 @@ test("Firefox saves an edited example after consulting setup", { timeout: 45_000
   assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "0" });
 });
 
+for (const theme of ["light", "dark"]) {
+  test(`Firefox keeps long signal lists keyboard accessible in ${theme} mode`, async t => {
+    const workspace = await mkdtemp(join(tmpdir(), "logic-sim-ports-"));
+    t.after(() => rm(workspace, { recursive: true, force: true }));
+    const components = Array.from({ length: 16 }, (_, i) => [
+      { id: `AddressLine${i}`, type: "INPUT", initial: 0 },
+      { id: `DecodedOutput${i}`, type: "OUTPUT" },
+    ]).flat();
+    const id = randomUUID();
+    await writeFile(join(workspace, "Ports.json"), JSON.stringify({
+      version: 1, id, revision: randomUUID(), netlist: { components, wires: [] },
+      positions: Object.fromEntries(components.map(({ id }, i) => [id, { x: 100 + i % 2 * 420, y: 120 + Math.floor(i / 2) * 100 }])),
+    }));
+    const { driver, find, reopen, type } = await openSharedEditor(t, workspace, { theme });
+    await driver.manage().window().setRect({ width: 1024, height: 768 });
+    await reopen(id);
+    const strip = await find('[aria-label="Live signals"]');
+    assert.ok((await strip.getRect()).height <= 80);
+    assert.ok((await (await find("#canvas-scroll")).getRect()).height > 400);
+    assert.equal(await driver.executeScript("return document.documentElement.scrollWidth === innerWidth"), true);
+    for (const selector of ["#named-inputs", "#named-outputs dl"]) {
+      const group = await find(selector);
+      assert.ok(await driver.executeScript(`
+        const list = arguments[0];
+        list.focus();
+        return list.scrollWidth > list.clientWidth && list.clientWidth > 200 && list.matches(":focus");
+      `, group));
+      await type(Key.ARROW_RIGHT);
+      await driver.wait(() => driver.executeScript("return arguments[0].scrollLeft > 0", group), 2000);
+    }
+    const names = await driver.executeScript(`
+      return [...document.querySelectorAll('#named-outputs dt')].map(term => term.textContent);
+    `);
+    assert.deepEqual(names, components.filter(part => part.type === "OUTPUT").map(part => part.id));
+    await expectIdentity(find, "Ports", "Saved");
+  });
+}
+
 test("Firefox highlights only unknown bits of a bus output report", { timeout: 45_000 }, async (t) => {
   const { driver, find, click, point, type, drawWire } = await openEditor(t);
   for (const [kind, name, x] of [["BUS_INPUT", "A", 155], ["BUS_OUTPUT", "Result", 600]]) {
@@ -749,8 +792,20 @@ test("Firefox highlights only unknown bits of a bus output report", { timeout: 4
   await click('[data-component="A"] .component-handle');
   const input = await driver.findElement(By.xpath('//*[@id="selection-actions"]//label[normalize-space(.)="Value"]/input'));
   await driver.executeScript("arguments[0].focus(); arguments[0].select()", input);
-  await input.sendKeys("10X001X0", Key.ENTER);
+  await input.sendKeys("00000001", Key.ENTER);
+  const edit = await find('#named-inputs button');
+  await driver.wait(until.elementTextContains(edit, "00000001"), 3000);
+  await edit.click();
+  const live = await find('#named-inputs input');
+  assert.equal(await live.getAttribute("aria-label"), "A, 8-bit value");
+  await type("11111111", Key.ESCAPE);
+  assert.equal(await driver.executeScript("return document.activeElement === arguments[0]", edit), true);
+  assert.equal((await namedOutputs(driver)).Result, "00000001");
+  await type(Key.ENTER);
+  await type("10x001x0", Key.ENTER);
   await driver.wait(async () => (await namedOutputs(driver)).Result === "10X001X0", 5000);
+  assert.equal((await driver.findElements(By.css("#named-inputs .signal-unknown"))).length, 2);
+  assert.match(await (await find("#named-outputs")).getText(), /8 bits/);
   const unknown = await driver.executeScript(`
     const value = document.querySelector('#named-outputs dd');
     return [...value.querySelectorAll('.signal-unknown')].map(bit => ({
@@ -1661,6 +1716,8 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   assert.match(await (await find("#status .report-error[role=alert]")).getText(), /Simulation paused/);
   await checkVisibleRoutes();
   assert.equal(await value("result"), "X");
+  assert.equal(await (await find('#named-inputs button')).isEnabled(), false);
+  assert.match(await (await find('#named-inputs')).getText(), /—/);
   const outputs = await find("#named-outputs");
   assert.match(await outputs.getText(), /Simulation unavailable/);
   assert.deepEqual(await namedOutputs(driver), { result: "—" });
@@ -1670,6 +1727,7 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   await driver.wait(async () => await value("result") === "1", 5000, "the restored definition resumes simulation");
   assert.doesNotMatch(await outputs.getText(), /Simulation unavailable/);
   assert.deepEqual(await namedOutputs(driver), { result: "1" });
+  assert.equal(await (await find('#named-inputs button')).isEnabled(), true);
 
   await saveChild("replacementIn", "replacementOut");
   await click("#refresh-subcircuits");
@@ -2614,6 +2672,12 @@ test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, as
   assert.equal(saved.version, 3);
   await reopen(saved.id);
   assert.equal(await value("Result"), "0111");
+  await click("#named-inputs button");
+  await type("1X10", Key.ENTER);
+  await driver.wait(async () => await value("Result") === "1X10", 3000);
+  await expectIdentity(find, "Bus pass-through", "Saved");
+  await click("#reset-simulation");
+  await driver.wait(async () => await value("Result") === "0111", 3000);
   const result = await client.callTool({ name: "test_circuit", arguments: {
     id: saved.id, input_sequence: [{}, { A: "10X0" }], expected_outputs: [{ Result: "0111" }, { Result: "10X0" }],
   } });

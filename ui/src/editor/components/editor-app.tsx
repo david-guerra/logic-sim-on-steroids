@@ -11,7 +11,7 @@ import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
-import { OutputsPanel } from "./outputs-panel";
+import { SignalStrip } from "./signal-strip";
 import { RenameField } from "./rename-field";
 import { SelectionActions } from "./selection-actions";
 import { ShortcutsPanel } from "./shortcuts-panel";
@@ -112,7 +112,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
         <div className="flex min-h-0">
           <ComponentLibrary />
           <div className="flex min-w-0 flex-1 flex-col">
-            <OutputsPanel />
+            <SignalStrip />
             <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
               <CanvasTools />
               <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
