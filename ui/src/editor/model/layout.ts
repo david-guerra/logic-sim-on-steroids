@@ -2,6 +2,7 @@ import type { AuthoringComponent } from "../../../../engine/types";
 import type { Point } from "../../circuit-pins";
 import { PINS } from "../../circuit-pins";
 import { findComponent, type Draft, type PinRef } from "./circuit-edits";
+import type { Selection } from "./editor-model";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 export type { Point };
@@ -88,4 +89,15 @@ export function wireCurve(start: Point, end: Point): [Point, Point, Point, Point
 export function wireMidpoint(start: Point, end: Point): Point {
   const [p0, p1, p2, p3] = wireCurve(start, end);
   return { x: (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8, y: (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8 };
+}
+
+/** Where a selection sits: where the component's first pin row crosses its handle, or halfway along the wire. */
+export function selectionPoint(draft: Draft, definitions: Definitions, selection: Selection | undefined): Point | undefined {
+  if (selection?.kind === "wire") {
+    const { from, to } = selection.wire;
+    return wireMidpoint(pinLocation(draft, definitions, from, "output"), pinLocation(draft, definitions, to, "input"));
+  }
+  const part = selection && findComponent(draft, selection.id);
+  const at = part && draft.positions.get(part.id);
+  return at && { x: at.x + bodyCenterX(part.type), y: at.y };
 }
