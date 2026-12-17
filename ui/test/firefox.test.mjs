@@ -120,6 +120,9 @@ const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
 const wireElement = (id, input) => `[data-wire-to="${id}.${input}"]`;
 // Match the editor's wire focus. Firefox can otherwise scroll to the SVG group origin.
 const focusWire = (driver, wire) => driver.executeScript("arguments[0].focus({ preventScroll: true })", wire);
+// The accessible names of the simulation controls on offer, in order.
+const simulationControls = async (findAll) => Promise.all((await findAll('[role="group"][aria-label="Simulation"] button'))
+  .map((control) => control.getAccessibleName()));
 const namedOutputs = (driver) => driver.executeScript(`
   return Object.fromEntries([...document.querySelectorAll('#named-outputs dl > div')].map((row) => [
     row.querySelector('dt').textContent, row.querySelector('dd').textContent,
@@ -413,7 +416,7 @@ test("Firefox pans over pins and edits a zoomed circuit without changing other p
 });
 
 test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async (t) => {
-  const { driver, find, click, type, chord } = await openEditor(t, { example: true });
+  const { driver, find, findAll, click, type, chord } = await openEditor(t, { example: true });
   const expectOutputs = (Sum, Carry) => driver.wait(async () => {
     const values = await namedOutputs(driver);
     return values.Sum === Sum && values.Carry === Carry;
@@ -445,6 +448,14 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   assert.equal(await (await find('#named-inputs [aria-label="Toggle input B"]')).getAttribute("aria-pressed"), "true");
   assert.equal(await (await find('[title^="Undo ("]')).isEnabled(), false);
   assert.equal(await warnsBeforeLeaving(), false, "live input changes leave the example clean");
+  assert.deepEqual(await simulationControls(findAll), ["Reset simulation"], "a circuit without a clock offers Reset alone");
+  await click("#reset-simulation");
+  await expectOutputs("0", "0");
+  assert.equal(await (await find('#named-inputs [aria-label="Toggle input B"]')).getAttribute("aria-pressed"), "false");
+  assert.equal(await (await find('[title^="Undo ("]')).isEnabled(), false);
+  assert.equal(await warnsBeforeLeaving(), false, "Reset leaves the example clean");
+  await click('#named-inputs [aria-label="Toggle input B"]');
+  await expectOutputs("1", "0");
 
   await expectIdentity(find, "Half adder", "Unsaved draft");
   const wire = await find(wireElement("Sum", "in"));
@@ -1721,6 +1732,7 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   const outputs = await find("#named-outputs");
   assert.match(await outputs.getText(), /Simulation unavailable/);
   assert.deepEqual(await namedOutputs(driver), { result: "—" });
+  assert.equal((await findAll("#reset-simulation")).length, 0, "Reset is not offered while simulation is unavailable");
 
   await saveChild("dataIn", "dataOut");
   await click("#refresh-subcircuits");
@@ -1750,12 +1762,168 @@ test("Firefox opens a broken linked circuit and repairs stale wires individually
   assert.equal(await value("source"), "1");
 });
 
+// Clock, high and low bits of the 2-bit counter after each clock step from 000.
+const counterCounts = ["101", "001", "110", "010", "111", "011", "100", "000"];
+
+async function wireCounter({ click, drawWire }) {
+  await drawWire("clock", "q0", "clk");
+  await drawWire("clock", "q1", "clk");
+  await drawWire("invert", "q0", "d");
+  await drawWire("xor", "q1", "d");
+  for (const [source, target, input] of [
+    ["q0", "invert", "in"], ["q0", "xor", "a"], ["q1", "xor", "b"], ["q0", "low", "in"], ["q1", "high", "in"],
+  ]) {
+    await click(pin(source, "q"));
+    await click(pin(target, input));
+  }
+}
+
+/** Reads the counter's clock, high and low bits as one string, such as "101". */
+function counterReader({ driver, value }) {
+  const readCount = async () => (await Promise.all(["clock", "high", "low"].map(value))).join("");
+  const expectCount = (signals, message = `clock and count should be ${signals}`) =>
+    driver.wait(async () => await readCount() === signals, 5000, message);
+  return { readCount, expectCount };
+}
+
+test("Firefox runs the 2-bit counter from contextual simulation controls", { timeout: 90_000 }, async (t) => {
+  const editor = await openEditor(t);
+  const { driver, find, findAll, click, place, value, type } = editor;
+  const { readCount, expectCount } = counterReader(editor);
+  const statusText = async () => (await find("#status")).getText();
+
+  assert.deepEqual(await simulationControls(findAll), [], "a blank draft has nothing to run");
+  for (const [kind, id, x, y] of [
+    ["NOT", "invert", 110, 255], ["XOR", "xor", 110, 410], ["OUTPUT", "low", 620, 150],
+    ["OUTPUT", "high", 620, 330], ["DFF", "q0", 350, 150], ["DFF", "q1", 350, 330],
+  ]) await place(kind, id, x, y);
+  assert.deepEqual(await simulationControls(findAll), [], "gates and flip-flops alone have no input or clock to run or reset");
+  const quiet = await statusText();
+  await type("r", "c", "p");
+  await driver.sleep(300);
+  assert.equal(await statusText(), quiet, "simulation shortcuts do nothing without an input or clock");
+
+  await place("CLOCK", "clock", 110, 150);
+  assert.deepEqual(await simulationControls(findAll), ["Play", "Step clock", "Reset simulation"]);
+  const [playback, manualStep, reset] = await Promise.all(["#clock-playback", "#step-clock", "#reset-simulation"].map(find));
+  const hints = async (control) => [await control.getAttribute("title"), await control.getAttribute("aria-keyshortcuts")];
+  assert.deepEqual(await hints(playback), ["Play clock (P)", "P"]);
+  assert.deepEqual(await hints(manualStep), ["Step clock (C)", "C"]);
+  assert.deepEqual(await hints(reset), ["Reset simulation (R)", "R"]);
+  const group = await (await find('[role="group"][aria-label="Simulation"]')).getRect();
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  assert.ok(group.y >= canvas.y + canvas.height && group.x < canvas.x + canvas.width / 2,
+    "the controls sit at the lower left, clear of the circuit");
+
+  for (const id of ["q0", "q1"]) {
+    await click(`[data-component="${id}"] .component-handle`);
+    await click('#selection-actions select option[value="0"]');
+    await driver.wait(async () => await value(id) === "0", 5000, `${id} starts at 0`);
+  }
+  await wireCounter(editor);
+  await expectCount("000");
+  const identity = await (await find('header [role="status"]')).getText();
+  const redo = await find('button[title^="Redo"]');
+  assert.equal(await redo.isEnabled(), false);
+
+  await click("#step-clock");
+  await expectCount("101");
+  await type("c");
+  await expectCount("001");
+
+  await type("p");
+  assert.equal(await playback.getAccessibleName(), "Pause");
+  assert.equal(await playback.getAttribute("title"), "Pause clock (P)");
+  assert.equal(await manualStep.getAttribute("aria-disabled"), "true");
+  assert.equal(await manualStep.getAttribute("title"), "Pause to step the clock");
+  await expectCount("110", "Play continues from the current count");
+  await type("c");
+  await manualStep.click();
+  await type("p");
+  assert.equal(await playback.getAccessibleName(), "Play");
+  assert.notEqual(await manualStep.getAttribute("aria-disabled"), "true");
+  const held = await readCount();
+  assert.notEqual(held, "000");
+  await driver.sleep(650);
+  assert.equal(await readCount(), held, "Pause holds the count");
+  assert.doesNotMatch(await statusText(), /Clock stepped/, "Step clock and C do nothing during playback");
+
+  await playback.click();
+  await expectCount(counterCounts[(counterCounts.indexOf(held) + 1) % counterCounts.length], "Play resumes from the paused count");
+  await type("r");
+  assert.equal(await playback.getAccessibleName(), "Play");
+  await expectCount("000");
+  await driver.sleep(650);
+  await expectCount("000", "Reset stops playback at the declared start");
+
+  await type("p");
+  await expectCount("101");
+  await reset.click();
+  await expectCount("000");
+  assert.equal(await playback.getAccessibleName(), "Play");
+  assert.equal(await (await find('header [role="status"]')).getText(), identity, "simulation leaves the save status alone");
+  assert.equal(await redo.isEnabled(), false);
+  await click('button[title^="Undo"]');
+  await driver.wait(async () => (await findAll("[data-wire-to]")).length === 8, 5000, "Undo reverses the last wire, not a clock step");
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`the ${theme} clock controls tell paused from playing without relying on tone`, async (t) => {
+    const { driver, find, place, value, type } = await openEditor(t, { theme });
+    await place("CLOCK", "clock", 110, 150);
+    const [playback, manualStep] = await Promise.all(["#clock-playback", "#step-clock"].map(find));
+    // A control's colors, border and opacity, and the contrast of its key hint against what lies behind it.
+    const look = (control) => driver.executeScript(`
+      const channels = (color) => {
+        const values = color.match(/[\\d.]+/g).map(Number);
+        return color.startsWith("color(") ? values.slice(0, 3).map((value) => value * 255) : values.slice(0, 3);
+      };
+      const luminance = (color) => {
+        const [r, g, b] = channels(color).map((value) => {
+          const channel = value / 255;
+          return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const opaque = (color) => !/^rgba\\(.*, 0\\)$/.test(color) && color !== "transparent";
+      let behind = arguments[0];
+      while (!opaque(getComputedStyle(behind).backgroundColor)) behind = behind.parentElement;
+      const [light, dark] = [getComputedStyle(arguments[0].querySelector("kbd")).color, getComputedStyle(behind).backgroundColor]
+        .map(luminance).sort((a, b) => b - a);
+      const { backgroundColor, color, opacity, borderTopStyle } = getComputedStyle(arguments[0]);
+      return { backgroundColor, color, opacity, borderTopStyle, hintContrast: (light + 0.05) / (dark + 0.05) };
+    `, control);
+    // Buttons animate between states, so wait for each look to settle.
+    const expectLook = (control, matches, message) => driver.wait(async () => matches(await look(control)), 2000, message);
+    const readable = 4.5;
+
+    const paused = await look(playback);
+    assert.equal(paused.opacity, "1");
+    assert.ok(paused.hintContrast >= readable, `the P hint reads at ${paused.hintContrast.toFixed(1)}:1 while paused`);
+    assert.notEqual((await look(manualStep)).borderTopStyle, "dashed");
+
+    await type("p");
+    await driver.wait(async () => await value("clock") === "1", 2000, "the clock plays");
+    await expectLook(playback, ({ backgroundColor, color }) => backgroundColor !== paused.backgroundColor
+      && color !== paused.color, "playing fills the Pause control");
+    const playing = await look(playback);
+    assert.ok(playing.hintContrast >= readable, `the P hint reads at ${playing.hintContrast.toFixed(1)}:1 while playing`);
+    await expectLook(manualStep, ({ opacity, borderTopStyle }) => Number(opacity) < 1 && borderTopStyle === "dashed",
+      "Step clock is dimmed and dashed while unavailable");
+
+    await type("p");
+    await expectLook(playback, (current) => JSON.stringify(current) === JSON.stringify(paused), "paused looks as before playback");
+    await expectLook(manualStep, ({ opacity, borderTopStyle }) => opacity === "1" && borderTopStyle !== "dashed",
+      "Step clock is available again");
+  });
+}
+
 test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can test", { timeout: 90_000 }, async (t) => {
-  const { driver, find, findAll, click, place, value, type, chord, drawWire } = await openEditor(t);
+  const editor = await openEditor(t);
+  const { driver, find, findAll, click, place, value, type, chord } = editor;
   const handle = (id) => `[data-component="${id}"] .component-handle`;
   const position = (id) => find(`[data-component="${id}"]`).then((part) => part.getAttribute("transform"));
-  const readCount = async () => (await Promise.all(["clock", "high", "low"].map(value))).join("");
-  const expectCount = (signals) => driver.wait(async () => await readCount() === signals, 5000, `clock and count should be ${signals}`);
+  const { expectCount } = counterReader(editor);
   const initialField = () => find("#selection-actions select");
   const expectInitial = (signal) => driver.wait(
     async () => await (await initialField()).getAttribute("value") === signal, 5000, `initial signal should be ${signal}`,
@@ -1790,31 +1958,21 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
   await editInitial("q0", "0");
   await editInitial("q1", "0");
 
-  await drawWire("clock", "q0", "clk");
-  await drawWire("clock", "q1", "clk");
-  await drawWire("invert", "q0", "d");
-  await drawWire("xor", "q1", "d");
-  for (const [source, target, input] of [
-    ["q0", "invert", "in"], ["q0", "xor", "a"], ["q1", "xor", "b"], ["q0", "low", "in"], ["q1", "high", "in"],
-  ]) {
-    await click(pin(source, "q"));
-    await click(pin(target, input));
-  }
+  await wireCounter(editor);
   const routes = async () => Promise.all((await findAll("[data-wire-to]"))
     .map(async (wire) => (await wire.getAttribute("aria-label")).split(", signal ")[0]));
   const wiring = await routes();
   assert.equal(wiring.length, 9);
   await expectCount("000");
 
-  const counts = ["101", "001", "110", "010", "111", "011", "100", "000"];
-  for (const [index, signals] of counts.entries()) {
+  for (const [index, signals] of counterCounts.entries()) {
     if (index % 2 === 0) await click("#step-clock");
     else await type("c");
     await expectCount(signals);
     assert.equal(await (await find(wireElement("q0", "clk"))).getAttribute("data-level"), signals[0]);
   }
 
-  for (const signals of counts.slice(0, 3)) {
+  for (const signals of counterCounts.slice(0, 3)) {
     await click("#step-clock");
     await expectCount(signals);
   }
@@ -1888,12 +2046,12 @@ test("Firefox builds, steps, saves, and reopens a 2-bit counter that MCP can tes
   ]);
   const testCircuit = async (expected_outputs) => {
     const result = await client.callTool({
-      name: "test_circuit", arguments: { id: saved.id, input_sequence: counts.map(() => ({})), expected_outputs },
+      name: "test_circuit", arguments: { id: saved.id, input_sequence: counterCounts.map(() => ({})), expected_outputs },
     });
     assert.ok(!result.isError, JSON.stringify(result));
     return result.structuredContent;
   };
-  const expectations = counts.map(([, high, low]) => ({ high: Number(high), low: Number(low) }));
+  const expectations = counterCounts.map(([, high, low]) => ({ high: Number(high), low: Number(low) }));
   const passed = await testCircuit(expectations);
   assert.deepEqual(passed, {
     id: saved.id, revision: saved.revision, passed: true, failed_steps: [],
@@ -2889,16 +3047,20 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
 
   const playback = await find("#clock-playback");
   const manualStep = await find("#step-clock");
+  const focused = async () => (await driver.switchTo().activeElement()).getAttribute("id");
   await chord(Key.TAB, Key.SHIFT);
-  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "clock-playback");
+  assert.equal(await focused(), "step-clock");
+  await chord(Key.TAB, Key.SHIFT);
+  assert.equal(await focused(), "clock-playback");
   await type(Key.SPACE);
-  assert.equal(await playback.getText(), "Pause");
-  assert.equal(await manualStep.isEnabled(), false);
+  assert.equal(await playback.getAccessibleName(), "Pause");
+  assert.equal(await manualStep.getAttribute("aria-disabled"), "true");
   await expectState(originalTrace[0], 1);
   await type(Key.SPACE);
-  assert.equal(await playback.getText(), "Play");
+  assert.equal(await playback.getAccessibleName(), "Play");
+  assert.equal(await focused(), "clock-playback", "pausing keeps keyboard focus on the control");
   await expectIdentity(find, "4-bit CPU", "Saved");
-  assert.equal(await manualStep.isEnabled(), true);
+  assert.notEqual(await manualStep.getAttribute("aria-disabled"), "true");
   await driver.sleep(650);
   await expectState(originalTrace[0], 1);
   await manualStep.click();
@@ -2908,9 +3070,9 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await expectState(originalTrace[6], 7);
   await expectState(originalTrace[7], 8);
   await expectState(originalTrace[8], 9);
-  assert.equal(await playback.getText(), "Pause");
+  assert.equal(await playback.getAccessibleName(), "Pause");
   await type("r");
-  assert.equal(await playback.getText(), "Play");
+  assert.equal(await playback.getAccessibleName(), "Play");
   await driver.sleep(650);
   await expectState(reset, 0);
 
@@ -3011,7 +3173,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   await reopen(program.id);
   assert.equal((await findAll("#clock-playback")).length, 0, "Program has no clock");
   await reopen(cpu.id);
-  assert.equal(await (await find("#clock-playback")).getText(), "Play", "returning to the CPU leaves playback paused");
+  assert.equal(await (await find("#clock-playback")).getAccessibleName(), "Play", "returning to the CPU leaves playback paused");
 });
 
 test("Firefox navigates nested placements and returns to an untitled draft", { timeout: 90_000 }, async (t) => {
@@ -3157,7 +3319,11 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
   for (const { id } of [tooManyComponents, tooManyWires]) {
     await reopen(id);
     assert.match(await (await find("#status")).getText(), denseLimit);
-    assert.equal(await (await find("#step-clock")).isEnabled(), false);
+    for (const control of ["#clock-playback", "#step-clock"]) {
+      assert.equal(await (await find(control)).getAttribute("aria-disabled"), "true");
+      assert.equal(await (await find(control)).getAttribute("title"), "Simulation unavailable");
+    }
+    assert.equal((await findAll("#reset-simulation")).length, 0, "Reset is not offered while simulation is unavailable");
     const rejected = await testCircuit(id);
     assert.equal(rejected.isError, true);
     assert.match(rejected.content[0].text, denseLimit);

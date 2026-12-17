@@ -81,3 +81,15 @@ Headless Firefox 162.0 at 50% page zoom and 100% editor zoom showed 120 of 256 c
 | Horizontal pan | 17.1 ms | 16.7 ms |
 | Firefox visual zoom | 16.7 ms | 16.7 ms |
 | Editor wheel zoom | Unavailable | 16.7 ms |
+
+### Contextual simulation controls in #41
+
+Headless Firefox 162.0.1 measured both builds in one session at 50% page zoom and 100% editor zoom. Both builds showed 110 of 256 components in a 2192 × 1432 CSS pixel canvas. The Pause samples now read the control's label without its icon and key hint. The first run after the change followed the full Firefox suite directly. Two later runs matched the earlier build. All runs met the four thresholds.
+
+| p95 | Before `1e91e5f` | After, run 1 | After, run 2 | After, run 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Wire start | 50.0 ms | 66.0 ms | 50.0 ms | 50.0 ms |
+| Pause | 30.0 ms | 30.0 ms | 29.0 ms | 32.0 ms |
+| Horizontal pan | 16.7 ms | 16.7 ms | 16.7 ms | 16.7 ms |
+| Firefox visual zoom | 16.7 ms | 16.7 ms | 16.8 ms | 16.7 ms |
+| Editor wheel zoom | 17.0 ms | 17.4 ms | 17.2 ms | 17.2 ms |
