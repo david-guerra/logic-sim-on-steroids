@@ -9,6 +9,7 @@ const shortcuts: [ReactNode, string][] = [
   [<><Kbd>Enter</Kbd> or <Kbd>Space</Kbd></>, "Select, toggle a focused switch, or start and finish a wire on a pin"],
   [<Kbd>T</Kbd>, "Toggle the selected or focused input"],
   [<Kbd>C</Kbd>, "Step clock"],
+  [<Kbd>P</Kbd>, "Play or pause the clock"],
   [<Kbd>R</Kbd>, "Reset simulation"],
   [<Kbd>O</Kbd>, "Open the saved circuit for the selected subcircuit"],
   [<Kbd>F2</Kbd>, "Rename the selected component"],

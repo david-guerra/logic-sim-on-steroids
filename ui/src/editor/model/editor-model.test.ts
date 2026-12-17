@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
 import type { CircuitEngine } from "../engine/circuit-engine";
 import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
-import { createEditorModel, statusText, type EditorModel } from "./editor-model";
+import { canResetSimulation, createEditorModel, statusText, type EditorModel } from "./editor-model";
 import type { Definitions } from "./subcircuit-pins";
 
 let model: EditorModel;
@@ -766,6 +766,47 @@ test("reset cancels Play pressed before the new simulation is ready", async () =
 
   expect(model.getState().playing).toBe(false);
   expect(model.signalOf("clock")).toBe(0);
+});
+
+test("toggling playback plays a paused clock and pauses a playing one", async () => {
+  await place("CLOCK", "clock", 110, 165);
+  vi.useFakeTimers();
+
+  model.toggleClockPlayback();
+  expect(model.getState().playing).toBe(true);
+  await vi.advanceTimersByTimeAsync(501);
+  expect(model.signalOf("clock")).toBe(1);
+  model.toggleClockPlayback();
+  expect(model.getState().playing).toBe(false);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(model.signalOf("clock")).toBe(1);
+});
+
+test("reset applies only while a running circuit has an input or clock to restore", async () => {
+  const status = () => statusText(model.getState());
+  await place("NOT", "invert", 110, 165);
+  await place("OUTPUT", "Y", 340, 165);
+  await wire("invert", "Y", "in");
+  model.select(undefined);
+  expect(canResetSimulation(model.getState())).toBe(false);
+  await model.resetSimulation();
+  expect(status()).toBe("Drag a component to move it. Drag from a pin to wire it.");
+
+  await place("CLOCK", "clock", 110, 330);
+  expect(canResetSimulation(model.getState())).toBe(true);
+  await model.removeSelection();
+  await place("INPUT", "A", 110, 330);
+  expect(canResetSimulation(model.getState())).toBe(true);
+  await model.toggleInput("A");
+  await model.resetSimulation();
+  expect(status()).toBe("Simulation reset.");
+  expect(model.signalOf("A")).toBe(0);
+
+  await openLinkedParent({});
+  expect(model.getState().simulationProblem).toBeDefined();
+  expect(canResetSimulation(model.getState())).toBe(false);
+  await model.resetSimulation();
+  expect(status()).not.toContain("Simulation reset.");
 });
 
 test.each(["changed", "invalid"])("refresh keeps playback on an equivalent graph and stops it when the graph is %s", async (change) => {

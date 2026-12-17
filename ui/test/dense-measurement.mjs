@@ -46,6 +46,10 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
   async function activationLatency(source, event, selector, text) {
     await driver.executeScript(`
       const [source, event, selector, text] = arguments;
+      // The label a person reads and hears, without icons or shortcut hints.
+      const label = (element) => element && [...element.childNodes]
+        .filter((node) => node.nodeType !== Node.ELEMENT_NODE || node.getAttribute("aria-hidden") !== "true")
+        .map((node) => node.textContent).join("").trim();
       window.activationLatency = new Promise((resolve) => {
         const aborter = new AbortController();
         let activated = false;
@@ -55,7 +59,7 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
           cancelAnimationFrame(frame);
           resolve({
             activated,
-            text: document.querySelector(selector)?.textContent.trim(),
+            text: label(document.querySelector(selector)),
             wiring: document.querySelector('#circuit').hasAttribute('data-wiring'),
             status: document.querySelector('#status').textContent.trim(),
           });
@@ -66,7 +70,7 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
           aborter.abort();
           function waitForFeedback() {
             const target = document.querySelector(selector);
-            if (!target || (text && target.textContent.trim() !== text)) {
+            if (!target || (text && label(target) !== text)) {
               frame = requestAnimationFrame(waitForFeedback);
               return;
             }

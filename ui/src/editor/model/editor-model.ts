@@ -105,8 +105,18 @@ export function outputValue(levels: Levels, part: AuthoringComponent, index: num
   return levels.buses?.pins[pinKey(pin)] ?? "X".repeat(width);
 }
 
-export function canRunClock({ draft, simulationProblem }: EditorState): boolean {
-  return simulationProblem === undefined && draft.netlist.components.some(({ type }) => type === "CLOCK");
+/** Whether the draft has a CLOCK, so it can use clock steps and clock playback. */
+export function hasClock({ draft }: EditorState): boolean {
+  return draft.netlist.components.some(({ type }) => type === "CLOCK");
+}
+
+export function canRunClock(state: EditorState): boolean {
+  return state.simulationProblem === undefined && hasClock(state);
+}
+
+/** Whether Reset has a live input or clock to restore in a running simulation. */
+export function canResetSimulation({ draft, simulationProblem }: EditorState): boolean {
+  return simulationProblem === undefined && draft.netlist.components.some(({ type }) => type === "INPUT" || type === "CLOCK");
 }
 
 export function placementLabel({ part, context }: Extract<Interaction, { kind: "placing" }>) {
@@ -238,7 +248,9 @@ export interface EditorModel {
   playClock(): void;
   /** Stops starting automatic clock steps, even while the engine is still answering. */
   pauseClock(): void;
-  /** Starts a fresh simulation from the draft's declared signals. */
+  /** Pauses clock playback while it plays, and plays it otherwise. */
+  toggleClockPlayback(): void;
+  /** Pauses playback and starts a fresh simulation from the draft's declared signals when Reset applies. */
   resetSimulation(): Promise<void>;
 
   /** Backs out of one thing at a time: the picker, a rename, a pending wire, then the selection. */
@@ -338,6 +350,14 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       ...changes,
     };
     for (const listener of listeners) listener();
+  }
+
+  function playClock() {
+    if (playback || !canRunClock(state)) return;
+    const session: Playback = {};
+    playback = session;
+    scheduleClockStep(session);
+    update({ playing: true, announcement: undefined, simulationError: undefined });
   }
 
   function pauseClock() {
@@ -1107,18 +1127,16 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (canRunClock(state)) return advanceClock("Clock stepped.");
       });
     },
-    playClock() {
-      if (playback || !canRunClock(state)) return;
-      const session: Playback = {};
-      playback = session;
-      scheduleClockStep(session);
-      update({ playing: true, announcement: undefined, simulationError: undefined });
-    },
+    playClock,
     pauseClock,
+    toggleClockPlayback() {
+      if (playback) pauseClock();
+      else playClock();
+    },
     resetSimulation() {
       pauseClock();
       return run(() => {
-        if (state.draft.netlist.components.length === 0) return;
+        if (!canResetSimulation(state)) return;
         const { netlist } = state.draft;
         return simulate(async () => (await simulateDraft(netlist, state, {})).levels, "Simulation reset.", "Simulation reset failed");
       });

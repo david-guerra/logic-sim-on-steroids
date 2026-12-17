@@ -49,6 +49,7 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
       else if (key.toLowerCase() === "f") view.workspace.camera.restore();
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
       else if (key === "c" || key === "C") void model.stepClock();
+      else if (key === "p" || key === "P") model.toggleClockPlayback();
       else if (key === "r" || key === "R") void model.resetSimulation();
       else if (!onCanvas) return;
       else if (key === "o" || key === "O") {

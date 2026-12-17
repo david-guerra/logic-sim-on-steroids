@@ -10,6 +10,9 @@ const paths = {
   fit: "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6",
   add: "M12 4v16M4 12h16",
   reset: "M4 10a8 8 0 1 1 1 7M4 4v6h6",
+  play: "M7 5v14l11-7z",
+  pause: "M7 5h3v14H7zM14 5h3v14h-3z",
+  step: "M5 5v14l9-7zM18 5v14",
   refresh: "M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6",
   help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.2",
 };
