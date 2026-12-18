@@ -150,3 +150,11 @@
   .signal-strip { grid-auto-flow: row; }
   .signal-group + .signal-group { border-left: 0; border-top: 1px solid var(--line-strong); }
 }
+
+/* A finger needs about 44 px, so on a phone a control grows to at least that, whatever its desktop size. */
+@utility touch-target {
+  @media (width < 40rem) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

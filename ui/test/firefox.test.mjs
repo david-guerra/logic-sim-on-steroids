@@ -682,6 +682,353 @@ for (const theme of ["light", "dark"]) {
   });
 }
 
+/**
+ * Opens the editor in a frame the size of a phone and drives it with touch. Headless Firefox keeps its windows at
+ * least 500 px wide, so the frame stands in for the phone's viewport.
+ */
+async function openPhoneEditor(t, { theme, example = true } = {}) {
+  const url = await servePages(t);
+  const driver = await openFirefox(t, { theme, largeSheet: true });
+  await driver.get(url);
+  const frame = await driver.executeScript(`
+    document.documentElement.style.overflow = "hidden";
+    document.body.style.margin = "0";
+    const frame = document.createElement("iframe");
+    Object.assign(frame, { width: 390, height: 844, src: arguments[0] });
+    frame.style.cssText = "border: 0; display: block";
+    document.body.replaceChildren(frame);
+    return frame;
+  `, `editor.html${example ? "?example=half-adder" : ""}`);
+  await driver.switchTo().frame(frame);
+  await driver.wait(until.elementLocated(By.id("circuit")), 5000);
+  const find = (selector) => driver.wait(until.elementLocated(By.css(selector)), 5000);
+  const findAll = (selector) => driver.findElements(By.css(selector));
+  const centerOf = async (element) => {
+    const { x, y, width, height } = await element.getRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  };
+  const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
+  const finger = new Pointer("finger", Pointer.Type.TOUCH);
+  const thumb = new Pointer("thumb", Pointer.Type.TOUCH);
+  // A finger reaches a control after scrolling it into view, as in the library sheet's list.
+  const tap = async (target) => {
+    if (!("x" in target)) await driver.executeScript("arguments[0].scrollIntoView({ block: 'nearest' })", target);
+    const point = "x" in target ? target : await centerOf(target);
+    await driver.actions().insert(finger, finger.move(at(point)), finger.press(), finger.release()).perform();
+  };
+  const swipe = (from, to) => driver.actions()
+    .insert(finger, finger.move(at(from)), finger.press(), finger.move({ ...at(to), duration: 250 }), finger.release()).perform();
+  // Both fingers land together, then move at the same time.
+  const twoFingers = ([fingerFrom, fingerTo], [thumbFrom, thumbTo]) => driver.actions()
+    .insert(finger, finger.move(at(fingerFrom)), finger.press(), finger.move({ ...at(fingerTo), duration: 300 }), finger.release())
+    .insert(thumb, thumb.move(at(thumbFrom)), thumb.press(), thumb.move({ ...at(thumbTo), duration: 300 }), thumb.release())
+    .perform();
+  const handle = (id) => find(`[data-component="${id}"] .component-handle`);
+  const value = async (id) => (await find(`[data-component="${id}"] .node-value`)).getText();
+  const zoom = async () => parseInt(await (await find('[aria-label="Reset zoom to 100%"]')).getText(), 10);
+  const canUndo = async () => (await find('button[title^="Undo"]')).isEnabled();
+  /** Resizes the frame, as turning a phone, opening its keyboard or resizing a window would. */
+  async function resize(width, height) {
+    await driver.switchTo().defaultContent();
+    await driver.executeScript("Object.assign(arguments[0], { width: arguments[1], height: arguments[2] })", frame, width, height);
+    await driver.switchTo().frame(frame);
+    await driver.wait(() => driver.executeScript("return innerWidth === arguments[0] && innerHeight === arguments[1]", width, height), 2000);
+  }
+  return { driver, frame, find, findAll, centerOf, distance, tap, swipe, twoFingers, resize, handle, value, zoom, canUndo };
+}
+
+test("Firefox pans with one finger and pinches with two at phone width without editing the circuit", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll, centerOf, distance, tap, swipe, twoFingers, handle, zoom, canUndo } = await openPhoneEditor(t);
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  for (const id of ["Sum", "Carry"]) {
+    const { x, y, width, height } = await (await handle(id)).getRect();
+    assert.ok(x >= canvas.x && x + width <= canvas.x + canvas.width && y >= canvas.y && y + height <= canvas.y + canvas.height,
+      `${id} is in view on first open`);
+  }
+
+  const empty = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height - 60 };
+  const xor = await centerOf(await handle("XOR"));
+  await swipe(empty, { x: empty.x - 60, y: empty.y - 40 });
+  await driver.wait(async () => distance(await centerOf(await handle("XOR")), { x: xor.x - 60, y: xor.y - 40 }) < 2, 2000,
+    "one finger on empty canvas pans with the finger");
+  assert.equal(await canUndo(), false, "panning leaves the circuit unedited");
+
+  const before = { zoom: await zoom(), xor: await centerOf(await handle("XOR")) };
+  const middle = { x: empty.x, y: empty.y - 80 };
+  await twoFingers([{ x: middle.x - 40, y: middle.y }, { x: middle.x - 80, y: middle.y }],
+    [{ x: middle.x + 40, y: middle.y }, { x: middle.x + 80, y: middle.y }]);
+  await driver.wait(async () => Math.abs(await zoom() - 2 * before.zoom) <= 2, 2000, "spreading two fingers twice as far doubles the zoom");
+  const spread = { x: middle.x + 2 * (before.xor.x - middle.x), y: middle.y + 2 * (before.xor.y - middle.y) };
+  assert.ok(distance(await centerOf(await handle("XOR")), spread) < 4, "the circuit around the fingers stays under them");
+  assert.equal(await canUndo(), false, "pinching leaves the circuit unedited");
+
+  // A pinch that starts on a part or a pin zooms without moving the part or starting a wire.
+  await find('[aria-label="Fit circuit"]').then((fit) => fit.click());
+  const and = await find('[data-component="AND"]');
+  const placed = await and.getAttribute("transform");
+  const andCenter = await centerOf(await handle("AND"));
+  const zoomed = await zoom();
+  await twoFingers([andCenter, { x: andCenter.x - 30, y: andCenter.y + 10 }],
+    [{ x: andCenter.x + 90, y: andCenter.y }, { x: andCenter.x + 150, y: andCenter.y + 10 }]);
+  await driver.wait(async () => await zoom() > zoomed, 2000, "a pinch that starts on a part zooms");
+  assert.equal(await and.getAttribute("transform"), placed, "the part under the first finger stays where it was");
+  const wires = (await findAll("[data-wire-to]")).length;
+  const pin = await centerOf(await find('[data-component="XOR"] [data-pin="out"]'));
+  await twoFingers([pin, { x: pin.x + 20, y: pin.y + 20 }], [{ x: pin.x, y: pin.y + 120 }, { x: pin.x, y: pin.y + 200 }]);
+  assert.equal(await (await find("#circuit")).getAttribute("data-wiring"), null, "a pinch that starts on a pin leaves no wire pending");
+  assert.equal((await findAll("[data-wire-to]")).length, wires);
+  assert.equal(await canUndo(), false, "pinches leave the circuit unedited");
+
+  // A tap on a pin leaves the wire waiting. Fingers on empty canvas still pan, and a tap there cancels the wire.
+  const circuit = await find("#circuit");
+  await (await find('[aria-label="Fit circuit"]')).click();
+  const below = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height - 30 };
+  assert.equal(await driver.executeScript("return document.elementFromPoint(arguments[0], arguments[1]).id", below.x, below.y),
+    "circuit", "the spot below the fitted circuit is empty canvas");
+  await tap(await find('[data-component="XOR"] [data-pin="out"]'));
+  await driver.wait(async () => await circuit.getAttribute("data-wiring") !== null, 2000, "a tap on a pin starts a wire");
+  const waiting = await centerOf(await handle("XOR"));
+  await swipe(below, { x: below.x + 50, y: below.y });
+  await driver.wait(async () => distance(await centerOf(await handle("XOR")), { x: waiting.x + 50, y: waiting.y }) < 2, 2000,
+    "a finger pans while a wire waits");
+  assert.notEqual(await circuit.getAttribute("data-wiring"), null, "panning keeps the wire waiting");
+  await tap(below);
+  await driver.wait(async () => await circuit.getAttribute("data-wiring") === null, 2000, "a tap on empty canvas cancels the wire");
+  assert.equal((await findAll("[data-wire-to]")).length, wires);
+  assert.equal(await canUndo(), false);
+
+  // One finger on a part still drags it.
+  const from = await centerOf(await handle("AND"));
+  await swipe(from, { x: from.x, y: from.y + 60 });
+  await driver.wait(async () => await and.getAttribute("transform") !== placed, 2000, "one finger drags a part");
+  assert.equal(await canUndo(), true);
+});
+
+/** Controls that are visible but narrower or shorter than a 44 px touch target, as [name, width, height]. */
+const smallTouchTargets = (driver, selector) => driver.executeScript(`
+  return [...document.querySelectorAll(arguments[0])].filter((control) => control.getClientRects().length)
+    .map((control) => {
+      const { width, height } = control.getBoundingClientRect();
+      return [control.getAttribute("aria-label") || control.textContent.trim(), Math.round(width), Math.round(height)];
+    })
+    .filter(([, width, height]) => Math.min(width, height) < 44);
+`, selector);
+
+const fitsPhoneWidth = (driver) => driver.executeScript("return document.documentElement.scrollWidth === innerWidth");
+
+/** Whether an element is drawn entirely inside the viewport. */
+const inViewport = (driver, element) => driver.executeScript(`
+  const { left, right, top, bottom, width } = arguments[0].getBoundingClientRect();
+  return width > 0 && left >= 0 && right <= innerWidth && top >= 0 && bottom <= innerHeight;
+`, element);
+
+test("Firefox completes the half-adder walkthrough with touch at phone width", { timeout: 60_000 }, async (t) => {
+  const { driver, find, findAll, centerOf, tap, swipe, handle, value } = await openPhoneEditor(t);
+  const header = await (await find("header")).getRect();
+  assert.ok(header.height <= 56, "the header keeps a single row");
+  assert.deepEqual(await smallTouchTargets(driver, `header nav button, [aria-label="Canvas tools"] button,
+    [aria-label="Canvas zoom"] button, [aria-label="Simulation"] button, #named-inputs button`), []);
+  assert.equal(await fitsPhoneWidth(driver), true);
+  const add = await find("#add-component");
+  const { y: addTop } = await add.getRect();
+
+  await tap(await find('#named-inputs button[aria-label="Toggle input A"]'));
+  await driver.wait(async () => (await namedOutputs(driver)).Sum === "1", 3000, "A from the strip turns Sum on");
+  await tap(await find('[data-component="B"] .switch-track'));
+  await driver.wait(async () => (await namedOutputs(driver)).Carry === "1", 3000, "B on the canvas turns Carry on");
+  assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "1" });
+  await tap(await handle("XOR"));
+  const actions = await find("#selection-actions");
+  await driver.wait(until.elementIsVisible(actions), 2000, "a tap on a part selects it");
+  assert.equal(await inViewport(driver, actions), true);
+  assert.deepEqual(await smallTouchTargets(driver, "#selection-actions :is(button, select)"), []);
+  assert.equal((await add.getRect()).y, addTop, "a longer or shorter status line leaves the bottom controls under the finger");
+
+  // A finger on a wire beside a pin selects the wire instead of starting another.
+  const xorA = await centerOf(await find('[data-component="XOR"] [data-pin="a"]'));
+  await tap({ x: xorA.x - 12, y: xorA.y });
+  await driver.wait(async () => await (await find(wireElement("XOR", "a"))).getAttribute("aria-pressed") === "true", 2000,
+    "a tap on a wire near its pin selects the wire");
+  assert.equal(await (await find("#circuit")).getAttribute("data-wiring"), null);
+
+  // The quick picker from A has touch-sized rows too.
+  await driver.executeScript("arguments[0].focus({ preventScroll: true })", await find("#circuit"));
+  await driver.actions().sendKeys("a").perform();
+  await driver.wait(until.elementIsVisible(await find("#component-picker")), 2000);
+  assert.deepEqual(await smallTouchTargets(driver, '#component-picker [role="menuitem"]'), []);
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(until.elementIsNotVisible(await find("#component-picker")), 2000);
+
+  // A tap outside the sheet only closes it.
+  await tap(add);
+  const sheet = await find('aside[aria-label="Component library"]');
+  await driver.wait(until.elementIsVisible(sheet), 2000);
+  await tap(await find('#named-inputs button[aria-label="Toggle input A"]'));
+  await driver.wait(until.elementIsNotVisible(sheet), 2000, "a tap outside closes the sheet");
+  assert.deepEqual(await namedOutputs(driver), { Sum: "0", Carry: "1" }, "the tap that closes the sheet leaves A alone");
+
+  // The library opens as a sheet from Add and closes before the part is placed.
+  await tap(await find("#add-component"));
+  const library = await find('aside[aria-label="Component library"]');
+  await driver.wait(until.elementIsVisible(library), 2000, "Add opens the library sheet");
+  assert.equal(await inViewport(driver, library), true);
+  assert.deepEqual(await smallTouchTargets(driver, 'aside[aria-label="Component library"] :is(button, [role="option"])'), []);
+  await tap(await find("#choice-OUTPUT"));
+  await driver.wait(until.elementIsNotVisible(library), 2000, "choosing a part closes the sheet");
+  await find('[aria-label="OUTPUT preview"]');
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const spot = { x: canvas.x + canvas.width - 70, y: canvas.y + canvas.height - 110 };
+  await tap(spot);
+  const name = await find("#component-id");
+  await driver.wait(until.elementIsVisible(name), 2000);
+  assert.equal(await inViewport(driver, name), true, "the name field is in view");
+  assert.deepEqual(await smallTouchTargets(driver, "#component-id"), []);
+  await driver.actions().sendKeys("Probe", Key.ENTER).perform();
+  await find('[data-component="Probe"]');
+
+  // A finger beside a pin, away from the part's body, still starts and ends the wire there.
+  const from = await centerOf(await find('[data-component="XOR"] [data-pin="out"]'));
+  const to = await centerOf(await find('[data-component="Probe"] [data-pin="in"]'));
+  await swipe({ x: from.x + 6, y: from.y + 8 }, { x: to.x - 8, y: to.y - 7 });
+  await find(wireElement("Probe", "in"));
+  await driver.wait(async () => await value("Probe") === await value("Sum"), 3000, "Probe follows Sum");
+  await tap(await find('[data-component="B"] .switch-track'));
+  await driver.wait(async () => await value("Probe") === "1" && await value("Sum") === "1", 3000);
+
+  const undo = await find('button[title^="Undo"]');
+  const redo = await find('button[title^="Redo"]');
+  await tap(undo);
+  await driver.wait(async () => await value("Probe") === "X", 3000, "undo takes back the wire");
+  await tap(undo);
+  await driver.wait(async () => (await findAll('[data-component="Probe"]')).length === 0, 3000, "undo takes back the named Probe");
+  await tap(redo);
+  await find('[data-component="Probe"]');
+  await tap(redo);
+  await driver.wait(async () => await value("Probe") === "1", 3000, "redo replays the wired Probe");
+
+  // Panning the circuit away leaves Fit to bring every part back.
+  await swipe({ x: canvas.x + 40, y: canvas.y + canvas.height - 40 }, { x: canvas.x + 40, y: canvas.y + 40 });
+  await tap(await find('[aria-label="Fit circuit"]'));
+  await driver.wait(async () => {
+    for (const id of ["A", "B", "Sum", "Carry", "Probe"]) if (!await inViewport(driver, await handle(id))) return false;
+    return true;
+  }, 2000, "Fit shows every part");
+  assert.equal(await fitsPhoneWidth(driver), true);
+});
+
+test("Firefox places a bus and runs a clock from the library sheet at phone width", { timeout: 60_000 }, async (t) => {
+  const { driver, find, findAll, tap } = await openPhoneEditor(t, { example: false });
+  const library = await find('aside[aria-label="Component library"]');
+  const add = await find("#add-component");
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const placeFromSheet = async (choice, spot) => {
+    await tap(await find(choice));
+    await driver.wait(until.elementIsNotVisible(library), 2000);
+    await tap(spot);
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 2000);
+    await driver.actions().sendKeys(Key.ENTER).perform();
+    await driver.wait(until.elementIsNotVisible(await find("#component-id")), 2000);
+  };
+
+  const start = await find("#empty-board button");
+  await tap(start);
+  await driver.wait(until.elementIsVisible(library), 2000, "the blank canvas's Add opens the sheet too");
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(until.elementIsNotVisible(library), 2000, "Escape closes the sheet");
+  assert.equal(await driver.executeScript("return document.activeElement === arguments[0]", start), true, "focus returns to its Add");
+  await tap(add);
+  await driver.wait(until.elementIsVisible(library), 2000);
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(until.elementIsNotVisible(library), 2000);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "add-component", "focus returns to Add");
+  await tap(add);
+  await driver.wait(until.elementIsVisible(library), 2000);
+  await tap(await find("header h1"));
+  await driver.wait(until.elementIsNotVisible(library), 2000, "a tap outside closes the sheet");
+
+  await tap(add);
+  await (await find('aside[aria-label="Component library"] select option[value="4"]')).click();
+  await placeFromSheet("#choice-BUS_INPUT", { x: canvas.x + 100, y: canvas.y + 120 });
+  assert.equal((await findAll('[data-component] [data-pin][data-width="4"]')).length, 1, "a 4-bit input is placed");
+
+  await tap(add);
+  await (await find('aside[aria-label="Component library"] input')).sendKeys("clo");
+  await placeFromSheet("#choice-CLOCK", { x: canvas.x + 100, y: canvas.y + 260 });
+  assert.deepEqual(await simulationControls(findAll), ["Play", "Step clock", "Reset simulation"]);
+  assert.deepEqual(await smallTouchTargets(driver, '[aria-label="Simulation"] button, [aria-label="Canvas zoom"] button, [aria-label="Canvas tools"] button'), []);
+  for (const group of ["Canvas tools", "Simulation", "Canvas zoom"]) {
+    assert.equal(await inViewport(driver, await find(`[role="group"][aria-label="${group}"]`)), true, `${group} stay in view`);
+  }
+  const clock = await find('[data-component="CLOCK1"] .node-value');
+  const before = await clock.getText();
+  await tap(await find("#step-clock"));
+  await driver.wait(async () => await clock.getText() !== before, 3000, "Step clock steps the clock");
+  assert.equal(await fitsPhoneWidth(driver), true);
+});
+
+test("Firefox keeps the desktop library choice and the circuit through phone width", { timeout: 60_000 }, async (t) => {
+  const { driver, find, tap, resize, value, canUndo } = await openPhoneEditor(t);
+  const library = await find('aside[aria-label="Component library"]');
+  const search = await find('[aria-label="Search components"]');
+  await resize(1440, 844);
+  await (await find('#named-inputs button[aria-label="Toggle input A"]')).click();
+  await driver.wait(async () => await value("Sum") === "1", 3000);
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="XOR"] .component-handle'));
+  await driver.actions().sendKeys(Key.ARROW_RIGHT).perform();
+  await driver.wait(canUndo, 2000, "moving XOR is an edit");
+  const status = await (await find('header [role="status"]')).getText();
+  const xor = await (await find('[data-component="XOR"]')).getAttribute("transform");
+
+  await (await find('[aria-label="Collapse library"]')).click();
+  assert.equal(await search.isDisplayed(), false);
+  await resize(390, 844);
+  await driver.wait(until.elementIsNotVisible(library), 2000, "a phone keeps the library out of the way");
+  await tap(await find("#add-component"));
+  await driver.wait(until.elementIsVisible(search), 2000, "the sheet shows the whole library even though the desktop one is collapsed");
+  await tap(await find('[aria-label="Close library"]'));
+  await driver.wait(until.elementIsNotVisible(library), 2000);
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("id"), "add-component");
+  await resize(1440, 844);
+  await driver.wait(until.elementIsVisible(library), 2000, "widening docks the library again");
+  assert.equal(await (await find('aside [aria-controls="library-content"]')).getAttribute("aria-label"), "Expand library",
+    "the desktop library stays collapsed");
+  assert.equal(await search.isDisplayed(), false);
+
+  await (await find('[aria-label="Expand library"]')).click();
+  await resize(390, 844);
+  await driver.wait(until.elementIsNotVisible(library), 2000, "narrowing again hides the library");
+  await tap(await find("#add-component"));
+  await driver.wait(until.elementIsVisible(search), 2000, "Add opens the sheet with the expanded preference too");
+  await resize(1440, 844);
+  await driver.wait(async () => (await library.getRect()).width === 220, 2000, "widening with the sheet open docks the library");
+  assert.equal(await search.isDisplayed(), true, "the docked library stays expanded");
+
+  assert.equal(await value("Sum"), "1", "the simulation keeps its live inputs");
+  assert.equal(await (await find('[data-component="XOR"]')).getAttribute("transform"), xor);
+  assert.equal(await canUndo(), true, "the edit history stays");
+  assert.equal(await (await find('header [role="status"]')).getText(), status, "view changes leave the save status alone");
+});
+
+test("Firefox keeps naming in view when an on-screen keyboard shortens a phone's viewport", { timeout: 45_000 }, async (t) => {
+  const { driver, find, tap, resize } = await openPhoneEditor(t);
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  await tap(await find("#add-component"));
+  await tap(await find("#choice-OUTPUT"));
+  await tap({ x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height - 50 });
+  const name = await find("#component-id");
+  await driver.wait(until.elementIsVisible(name), 2000);
+  // A phone keyboard covers about 300 px. Browsers that resize the page for it shorten the layout viewport.
+  await resize(390, 544);
+  await driver.wait(async () => await inViewport(driver, name), 2000, "the name field moves above the keyboard");
+  for (const control of ["header h1", "#add-component", '[aria-label="Fit circuit"]']) {
+    assert.equal(await inViewport(driver, await find(control)), true, `${control} stays reachable`);
+  }
+  await driver.actions().sendKeys("Probe", Key.ENTER).perform();
+  await find('[data-component="Probe"]');
+  assert.equal(await fitsPhoneWidth(driver), true);
+});
+
 test("Firefox saves an edited example after consulting setup", { timeout: 45_000 }, async (t) => {
   const { driver, find, click, type } = await openEditor(t, { example: true });
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-first-save-"));

@@ -1,6 +1,7 @@
 import type { Point, Size } from "../model/layout";
 import type { CircuitRenderer } from "../renderer/circuit-renderer";
 import { fitFraming, resizedFraming, type Framing, type ViewportBox } from "./framing";
+import type { ViewStep } from "./touch-gestures";
 
 function measure(viewport: HTMLElement): ViewportBox {
   return { top: viewport.getBoundingClientRect().top, width: viewport.clientWidth, height: viewport.clientHeight };
@@ -36,6 +37,15 @@ export class CanvasView {
 
   panBy(x: number, y: number) {
     this.viewport?.scrollBy(x, y);
+  }
+
+  /** Moves the view with the fingers: scrolls by the step's offset, then zooms around its anchor. */
+  followFingers({ scrollBy, zoom, anchor }: ViewStep) {
+    this.panBy(scrollBy.x, scrollBy.y);
+    const viewport = this.viewport;
+    if (zoom === 1 || !viewport) return;
+    const { left, top } = viewport.getBoundingClientRect();
+    this.zoom(this.scale * zoom, { x: anchor.x - left, y: anchor.y - top });
   }
 
   subscribe = (listener: () => void) => {

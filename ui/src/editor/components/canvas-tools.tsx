@@ -3,11 +3,22 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { canResetSimulation, canRunClock, hasClock } from "../model/editor-model";
-import { openPickerHere, useEditor, useEditorView } from "./editor-context";
+import { sheetOpenerOf, type SheetOpener } from "./component-library";
+import { useEditor, useEditorView } from "./editor-context";
+import { useWideLayout } from "./use-wide-layout";
 import { WorkspaceIcon } from "./workspace-icon";
 
-export function CanvasTools() {
+/**
+ * Select, Pan and Add. Beside the open library, Add opens the quick picker. On a narrower screen it opens the library
+ * as a sheet, and A and a double-click still open the quick picker.
+ */
+export function CanvasTools({ libraryOpen, onAdd, onCloseLibrary }: {
+  libraryOpen: boolean;
+  onAdd(opener: SheetOpener): void;
+  onCloseLibrary(): void;
+}) {
   const view = useEditorView();
+  const wide = useWideLayout();
   const { camera } = view.workspace;
   const hand = useSyncExternalStore(camera.subscribe, camera.isHand);
   const picking = useEditor((state) => state.interaction.kind === "picking");
@@ -20,14 +31,16 @@ export function CanvasTools() {
   }
   return (
     <div role="group" aria-label="Canvas tools"
-      className="mx-3 flex flex-col self-center rounded-xl border bg-chrome p-1 shadow-xs max-sm:row-start-2 max-sm:mb-3 max-sm:flex-row">
-      <Button variant={select ? "default" : "ghost"} size="icon-sm" title="Select" aria-label="Select"
+      className="mx-3 flex flex-col self-center rounded-xl border bg-chrome p-1 shadow-xs max-sm:row-start-2 max-sm:mb-3 max-sm:flex-row max-sm:self-end">
+      <Button variant={select ? "default" : "ghost"} size="icon-sm" className="touch-target" title="Select" aria-label="Select"
         aria-pressed={select} onClick={() => switchTool(false)}><WorkspaceIcon name="select" /></Button>
-      <Button variant={hand ? "default" : "ghost"} size="icon-sm" title="Pan" aria-label="Pan"
+      <Button variant={hand ? "default" : "ghost"} size="icon-sm" className="touch-target" title="Pan" aria-label="Pan"
         aria-pressed={hand} onClick={() => switchTool(true)}><WorkspaceIcon name="hand" /></Button>
-      <Button variant={placing || picking ? "default" : "ghost"} size="icon-sm" id="add-component" aria-label="Add component" title="Add component (A)"
-        aria-haspopup="menu" aria-expanded={picking} aria-controls="component-picker" aria-keyshortcuts="A"
-        onClick={() => openPickerHere(view)}>
+      <Button variant={placing || picking || libraryOpen ? "default" : "ghost"} size="icon-sm" className="touch-target"
+        id="add-component" aria-label="Add component" title="Add component (A)" aria-keyshortcuts="A"
+        aria-haspopup={wide ? "menu" : undefined} aria-expanded={wide ? picking : libraryOpen}
+        aria-controls={wide ? "component-picker" : "component-library"}
+        onClick={(event) => libraryOpen ? onCloseLibrary() : onAdd(sheetOpenerOf(event))}>
         <WorkspaceIcon name="add" />
       </Button>
     </div>
@@ -44,7 +57,7 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
   return (
     <Button variant="ghost" size="sm" aria-keyshortcuts={shortcut} aria-disabled={unavailable || undefined}
       title={unavailableReason ?? title} onClick={unavailable ? undefined : onClick}
-      className={cn("border border-transparent aria-disabled:cursor-not-allowed aria-disabled:border-dashed "
+      className={cn("touch-target border border-transparent aria-disabled:cursor-not-allowed aria-disabled:border-dashed "
         + "aria-disabled:border-current aria-disabled:opacity-50 aria-disabled:hover:bg-transparent", className)}
       {...props}>
       {children}
@@ -96,15 +109,15 @@ export function ZoomControls() {
   const scale = useSyncExternalStore(camera.subscribe, camera.zoomLevel);
   return (
     <div role="group" aria-label="Canvas zoom" className="ml-auto flex items-center rounded-xl border bg-chrome p-1 shadow-xs">
-      <Button variant="ghost" size="icon-sm" aria-label="Zoom out" title="Zoom out" onClick={() => camera.zoom(scale / 1.25)}>
+      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Zoom out" title="Zoom out" onClick={() => camera.zoom(scale / 1.25)}>
         <WorkspaceIcon name="minus" />
       </Button>
-      <Button variant="ghost" size="sm" className="w-14 font-mono" aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
+      <Button variant="ghost" size="sm" className="w-14 font-mono touch-target" aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
         onClick={() => camera.zoom(1)}>{Math.round(scale * 100)}%</Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Zoom in" title="Zoom in" onClick={() => camera.zoom(scale * 1.25)}>
+      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Zoom in" title="Zoom in" onClick={() => camera.zoom(scale * 1.25)}>
         <WorkspaceIcon name="add" />
       </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="Fit circuit" title="Fit circuit (F)" aria-keyshortcuts="F"
+      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Fit circuit" title="Fit circuit (F)" aria-keyshortcuts="F"
         onClick={() => camera.restore()}><WorkspaceIcon name="fit" /></Button>
     </div>
   );

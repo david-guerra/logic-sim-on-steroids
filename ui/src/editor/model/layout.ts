@@ -47,6 +47,23 @@ export function pinLocation(
   return { x: x + offset.x, y: y + offset.y };
 }
 
+/** The pin nearest a canvas point, within a distance in canvas units, so a finger beside a pin still reaches it. */
+export function pinNear(draft: Draft, definitions: Definitions, point: Point, reach: number): PinRef | undefined {
+  let nearest: PinRef | undefined;
+  let distance = reach;
+  for (const part of draft.netlist.components) {
+    const at = draft.positions.get(part.id);
+    if (!at) continue;
+    for (const { id: pin, offset, unavailable } of pinsFor(part, definitionOf(part, definitions), draft.netlist.wires)) {
+      const away = Math.hypot(at.x + offset.x - point.x, at.y + offset.y - point.y);
+      if (unavailable || away > distance) continue;
+      nearest = { component: part.id, pin };
+      distance = away;
+    }
+  }
+  return nearest;
+}
+
 /** Keeps a component's origin far enough inside the canvas for its body and label to show. */
 export function clampPosition({ x, y }: Point): Point {
   return { x: Math.max(12, x), y: Math.max(48, y) };

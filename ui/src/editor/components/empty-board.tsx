@@ -1,9 +1,11 @@
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { pristineBlankDraft } from "../workspace/use-workspace-navigation";
-import { openPickerHere, useEditor, useEditorView } from "./editor-context";
+import { sheetOpenerOf, type SheetOpener } from "./component-library";
+import { useEditor, useEditorView } from "./editor-context";
 
-export function EmptyBoard() {
+/** Starting points for a blank draft. Add does what the canvas tools' Add does at this width. */
+export function EmptyBoard({ onAdd }: { onAdd(opener: SheetOpener): void }) {
   const view = useEditorView();
   const canTryExample = view.workspace.canOpenHalfAdder(useEditor(pristineBlankDraft));
   const empty = useEditor((state) => state.draft.netlist.components.length === 0 && state.interaction.kind === "idle");
@@ -13,11 +15,13 @@ export function EmptyBoard() {
       className="pointer-events-none absolute inset-0 grid place-content-center gap-3 p-4 text-center text-muted-foreground"
     >
       <div className="flex flex-wrap justify-center gap-2">
-        <Button type="button" className="pointer-events-auto" onClick={() => openPickerHere(view)}>Add component</Button>
+        <Button type="button" className="pointer-events-auto"
+          onClick={(event) => onAdd(sheetOpenerOf(event))}>Add component</Button>
         {canTryExample && <Button id="try-half-adder" type="button" variant="outline" className="pointer-events-auto"
           onClick={view.workspace.openHalfAdder}>Try a half adder</Button>}
       </div>
-      <p className="m-0">Double-click the canvas or press <Kbd>A</Kbd> to add a component.</p>
+      {/* A touch screen has no A key, and Add is right above. */}
+      <p className="m-0 pointer-coarse:hidden">Double-click the canvas or press <Kbd>A</Kbd> to add a component.</p>
     </div>
   );
 }

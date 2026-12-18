@@ -35,6 +35,20 @@ describe("resizing the canvas", () => {
       .toEqual({ center: { x: 300, y: 210 }, scale: 2 });
   });
 
+  test("a status line that wraps one line shorter below the canvas leaves the circuit still on screen", () => {
+    // At 200%, the bottom edge moving down 16 px shows 8 more circuit units below, so the middle moves down 4.
+    expect(resizedFraming({ center: { x: 300, y: 200 }, scale: 2 },
+      { top: 100, width: 390, height: 577 }, { top: 100, width: 390, height: 593 }))
+      .toEqual({ center: { x: 300, y: 204 }, scale: 2 });
+  });
+
+  test("an on-screen keyboard that would cover the selection lifts it to its clear space above the keyboard", () => {
+    // The keyboard takes the bottom 300 px. The selection, 350 px below the top edge, ends 48 px above the keyboard.
+    expect(resizedFraming({ center: { x: 200, y: 350 }, scale: 1 },
+      { top: 100, width: 400, height: 700 }, { top: 100, width: 400, height: 400 }, { x: 200, y: 600 }))
+      .toEqual({ center: { x: 200, y: 448 }, scale: 1 });
+  });
+
   test("a narrower window pans just far enough to keep the selected component reachable", () => {
     // At 400 px wide the view spans x 300–700. The selection at 760 needs 48 px of clear space at the right edge.
     expect(resizedFraming({ center: { x: 500, y: 300 }, scale: 1 },

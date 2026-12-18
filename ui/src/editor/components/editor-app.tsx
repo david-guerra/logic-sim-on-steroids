@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
@@ -6,9 +6,10 @@ import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
 import { CanvasTools, SimulationControls, ZoomControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
-import { ComponentLibrary } from "./component-library";
+import { ComponentLibrary, type SheetOpener } from "./component-library";
 import { ComponentPicker } from "./component-picker";
 import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
+import { useWideLayout } from "./use-wide-layout";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
 import { SignalStrip } from "./signal-strip";
@@ -97,7 +98,26 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries, initialExample, initialNavigationError);
   const view: EditorView = { model, viewport, pointer, workspace };
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** How the library sheet was opened on a narrow screen, or undefined while it is closed. */
+  const [librarySheet, setLibrarySheet] = useState<SheetOpener>();
+  /** The button that opened the sheet, which takes focus back when Esc closes it. */
+  const libraryTrigger = useRef<Element | null>(null);
+  const wide = useWideLayout();
   useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
+  /** Beside the open library, Add opens the quick picker. On a narrower screen it opens the library as a sheet. */
+  function addComponent(opener: SheetOpener) {
+    if (wide) return openPickerHere(view);
+    libraryTrigger.current = document.activeElement;
+    setLibrarySheet(opener);
+  }
+  const closeLibrary = useCallback((returnFocus: boolean) => {
+    setLibrarySheet(undefined);
+    if (!returnFocus) return;
+    const trigger = libraryTrigger.current;
+    const target = trigger instanceof HTMLElement && trigger.checkVisibility()
+      ? trigger : document.getElementById("add-component");
+    target?.focus();
+  }, []);
 
   return (
     <EditorContext value={view}>
@@ -111,11 +131,12 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
         </div>
         <ShortcutsPanel open={shortcutsOpen} />
         <div className="flex min-h-0">
-          <ComponentLibrary />
+          <ComponentLibrary sheetOpener={librarySheet} onCloseSheet={closeLibrary} />
           <div className="flex min-w-0 flex-1 flex-col">
             <SignalStrip />
             <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
-              <CanvasTools />
+              <CanvasTools libraryOpen={librarySheet !== undefined} onAdd={addComponent}
+                onCloseLibrary={() => closeLibrary(false)} />
               <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
                 <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
                   <CircuitCanvas />
@@ -124,9 +145,9 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
                 <SelectionActions />
                 <RenameField />
                 <CanvasHint />
-                <EmptyBoard />
+                <EmptyBoard onAdd={addComponent} />
               </div>
-              <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:px-0">
+              <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:justify-end max-sm:gap-2 max-sm:pl-0">
                 <SimulationControls />
                 <ZoomControls />
               </div>
