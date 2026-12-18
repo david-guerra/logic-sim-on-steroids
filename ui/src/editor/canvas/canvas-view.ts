@@ -1,17 +1,31 @@
 import type { Point, Size } from "../model/layout";
 import type { CircuitRenderer } from "../renderer/circuit-renderer";
+import { fitFraming, resizedFraming, type Framing, type ViewportBox } from "./framing";
 
-export interface Framing { center: Point; scale: number }
+function measure(viewport: HTMLElement): ViewportBox {
+  return { top: viewport.getBoundingClientRect().top, width: viewport.clientWidth, height: viewport.clientHeight };
+}
 
-/** Native scrolling handles focus and clipping. Leave room around the sheet to center edge pins. */
+const sameBox = (a: ViewportBox, b: ViewportBox) => a.top === b.top && a.width === b.width && a.height === b.height;
+
+/**
+ * Native scrolling handles focus and clipping. Leave room around the sheet to center edge pins. The view keeps its
+ * framing between attachments and across viewport resizes, so the canvas mounting again or the window changing size
+ * never resets the zoom. The framing is transient: it is never saved with a circuit and never enters edit history.
+ */
 export class CanvasView {
   private renderer?: CircuitRenderer;
   constructor(private readonly host: { current: HTMLElement | null }) {}
   private get viewport() { return this.host.current; }
   private listeners = new Set<() => void>();
-  private size: Size = { width: 0, height: 0 };
+  /** The viewport as the view last measured it. Scroll offsets and margins are laid out for this size. */
+  private box: ViewportBox = { top: 0, width: 0, height: 0 };
   private extent: Size = { width: 0, height: 0 };
   private scale = 1;
+  /** The framing last shown or scrolled to. Undefined until the first fit. */
+  private framing?: Framing;
+  /** Where the selection sits, which a resize keeps within reach. */
+  private selection: () => Point | undefined = () => undefined;
   private hand = false;
   isHand = () => this.hand;
   setHand(hand: boolean) {
@@ -31,19 +45,20 @@ export class CanvasView {
   zoomLevel = () => this.scale;
   private notify = () => this.listeners.forEach(listener => listener());
 
-  attach(viewport: HTMLElement, renderer: CircuitRenderer) {
+  /** Until the view handles a resize, the browser may have clamped the scroll offsets, so they misstate the framing. */
+  private scrollMatchesFraming(viewport: HTMLElement) {
+    return viewport.clientWidth === this.box.width && viewport.clientHeight === this.box.height;
+  }
+
+  /** Shows the canvas at the framing it last had, or fitted on the first attachment. */
+  attach(viewport: HTMLElement, renderer: CircuitRenderer, selection: () => Point | undefined) {
     this.renderer = renderer;
-    this.restore();
-    let top = viewport.getBoundingClientRect().top;
+    this.selection = selection;
+    this.restore(this.framing);
     const observer = new ResizeObserver(() => {
-      const framing = this.capture();
-      const bounds = viewport.getBoundingClientRect();
-      // When the outputs strip grows above the canvas, keep the circuit under the pointer.
-      if (bounds.top !== top && Math.abs(bounds.bottom - top - this.size.height) < 1) {
-        framing.center.y += (bounds.top - top) / (2 * framing.scale);
-      }
-      top = bounds.top;
-      this.restore(framing);
+      const next = measure(viewport);
+      // A hidden canvas keeps its framing until it shows again. A restore may already have measured the new size.
+      if (next.width && next.height && !sameBox(next, this.box)) this.restore(this.framing);
     });
     observer.observe(viewport);
     const wheel = (event: WheelEvent) => {
@@ -54,31 +69,40 @@ export class CanvasView {
       this.zoom(this.scale * Math.exp(-Math.max(-0.5, Math.min(0.5, delta / 500))),
         { x: event.clientX - rect.left, y: event.clientY - rect.top });
     };
+    const scroll = () => {
+      if (this.scrollMatchesFraming(viewport)) this.framing = this.framingFromScroll();
+      this.notify();
+    };
     renderer.element.addEventListener("wheel", wheel as EventListener, { passive: false });
-    viewport.addEventListener("scroll", this.notify);
+    viewport.addEventListener("scroll", scroll);
     return () => {
       observer.disconnect();
       renderer.element.removeEventListener("wheel", wheel as EventListener);
-      viewport.removeEventListener("scroll", this.notify);
+      viewport.removeEventListener("scroll", scroll);
       this.renderer = undefined;
+      this.selection = () => undefined;
     };
   }
 
+  /** The circuit point in the middle of the view, the zoom, and the viewport, to show the same view later. */
   capture(): Framing {
-    const { width, height } = this.size;
-    return {
-      center: this.toCircuit({ x: width / 2, y: height / 2 }),
-      scale: this.scale,
-    };
+    const viewport = this.viewport;
+    const scrolled = viewport && this.renderer && this.scrollMatchesFraming(viewport);
+    return scrolled || !this.framing ? this.framingFromScroll() : this.framing;
+  }
+
+  private framingFromScroll(): Framing {
+    const { width, height } = this.box;
+    return { center: this.toCircuit({ x: width / 2, y: height / 2 }), scale: this.scale, viewport: this.box };
   }
 
   toCircuit({ x, y }: Point): Point {
     const { scrollLeft = 0, scrollTop = 0 } = this.viewport ?? {};
-    return { x: (scrollLeft + x - this.size.width) / this.scale, y: (scrollTop + y - this.size.height) / this.scale };
+    return { x: (scrollLeft + x - this.box.width) / this.scale, y: (scrollTop + y - this.box.height) / this.scale };
   }
 
   toSurface = ({ x, y }: Point): Point => ({
-    x: this.size.width + x * this.scale, y: this.size.height + y * this.scale,
+    x: this.box.width + x * this.scale, y: this.box.height + y * this.scale,
   });
 
   /** A keyboard placement or a click in the margin can put the marker beyond the visible area. */
@@ -96,7 +120,7 @@ export class CanvasView {
   }
 
   private draw() {
-    const { width, height } = this.size;
+    const { width, height } = this.box;
     this.renderer?.setView({
       x: width, y: height, scale: this.scale,
       width: 2 * width + this.extent.width * this.scale,
@@ -104,18 +128,20 @@ export class CanvasView {
     });
   }
 
+  /**
+   * Shows a framing, or fits the circuit without one. A framing taken in a viewport of another size, such as a parent
+   * circuit's view after the window shrank, adapts as a resize would.
+   */
   restore(framing?: Framing) {
     const viewport = this.viewport;
     if (!viewport) return;
-    this.size = { width: viewport.clientWidth, height: viewport.clientHeight };
-    const { width, height } = this.size;
-    if (!framing) {
-      const box = this.renderer!.contentBounds();
-      framing = box.width && box.height ? {
-        center: { x: box.x + box.width / 2, y: box.y + box.height / 2 },
-        scale: Math.min(2, Math.max(1, width - 48) / box.width, Math.max(1, height - 48) / box.height),
-      } : { center: { x: width / 2, y: height / 2 }, scale: 1 };
+    this.box = measure(viewport);
+    if (!framing) framing = fitFraming(this.renderer!.contentBounds(), this.box);
+    else if (framing.viewport && !sameBox(framing.viewport, this.box)) {
+      framing = resizedFraming(framing, framing.viewport, this.box, this.selection());
     }
+    const { width, height } = this.box;
+    this.framing = { center: framing.center, scale: framing.scale, viewport: this.box };
     this.scale = framing.scale;
     this.draw();
     const at = this.toSurface(framing.center);
@@ -124,7 +150,7 @@ export class CanvasView {
   }
 
   zoom(scale: number, anchor?: Point) {
-    const { width, height } = this.size;
+    const { width, height } = this.box;
     const at = anchor ?? { x: width / 2, y: height / 2 };
     const point = this.toCircuit(at);
     scale = Math.min(5, Math.max(Math.min(this.scale, 0.02), scale));

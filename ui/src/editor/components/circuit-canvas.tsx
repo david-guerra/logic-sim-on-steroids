@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { attachCanvasController } from "../canvas/canvas-controller";
 import type { EditorState } from "../model/editor-model";
-import { canvasSize } from "../model/layout";
+import { canvasSize, selectionPoint } from "../model/layout";
 import { createSvgRenderer } from "../renderer/svg-renderer";
 import { useEditorView } from "./editor-context";
 
@@ -45,7 +45,10 @@ export function CircuitCanvas() {
 
     draw();
     const unsubscribe = model.subscribe(draw);
-    const detach = camera.attach(viewport.current!, renderer);
+    const detach = camera.attach(viewport.current!, renderer, () => {
+      const { draft, definitions, selection } = model.getState();
+      return selectionPoint(draft, definitions, selection);
+    });
     return () => {
       detach();
       unsubscribe();

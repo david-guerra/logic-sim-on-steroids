@@ -3176,65 +3176,177 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   assert.equal(await (await find("#clock-playback")).getAccessibleName(), "Play", "returning to the CPU leaves playback paused");
 });
 
-test("Firefox navigates nested placements and returns to an untitled draft", { timeout: 90_000 }, async (t) => {
-  const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
-  const { driver, find, click, type, chord, value, place, placeSaved, reopen, readCircuit } = await openSharedEditor(t, example);
-  const cpu = await readCircuit("4-bit CPU");
-  const program = await readCircuit("CPU Program");
-  const openPlacement = async (id, name) => {
-    const handle = await find(`[data-component="${id}"] .component-handle`);
-    await driver.executeScript("arguments[0].focus()", handle);
+/** Moves between placements and drafts of the 4-bit CPU example and reads the view of each circuit. */
+function circuitNavigation({ driver, find, click, type, centerOf }) {
+  const handle = (id) => find(`[data-component="${id}"] .component-handle`);
+  const zoom = async () => (await find('[aria-label="Reset zoom to 100%"]')).getText();
+  // Where a component sits on screen. In a window of the same size, a restored view puts it back in the same place,
+  // even when a bar above the canvas has come or gone since.
+  const viewOf = async (id) => ({ zoom: await zoom(), ...await centerOf(await handle(id)) });
+  const expectView = async (id, expected, message) => {
+    const actual = await viewOf(id);
+    assert.equal(actual.zoom, expected.zoom, `${message}: zoom`);
+    assert.ok(Math.hypot(actual.x - expected.x, actual.y - expected.y) < 2, `${message}: ${JSON.stringify({ actual, expected })}`);
+  };
+  /** How far a component's handle sits inside the left edge of the canvas. */
+  const clearance = async (id) => (await centerOf(await handle(id))).x - (await (await find("#canvas-scroll")).getRect()).x;
+  // Focus without scrolling, so selecting a placement leaves the view where the test put it.
+  const select = async (id) => {
+    await driver.executeScript("arguments[0].focus({ preventScroll: true })", await handle(id));
     await type(Key.ENTER);
+  };
+  const openSelected = async (name) => {
     await click('[data-action="open-saved-circuit"]');
     await driver.wait(async () => driver.executeScript(`
       return !document.querySelector("main").inert
         && document.querySelector("#subcircuit-navigation strong")?.textContent === arguments[0];
-    `, name), 5000, `open ${name} from ${id}`);
+    `, name), 5000, `open ${name}`);
+  };
+  const openPlacement = async (id, name) => {
+    await select(id);
+    await openSelected(name);
   };
   const backTo = async (id) => {
     await (await find("#subcircuit-back")).sendKeys(Key.SPACE);
     await driver.wait(async () => (await find("#status")).getText().then((text) => text === `${id} selected.`), 5000);
   };
+  const zoomToward = async (id) => {
+    const before = parseInt(await zoom());
+    const { x, y } = await centerOf(await handle(id));
+    await driver.actions().scroll(Math.round(x), Math.round(y), 0, -120).perform();
+    await driver.wait(async () => parseInt(await zoom()) > before, 2000, `zoom toward ${id}`);
+  };
+  const pan = async (x, y) => {
+    await click('[aria-label="Pan"]');
+    const area = await (await find("#canvas-scroll")).getRect();
+    const grab = { x: Math.round(area.x + area.width * 0.6), y: Math.round(area.y + area.height * 0.6) };
+    await driver.actions().move(grab).press().move({ x: grab.x + x, y: grab.y + y }).release().perform();
+    await click('[aria-label="Select"]');
+  };
+  return { zoom, viewOf, expectView, clearance, select, openSelected, openPlacement, backTo, zoomToward, pan };
+}
+
+test("Firefox navigates nested placements and returns to each draft's own view", { timeout: 90_000 }, async (t) => {
+  const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
+  const editor = await openSharedEditor(t, example);
+  const { driver, find, click, type, chord, value, place, placeSaved, reopen, readCircuit, save } = editor;
+  const { viewOf, expectView, select, openSelected, openPlacement, backTo, zoomToward, pan } = circuitNavigation(editor);
+  const cpu = await readCircuit("4-bit CPU");
+  const program = await readCircuit("CPU Program");
 
   await place("CLOCK", "MyClock", 120, 160);
   await placeSaved(program.id, "MyProgram", 450, 180);
   await click("#step-clock");
   assert.equal(await value("MyClock"), "1");
-  await openPlacement("MyProgram", "CPU Program");
+  await zoomToward("MyProgram");
+  await select("MyProgram");
+  const untitledView = await viewOf("MyProgram");
+  await openSelected("CPU Program");
   assert.equal(await (await find("#subcircuit-back")).getAttribute("aria-label"), "Back to Untitled circuit");
   assert.match(await (await find("#subcircuit-navigation")).getText(), /1 placement in 4-bit CPU/);
-  await driver.executeScript("arguments[0].focus()", await find('[data-component="Zero"] .component-handle'));
+
+  // Pan the subcircuit away from its fitted view, then edit it.
+  const fittedProgram = await viewOf("One");
+  await pan(-140, -90);
+  const programView = await viewOf("One");
+  assert.ok(Math.hypot(programView.x - fittedProgram.x + 140, programView.y - fittedProgram.y + 90) < 2, "pan CPU Program");
+  await driver.executeScript("arguments[0].focus({ preventScroll: true })", await find('[data-component="Zero"] .component-handle'));
   const zero = await find('[data-component="Zero"]');
   const originalZero = await zero.getAttribute("transform");
   await type(Key.ARROW_RIGHT);
   const movedZero = await zero.getAttribute("transform");
   assert.notEqual(movedZero, originalZero);
   await backTo("MyProgram");
+  await expectView("MyProgram", untitledView, "Back returns to the zoomed region of the untitled parent");
   assert.equal(await value("MyClock"), "1");
+
+  // Another placement of the same saved circuit opens its draft at the view it was left with.
   await reopen(cpu.id);
   await openPlacement("Program", "CPU Program");
+  await expectView("One", programView, "the CPU's placement reuses the CPU Program view");
   assert.equal(await (await find('[data-component="Zero"]')).getAttribute("transform"), movedZero);
   await chord("z", process.platform === "darwin" ? Key.COMMAND : Key.CONTROL);
   assert.equal(await (await find('[data-component="Zero"]')).getAttribute("transform"), originalZero);
   await backTo("Program");
 
-  await openPlacement("ALU", "4-bit ALU");
-  await openPlacement("Adder", "4-bit adder");
+  // Each level of a nested path keeps its own view.
+  await zoomToward("ALU");
+  await select("ALU");
+  const cpuView = await viewOf("ALU");
+  await openSelected("4-bit ALU");
+  await click('[aria-label="Zoom out"]');
+  await select("Adder");
+  const aluView = await viewOf("Adder");
+  await openSelected("4-bit adder");
   await openPlacement("add0", "Full adder");
   assert.match(await (await find("#subcircuit-navigation")).getText(), /4 placements in 4-bit adder.*dependent circuits/s);
   await backTo("add0");
   await backTo("Adder");
+  await expectView("Adder", aluView, "Back restores the 4-bit ALU view");
   await backTo("ALU");
+  await expectView("ALU", cpuView, "Back restores the 4-bit CPU view");
 
-  await openPlacement("ALU", "4-bit ALU");
+  // Circuits shows each draft as it was left.
+  await openSelected("4-bit ALU");
   await reopen(program.id);
-  assert.equal(await driver.executeScript('document.querySelector("#subcircuit-back")'), null);
+  assert.equal(await driver.executeScript('return document.querySelector("#subcircuit-back")'), null);
+  await expectView("One", programView, "Circuits reopens CPU Program at its view");
   await click("#workspace-toggle");
-  const untitledDraft = await driver.findElement(By.xpath('//button[normalize-space(.)="Open Untitled circuit"]'));
-  await untitledDraft.click();
+  await driver.findElement(By.xpath('//button[normalize-space(.)="Open Untitled circuit"]')).click();
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
   assert.equal(await (await find('[data-component="MyProgram"]')).isDisplayed(), true);
+  await expectView("MyProgram", untitledView, "Circuits reopens the untitled draft at its view");
+  // The zoomed view leaves MyClock off screen, where the canvas skips painting its value.
+  await click('[aria-label="Fit circuit"]');
   assert.equal(await value("MyClock"), "0", "reopening the draft from Circuits starts a fresh run");
+  await reopen(cpu.id);
+  await expectView("ALU", cpuView, "Circuits reopens the 4-bit CPU at its view");
+  await expectIdentity(find, "4-bit CPU", "Saved");
+  const resaved = await save("4-bit CPU", { updating: true });
+  assert.deepEqual(Object.keys(resaved).sort(), Object.keys(cpu).sort(), "a view is never saved with the circuit");
+  assert.deepEqual([resaved.netlist, resaved.positions], [cpu.netlist, cpu.positions]);
+});
+
+test("Firefox keeps each draft's view and the selection within reach across a window resize", { timeout: 90_000 }, async (t) => {
+  const example = new URL("../../examples/4-bit-cpu/", import.meta.url);
+  const editor = await openSharedEditor(t, example);
+  const { driver, find, reopen, readCircuit } = editor;
+  const { zoom, viewOf, expectView, clearance, select, openSelected, backTo, pan } = circuitNavigation(editor);
+  const cpu = await readCircuit("4-bit CPU");
+  const program = await readCircuit("CPU Program");
+  const canvasRect = async () => (await find("#canvas-scroll")).getRect();
+  // A shrinking view keeps its middle. A selection near the left edge then comes only as close to the edge as it
+  // was, and no closer than 48 px.
+  const expectClearance = (id, before, wide, message) => driver.wait(async () => {
+    const shrink = wide.width - (await canvasRect()).width;
+    return shrink > 0 && Math.abs(await clearance(id) - Math.max(before - shrink / 2, Math.min(48, before))) < 2;
+  }, 2000, message);
+
+  await reopen(cpu.id);
+  await select("ALU");
+  const cpuZoom = await zoom();
+  const aluClearance = await clearance("ALU");
+  await openSelected("4-bit ALU");
+  await select("A");
+  const aluZoom = await zoom();
+  const inputClearance = await clearance("A");
+  const wide = await canvasRect();
+  await driver.manage().window().setRect({ width: 1100, height: 650 });
+  await expectClearance("A", inputClearance, wide, "the selected ALU input stays within reach as the window shrinks");
+  assert.equal(await zoom(), aluZoom);
+  await backTo("ALU");
+  await expectClearance("ALU", aluClearance, wide, "Back to a smaller window keeps the opened placement within reach");
+  assert.equal(await zoom(), cpuZoom);
+
+  // At the new size, switching drafts shows each as it was left.
+  const cpuView = await viewOf("ALU");
+  await reopen(program.id);
+  await pan(-120, 60);
+  const programView = await viewOf("One");
+  await reopen(cpu.id);
+  await expectView("ALU", cpuView, "Circuits reopens the 4-bit CPU at its view");
+  await reopen(program.id);
+  await expectView("One", programView, "Circuits reopens CPU Program at its view");
 });
 
 const denseTrace = ["X110011", "X101010", "X101101", "X000100"];

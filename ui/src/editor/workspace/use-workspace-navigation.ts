@@ -3,7 +3,8 @@ import type { DirectPlacements, ResolvedSavedCircuit, SavedCircuitEntry } from "
 import { findComponent, type Draft } from "../model/circuit-edits";
 import type { DefinitionContext, DraftSession, EditorModel, EditorState } from "../model/editor-model";
 import { createHalfAdderDraft } from "../model/half-adder";
-import { CanvasView, type Framing } from "../canvas/canvas-view";
+import { CanvasView } from "../canvas/canvas-view";
+import type { Framing } from "../canvas/framing";
 import type { CompanionClient, SavedCircuitBase } from "./companion-client";
 import { clearConflictingDraft, type RecoveredDraft, type RecoveryBase } from "./draft-recovery";
 
@@ -21,12 +22,8 @@ interface DraftMetadata {
   placements?: DirectPlacements[];
 }
 
-interface ParentView {
+interface InactiveDraft {
   draft: DraftMetadata;
-  framing?: Framing;
-}
-
-interface InactiveDraft extends ParentView {
   session: DraftSession;
   definitions: DefinitionContext["definitions"];
 }
@@ -100,7 +97,7 @@ export function useWorkspaceNavigation(
   const [active, setActive] = useState<DraftMetadata>(() => restored
     ? recoveredMetadata(restored.base, model.getState().draft)
     : newDraft(model.getState().draft, initialExample));
-  const [parents, setParents] = useState<ParentView[]>([]);
+  const [parents, setParents] = useState<DraftMetadata[]>([]);
   const [inactiveDrafts, setInactiveDrafts] = useState<ReadonlyMap<DraftKey, InactiveDraft>>(() => new Map(
     recoveries.map(({ base, draft, context }) => {
       const metadata = recoveredMetadata(base, draft);
@@ -113,6 +110,11 @@ export function useWorkspaceNavigation(
   const [pending, setPending] = useState<string>();
   const [navigationError, setNavigationError] = useState(initialNavigationError);
   const [canvasView, setCanvasView] = useState<PendingView>();
+  /**
+   * The pan and zoom each browser draft had when the editor last left it, kept while the tab stays in this circuit
+   * workspace. A draft without one fits its circuit when it opens. Views are never saved or recovered.
+   */
+  const draftFramings = useRef(new Map<DraftKey, Framing>());
   const changingDraft = useRef(false);
   const navigating = useRef(false);
   const parent = parents.at(-1);
@@ -145,17 +147,19 @@ export function useWorkspaceNavigation(
       if (conflict) clearConflictingDraft(conflict);
     }
     setActive(newDraft(model.getState().draft));
+    draftFramings.current.clear();
     setCanvasView({});
     setInactiveDrafts(new Map());
     setParents([]);
     setNavigationError(undefined);
   }
 
-  async function captureActive() {
-    const framing = camera.capture();
+  /** Keeps the active draft and its view so the editor can return to them. */
+  async function captureActive(): Promise<InactiveDraft> {
+    draftFramings.current.set(draftKey(active), camera.capture());
     const session = await model.captureDraft();
     const { definitions } = model.getState();
-    return { draft: active, session, definitions, framing };
+    return { draft: active, session, definitions };
   }
 
   function activateDraft(next: DraftMetadata, previous: InactiveDraft) {
@@ -191,23 +195,25 @@ export function useWorkspaceNavigation(
       if (openLatest && active.conflict) clearConflictingDraft(active.conflict);
       activateDraft(savedDraft(entry, client, model.getState().draft), previous);
     }
+    // The latest saved revision replaces the discarded recovery draft, so it opens fitted.
+    if (openLatest) draftFramings.current.delete(key);
     setParents([]);
     setNavigationError(undefined);
-    setCanvasView({ framing: retained?.framing });
+    setCanvasView({ framing: draftFramings.current.get(key) });
   }
 
-  function navigate(message: string, action: (framing: Framing) => Promise<Framing | undefined>, focusInput?: string) {
+  /** Runs a navigation that resolves to the view to show, or none to fit. A failure returns to the current view. */
+  function navigate(message: string, action: () => Promise<Framing | undefined>, focusInput?: string) {
     if (navigating.current) return false;
     navigating.current = true;
-    const framing = camera.capture();
     const focused = document.activeElement;
     const view = {
-      framing,
+      framing: camera.capture(),
       focused: focused instanceof HTMLElement || focused instanceof SVGElement ? focused : undefined,
     };
     setPending(message);
     setNavigationError(undefined);
-    void action(view.framing).then((framing) => {
+    void action().then((framing) => {
       setCanvasView({ framing, focusInput });
     }, (error: unknown) => {
       setCanvasView(view);
@@ -237,24 +243,27 @@ export function useWorkspaceNavigation(
     if (!companion || selection?.kind !== "component" || interaction.kind !== "idle") return false;
     const placement = findComponent(draft, selection.id);
     if (placement?.type !== "SUBCIRCUIT") return false;
-    return navigate("Opening saved circuit…", async (framing) => {
+    return navigate("Opening saved circuit…", async () => {
       model.pauseClock();
-      if (active.circuitId === placement.circuitId || parents.some(({ draft }) => draft.circuitId === placement.circuitId)) {
+      if (active.circuitId === placement.circuitId || parents.some((draft) => draft.circuitId === placement.circuitId)) {
         throw new Error("This circuit is already open in the current path. Use Back to return to its draft.");
       }
       const previous = await captureActive();
       const entry = await companion.openResolved(placement.circuitId);
       const retained = inactiveDrafts.get(placement.circuitId);
+      let opened: DraftMetadata;
       if (retained) {
         await changeDraft(() => model.reopenDraft(retained.session, companion.resolveSubcircuits, placement.circuitId, placement.id));
-        activateDraft({ ...retained.draft, placements: entry.placements }, previous);
+        opened = { ...retained.draft, placements: entry.placements };
       } else {
         const { draft, context } = openedCircuit(entry);
         await changeDraft(() => model.openSubcircuit(placement.id, draft, context));
-        activateDraft(savedDraft(entry, companion, model.getState().draft), previous);
+        opened = savedDraft(entry, companion, model.getState().draft);
       }
-      setParents((path) => [...path, { draft: active, framing }]);
-      return retained?.framing;
+      activateDraft(opened, previous);
+      setParents((path) => [...path, active]);
+      // Every placement of a saved circuit shares its draft, so they share its view too.
+      return draftFramings.current.get(draftKey(opened));
     });
   }
 
@@ -262,10 +271,10 @@ export function useWorkspaceNavigation(
     if (!companion || !parent) return;
     navigate("Returning to parent circuit…", async () => {
       const previous = await captureActive();
-      await changeDraft(() => model.returnToParent(companion.resolveSubcircuits, parent.draft.saved?.id));
-      activateDraft(parent.draft, previous);
+      await changeDraft(() => model.returnToParent(companion.resolveSubcircuits, parent.saved?.id));
+      activateDraft(parent, previous);
       setParents((path) => path.slice(0, -1));
-      return parent.framing;
+      return draftFramings.current.get(draftKey(parent));
     });
   }
 
@@ -274,6 +283,6 @@ export function useWorkspaceNavigation(
     isActiveDirty, inactiveDrafts,
     openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, navigationError,
     canOpenHalfAdder, openHalfAdder,
-    parentName: parent && (parent.draft.saved?.name ?? parent.draft.conflict?.name ?? "Untitled circuit"),
+    parentName: parent && (parent.saved?.name ?? parent.conflict?.name ?? "Untitled circuit"),
   };
 }
