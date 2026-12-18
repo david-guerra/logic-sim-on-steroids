@@ -67,7 +67,7 @@ export function ComponentPicker() {
         <Button
           key={kind} variant="ghost" role="menuitem" data-place={kind} aria-keyshortcuts={key}
           onClick={() => void model.place(kind)}
-          className={itemClass + " h-[30px] py-0"}
+          className={itemClass + " h-[30px] py-0 touch-target"}
         >
           <svg viewBox="0 0 20 14" aria-hidden="true" className="h-3.5 w-5 fill-none stroke-foreground stroke-[1.3]">
             {icon}
@@ -87,7 +87,7 @@ export function ComponentPicker() {
         {busChoices.map(({ kind, type, label }) => (
           <Button key={kind} variant="ghost" role="menuitem" data-place={kind}
             onClick={() => void (type === "LOW" ? model.place(type) : model.placeBus(type, busWidth))}
-            className={itemClass + " h-[30px] py-0"}>
+            className={itemClass + " h-[30px] py-0 touch-target"}>
             {label}
           </Button>
         ))}
@@ -96,7 +96,7 @@ export function ComponentPicker() {
         <div role="group" aria-labelledby="picker-saved-circuits" className="mt-1 grid border-t pt-1">
           <p id="picker-saved-circuits" className="px-2 py-1 text-xs text-muted-foreground">Saved circuits</p>
           {circuits.map(({ id, name }) => (
-            <Button key={id} variant="ghost" role="menuitem" data-place={id} className={itemClass + " h-auto min-h-[30px] whitespace-normal break-all py-1 text-left"}
+            <Button key={id} variant="ghost" role="menuitem" data-place={id} className={itemClass + " h-auto min-h-[30px] touch-target whitespace-normal break-all py-1 text-left"}
               onClick={() => void placeSaved(id)}>
               {name}
             </Button>

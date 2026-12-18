@@ -41,7 +41,7 @@ export function RenameField() {
           model.cancelRename();
         }}
         onBlur={() => void model.settleRename()}
-        className="h-auto w-[124px] rounded-[5px] border-primary bg-background px-1.5 py-[3px] text-center font-mono text-xs
+        className="touch-target h-auto w-[124px] rounded-[5px] border-primary bg-background px-1.5 py-[3px] text-center font-mono text-xs
           leading-[1.4] font-semibold shadow-[0_0_0_3px_var(--hover)] focus-visible:ring-0 focus-visible:outline-none
           md:text-xs"
       />

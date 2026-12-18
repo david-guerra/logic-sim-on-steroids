@@ -15,6 +15,7 @@ const paths = {
   step: "M5 5v14l9-7zM18 5v14",
   refresh: "M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6",
   help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.2",
+  close: "M6 6l12 12M18 6 6 18",
 };
 
 export function WorkspaceIcon({ name }: { name: keyof typeof paths }) {

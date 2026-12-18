@@ -7,11 +7,11 @@ import { BUS_WIDTHS } from "../model/subcircuit-pins";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition, type OverlayPlacement } from "./use-overlay-position";
 
-const actionButton = "h-[26px] rounded-[5px] px-2.5 text-xs font-medium text-background hover:bg-[rgb(128_128_128/.3)] "
+const actionButton = "h-[26px] rounded-[5px] px-2.5 text-xs touch-target max-sm:px-3 font-medium text-background hover:bg-[rgb(128_128_128/.3)] "
   + "hover:text-background focus-visible:ring-0 focus-visible:outline-2 focus-visible:-outline-offset-2 "
   + "focus-visible:outline-background";
 
-const fieldClass = "h-[24px] rounded-sm border border-current bg-primary px-1 text-background focus-visible:outline-background";
+const fieldClass = "h-[24px] touch-target rounded-sm border border-current bg-primary px-1 text-background focus-visible:outline-background";
 
 /** The actions for the selected component or wire, shown beside it while nothing else is under way. */
 export function SelectionActions() {
@@ -88,7 +88,7 @@ export function SelectionActions() {
         <label className="flex items-center gap-1 px-2 text-xs font-medium text-background">
           Initial signal
           <select
-            className="h-[24px] rounded-sm border border-current bg-primary px-1 text-background
+            className="h-[24px] rounded-sm border border-current bg-primary px-1 text-background touch-target
               focus-visible:outline-background"
             value={initialPart.initial ?? "X"}
             onChange={(event) => {

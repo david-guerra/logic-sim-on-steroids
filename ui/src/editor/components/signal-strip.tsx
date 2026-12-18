@@ -23,7 +23,7 @@ function LiveInput({ id, width, value }: { id: string; width: number; value: str
       <button ref={button} type="button" disabled={unavailable}
         aria-label={bus ? `Edit ${id}, ${width} bits, ${value}` : `Toggle input ${id}`}
         aria-pressed={bus || unavailable ? undefined : value === "X" ? "mixed" : value === "1"}
-        className="flex items-center gap-2 rounded-md px-2 py-1 enabled:hover:bg-background"
+        className="flex items-center gap-2 rounded-md px-2 py-1 enabled:hover:bg-background touch-target"
         onClick={() => bus ? setEditing(true) : void model.toggleInput(id)}>
         {id}
         {bus && <small>{width} bits</small>}

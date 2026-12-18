@@ -1,11 +1,15 @@
 import type { CanvasView } from "./canvas-view";
 import type { Follow } from "../model/command-queue";
 import type { EditorModel, Selection } from "../model/editor-model";
-import { pinLocation, placementCenter, placementOrigin, type Point } from "../model/layout";
+import { pinLocation, pinNear, placementCenter, placementOrigin, type Point } from "../model/layout";
 import type { CanvasHit, CircuitRenderer } from "../renderer/circuit-renderer";
+import { TouchGestures } from "./touch-gestures";
 
 /** Pointer travel that turns a press into a drag. */
 const DRAG_THRESHOLD = 4;
+
+/** A finger is broad, so a touch this many pixels from a pin still reaches it: a 44 px target. */
+const TOUCH_REACH = 22;
 
 const arrowSteps: Record<string, Point> = {
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -49,17 +53,31 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
    * A press on a component's body or switch, which moves the component once it becomes a drag. `follow` reaches the
    * component if a name still being typed when the press began gives it a new ID.
    */
-  let componentPress: (Press & { id: string; follow: Follow; offset: Point; onSwitch: boolean }) | undefined;
+  let componentPress: (Press & { id: string; follow: Follow; origin: Point; offset: Point; onSwitch: boolean }) | undefined;
   /** A press on a pin that started a wire. A drag drops the wire on release. A click leaves it on the pointer. */
   let wirePress: Press | undefined;
   let pan: { pointer: number; last: Point } | undefined;
+  /** Fingers on empty canvas pan the view, and a second finger pinches it, whatever the first finger touched. */
+  const touches = new TouchGestures(DRAG_THRESHOLD);
   const screen = (event: MouseEvent) => ({ x: event.clientX, y: event.clientY });
   let pointerOnCanvas: Point | undefined;
   /** Set when a pointer gesture already handled the press, so the click that follows does not select. */
   let clickHandled = false;
 
   const at = (event: MouseEvent) => renderer.toCanvas(event.clientX, event.clientY);
-  const pinUnder = (event: MouseEvent) => pinOf(renderer.hitAtPoint(event.clientX, event.clientY));
+  /**
+   * What a pointer is aimed at, from its position, which stays right while the canvas captures the pointer. A finger
+   * on empty canvas or a label beside a pin reaches that pin. One on a wire, a body or a switch hits that.
+   */
+  function aimedAt(event: PointerEvent): CanvasHit {
+    const hit = renderer.hitAtPoint(event.clientX, event.clientY);
+    const beside = hit.kind === "canvas" || (hit.kind === "component" && hit.area === "other");
+    if (event.pointerType !== "touch" || !beside) return hit;
+    const { draft, definitions } = model.getState();
+    const pin = pinNear(draft, definitions, at(event), TOUCH_REACH / camera.zoomLevel());
+    return pin ? { kind: "pin", pin } : hit;
+  }
+  const pinUnder = (event: PointerEvent) => pinOf(aimedAt(event));
   const wiring = () => {
     const { interaction } = model.getState();
     return interaction.kind === "wiring" ? interaction : undefined;
@@ -68,6 +86,36 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   function endComponentPress() {
     if (componentPress?.dragging) model.dropComponent();
     componentPress = undefined;
+  }
+
+  /** A second finger turns the first finger's press into a pinch, so whatever that press started is undone. */
+  function cancelPress() {
+    if (componentPress) {
+      const { dragging, id, follow, origin } = componentPress;
+      componentPress = undefined;
+      if (dragging) {
+        model.dragComponent(follow(id), origin);
+        model.dropComponent();
+      }
+    }
+    if (wirePress) {
+      wirePress = undefined;
+      model.backOut();
+    }
+  }
+
+  /**
+   * Gives a finger to the view when it lands on empty canvas, joins another finger, or meets the Pan tool or a
+   * placement preview. One that does not move still taps: it places, ends a waiting wire, or selects. Returns whether
+   * the view took the finger.
+   */
+  function viewTakesTouch(event: PointerEvent, hit: CanvasHit) {
+    const placing = model.getState().interaction.kind === "placing";
+    const onCanvas = camera.isHand() || placing || hit.kind === "canvas";
+    const role = touches.press(event.pointerId, screen(event), onCanvas ? "canvas" : "circuit");
+    if (role === "editor") return false;
+    if (role === "pinch") cancelPress();
+    return true;
   }
 
   function followPointer() {
@@ -80,8 +128,10 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
 
   const listeners: { [K in keyof HTMLElementEventMap]?: (event: HTMLElementEventMap[K]) => void } = {
     pointerdown(event) {
+      if (event.isPrimary) clickHandled = false;
+      const hit = event.pointerType === "touch" ? aimedAt(event) : renderer.hitAt(event);
+      if (event.pointerType === "touch" && viewTakesTouch(event, hit)) return;
       if (!event.isPrimary || pan) return;
-      clickHandled = false;
       if (event.button === 1 || (camera.isHand() && event.button === 0)) {
         event.preventDefault();
         clickHandled = true;
@@ -97,7 +147,6 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       }
       // A name still being typed is kept, and the press then acts on the renamed component.
       void model.settleRename();
-      const hit = renderer.hitAt(event);
       const point = at(event);
       if (wirePress || wiring()) {
         // A wire following the pointer, or started from the keyboard, ends on the next press wherever it lands.
@@ -118,13 +167,20 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       if (!origin) return;
       componentPress = {
         pointer: event.pointerId, pressedAt: screen(event), dragging: false, id: hit.id, follow: model.followRenames(),
-        offset: { x: point.x - origin.x, y: point.y - origin.y }, onSwitch: hit.area === "switch",
+        origin, offset: { x: point.x - origin.x, y: point.y - origin.y }, onSwitch: hit.area === "switch",
       };
       // Capturing on the pressed element keeps the following click and dblclick aimed at the component.
       (event.target as Element).setPointerCapture(event.pointerId);
     },
     pointermove(event) {
       pointerOnCanvas = screen(event);
+      if (event.pointerType === "touch") {
+        const step = touches.move(event.pointerId, pointerOnCanvas);
+        if (touches.handles(event.pointerId)) {
+          if (step) camera.followFingers(step);
+          return;
+        }
+      }
       if (pan?.pointer === event.pointerId) {
         camera.panBy(pan.last.x - event.clientX, pan.last.y - event.clientY);
         pan.last = pointerOnCanvas;
@@ -148,6 +204,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       model.dragComponent(follow(id), { x: point.x - offset.x, y: point.y - offset.y });
     },
     pointerup(event) {
+      if (event.pointerType === "touch") {
+        const handled = touches.handles(event.pointerId);
+        // A pan or pinch is not also a tap.
+        if (touches.release(event.pointerId)) clickHandled = true;
+        if (handled) return;
+      }
       if (componentPress?.pointer === event.pointerId) {
         const { onSwitch, dragging, id, follow } = componentPress;
         if (onSwitch) {
@@ -165,6 +227,9 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       // A press and release on the pin leaves the wire on the pointer until the next press.
       if (dragging) void model.finishWiring(pinUnder(event), at(event));
     },
+    pointercancel(event) {
+      touches.release(event.pointerId);
+    },
     lostpointercapture(event) {
       if (pan?.pointer === event.pointerId) {
         pan = undefined;
@@ -177,10 +242,14 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     },
     click(event) {
       if (clickHandled) return;
-      if (model.getState().interaction.kind === "placing") {
+      const { interaction } = model.getState();
+      if (interaction.kind === "placing") {
         const center = placementCenter(at(event));
         camera.reveal(center);
         void model.placePreview(center);
+      } else if (interaction.kind === "wiring") {
+        // A mouse press ends a waiting wire. A finger on empty canvas may pan instead, so its tap ends the wire here.
+        void model.finishWiring(undefined, at(event));
       } else model.select(selectionOf(renderer.hitAt(event)));
     },
     dblclick(event) {

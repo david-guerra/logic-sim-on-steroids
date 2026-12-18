@@ -23,19 +23,20 @@ const REVEAL_MARGIN = 48;
  * library width change keeps the working region in view. A selection in view then pulls the view just far enough to
  * stay as far inside each edge as it was, up to a margin. One the author panned away from stays out of view.
  *
- * When only the top edge moves, as when the signal strip above the canvas grows after a placement, the circuit stays
- * still on screen instead, so what the author just placed stays under the pointer. Only a selection the strip would
- * cover pulls the view.
+ * When only the top or the bottom edge moves, the circuit stays still on screen instead. The signal strip above the
+ * canvas grows after a placement, and the status line or an on-screen keyboard below it changes height, so what the
+ * author just placed or is naming stays where it was. Only a selection the change would cover pulls the view.
  */
 export function resizedFraming(framing: Framing, before: ViewportBox, after: ViewportBox, selection?: Point): Framing {
   const { center, scale } = framing;
-  const shift = after.top - before.top;
-  const onlyTopMoves = shift !== 0 && Math.abs(after.width - before.width) < 1
-    && Math.abs(after.top + after.height - before.top - before.height) < 1;
-  const kept = onlyTopMoves ? { x: center.x, y: center.y + shift / (2 * scale) } : center;
+  const topShift = after.top - before.top;
+  const bottomShift = after.top + after.height - before.top - before.height;
+  const oneEdgeMoves = Math.abs(after.width - before.width) < 1 && (Math.abs(topShift) < 1) !== (Math.abs(bottomShift) < 1);
+  // The middle moves by half of what the edge revealed or hid, so everything else stays put.
+  const kept = oneEdgeMoves ? { x: center.x, y: center.y + (topShift + bottomShift) / (2 * scale) } : center;
   const shows = (middle: Point, view: Size, at: Point) =>
     Math.abs(at.x - middle.x) * scale <= view.width / 2 && Math.abs(at.y - middle.y) * scale <= view.height / 2;
-  if (!selection || !shows(center, before, selection) || (onlyTopMoves && shows(kept, after, selection))) {
+  if (!selection || !shows(center, before, selection) || (oneEdgeMoves && shows(kept, after, selection))) {
     return { center: kept, scale };
   }
   /** Moves the middle along one axis the least distance that keeps `at` as far inside each edge as it was. */
