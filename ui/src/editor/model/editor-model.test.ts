@@ -543,7 +543,7 @@ describe("the status line", () => {
   const status = () => statusText(model.getState());
 
   test("guides each step of building a circuit", async () => {
-    expect(status()).toBe("Double-click the canvas or press A to add a component.");
+    expect(status()).toBe("Choose a part from the dock, or press A to find one.");
     model.openPicker({ x: 120, y: 165 });
     expect(status()).toBe("Choose a component to place it at the pointer.");
     await model.place("INPUT");
@@ -1000,6 +1000,87 @@ test("edits a whole bus value without changing its initial value", async () => {
   expect(model.signalOf("A")).toBe("00");
   await model.undo();
   expect(model.signalOf("A")).toBe("0000");
+});
+
+describe("choosing a width for one input and output", () => {
+  test("the width chosen while placing an input lands with the input", async () => {
+    await model.place("INPUT", { x: 200, y: 160 });
+    await model.setPlacementWidth(4);
+    const { interaction } = model.getState();
+    expect(interaction.kind === "placing" && interaction.part).toEqual({ id: "A", type: "INPUT", width: 4, initial: "0000" });
+    await model.setPlacementWidth(1);
+    await model.setPlacementWidth(3);
+    await model.placePreview({ x: 200, y: 160 });
+    await model.commitRename();
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "A", type: "INPUT", width: 3, initial: "000" }]);
+    expect(model.signalOf("A")).toBe("000");
+  });
+
+  test("an input placed at one bit stays an ordinary input", async () => {
+    await model.place("INPUT", { x: 200, y: 160 });
+    await model.setPlacementWidth(4);
+    await model.setPlacementWidth(1);
+    await model.placePreview({ x: 200, y: 160 });
+    await model.commitRename();
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "A", type: "INPUT", initial: 0 }]);
+  });
+
+  test("split and join keep at least two bits while placing", async () => {
+    await model.placeBus("SPLIT", 4, { x: 200, y: 160 });
+    await model.setPlacementWidth(1);
+    await model.setPlacementWidth(9);
+    let { interaction } = model.getState();
+    expect(interaction.kind === "placing" && interaction.part).toEqual({ id: "SPLIT1", type: "SPLIT", width: 4 });
+    await model.setPlacementWidth(2);
+    ({ interaction } = model.getState());
+    expect(interaction.kind === "placing" && interaction.part).toEqual({ id: "SPLIT1", type: "SPLIT", width: 2 });
+  });
+
+  test("a gate being placed has no width to choose", async () => {
+    await model.place("AND", { x: 200, y: 160 });
+    await model.setPlacementWidth(4);
+    const { interaction } = model.getState();
+    expect(interaction.kind === "placing" && interaction.part).toEqual({ id: "AND1", type: "AND" });
+  });
+
+  test("an unconnected output changes between one bit and a bus in single undo steps", async () => {
+    await place("OUTPUT", "result", 380, 160);
+    await model.setWidth("result", 4);
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "result", type: "OUTPUT", width: 4 }]);
+    expect(model.signalOf("result")).toBe("XXXX");
+    await model.setWidth("result", 1);
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "result", type: "OUTPUT" }]);
+    await model.undo();
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "result", type: "OUTPUT", width: 4 }]);
+  });
+
+  test("a one-bit input becomes a bus input starting at zero", async () => {
+    await place("INPUT", "data", 120, 160);
+    await model.toggleInput("data");
+    await model.setWidth("data", 4);
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "data", type: "INPUT", width: 4, initial: "0000" }]);
+    expect(model.signalOf("data")).toBe("0000");
+    await model.setWidth("data", 1);
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "data", type: "INPUT", initial: 0 }]);
+    expect(model.signalOf("data")).toBe(0);
+  });
+
+  test("a wired one-bit input keeps its width and says why", async () => {
+    await place("INPUT", "data", 120, 160);
+    await place("OUTPUT", "result", 380, 160);
+    await wire("data", "result", "in");
+    await model.setWidth("data", 4);
+    expect(model.getState().draft.netlist.components[0]).toEqual({ id: "data", type: "INPUT", initial: 0 });
+    expect(model.getState().notice?.message).toBe("Disconnect the component’s wires before changing its width.");
+  });
+
+  test("a split never becomes a single bit after placement", async () => {
+    model.openPicker({ x: 200, y: 160 });
+    await model.placeBus("SPLIT", 4);
+    await model.commitRename();
+    await model.setWidth("SPLIT1", 1);
+    expect(model.getState().draft.netlist.components).toEqual([{ id: "SPLIT1", type: "SPLIT", width: 4 }]);
+  });
 });
 
 test("refresh keeps a mismatched bus wire visible for repair and preserves other live values", async () => {

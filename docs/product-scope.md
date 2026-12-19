@@ -33,6 +33,6 @@ See [the React interface decision](adr/0004-build-the-editor-interface-with-reac
 - Keep the simulation engine independent of storage and UI. Use the same validation rules at browser and MCP entry points.
 - Give modules and functions names that describe what they do. Keep the path from an editor action or tool call to the circuit change easy to follow.
 - Keep the editor's circuit model independent of the UI framework and the renderer, so a faster renderer can replace the SVG one without rewriting the editor.
-- Keep the editor restrained and mostly monochrome. Signals and interaction states must read through line weight, dashes, and labels, not color alone.
+- Keep the editor restrained, with neutral surfaces and the circuit drawing given the strongest contrast. Reserve one accent color for selection, tool focus, and other interaction states. Signal values may use color as a secondary cue, but they must read through line weight, dashes, and `0`/`1`/`X` labels so a circuit stays legible in grayscale and in light and dark themes.
 - Document changes to the netlist format, saved circuit format, and MCP tools so contributors can see what callers and existing circuits rely on.
 - Add focused tests that show expected behavior using recognizable circuits and input sequences. Keep the README’s local setup and test commands current.

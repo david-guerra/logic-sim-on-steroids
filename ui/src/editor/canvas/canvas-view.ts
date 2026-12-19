@@ -1,6 +1,6 @@
 import type { Point, Size } from "../model/layout";
 import type { CircuitRenderer } from "../renderer/circuit-renderer";
-import { fitFraming, resizedFraming, type Framing, type ViewportBox } from "./framing";
+import { fitFraming, resizedFraming, type Covered, type Framing, type ViewportBox } from "./framing";
 import type { ViewStep } from "./touch-gestures";
 
 function measure(viewport: HTMLElement): ViewportBox {
@@ -27,11 +27,31 @@ export class CanvasView {
   private framing?: Framing;
   /** Where the selection sits, which a resize keeps within reach. */
   private selection: () => Point | undefined = () => undefined;
+  /** The parts of the view that floating controls cover, which a fit keeps the circuit clear of. */
+  private covered: Covered = { top: 0, bottom: 0 };
+  cover(covered: Covered) {
+    this.covered = covered;
+  }
+  /** The Hand tool, which stays on until it is turned off. */
   private hand = false;
+  /** Space held down, which pans only for as long as it is held. */
+  private held = false;
+  /** Whether the Hand tool is on. A held Space does not turn it on. */
   isHand = () => this.hand;
+  /** Whether a press on the canvas pans the view, through the Hand tool or a held Space. */
+  pans = () => this.hand || this.held;
   setHand(hand: boolean) {
+    if (hand === this.hand) return;
     this.hand = hand;
-    this.renderer?.element.toggleAttribute("data-hand", hand);
+    this.showPanMode();
+  }
+  holdPan(held: boolean) {
+    if (held === this.held) return;
+    this.held = held;
+    this.showPanMode();
+  }
+  private showPanMode() {
+    this.renderer?.element.toggleAttribute("data-hand", this.pans());
     this.notify();
   }
 
@@ -63,6 +83,7 @@ export class CanvasView {
   /** Shows the canvas at the framing it last had, or fitted on the first attachment. */
   attach(viewport: HTMLElement, renderer: CircuitRenderer, selection: () => Point | undefined) {
     this.renderer = renderer;
+    renderer.element.toggleAttribute("data-hand", this.pans());
     this.selection = selection;
     this.restore(this.framing);
     const observer = new ResizeObserver(() => {
@@ -146,7 +167,7 @@ export class CanvasView {
     const viewport = this.viewport;
     if (!viewport) return;
     this.box = measure(viewport);
-    if (!framing) framing = fitFraming(this.renderer!.contentBounds(), this.box);
+    if (!framing) framing = fitFraming(this.renderer!.contentBounds(), this.box, this.covered);
     else if (framing.viewport && !sameBox(framing.viewport, this.box)) {
       framing = resizedFraming(framing, framing.viewport, this.box, this.selection());
     }

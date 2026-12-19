@@ -1,6 +1,8 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type RefObject } from "react";
 import type { EditorModel, EditorState } from "../model/editor-model";
-import type { Point } from "../model/layout";
+import { placementCenter, type Point } from "../model/layout";
+import { DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
+import type { PartKind } from "./component-choices";
 import type { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 
 /** The editor model and the parts of the page that panels need to reach. */
@@ -40,4 +42,20 @@ export function useEditor<T>(select: (state: EditorState) => T): T {
 export function openPickerHere({ model, workspace: { camera }, pointer }: EditorView) {
   camera.setHand(false);
   model.openPickerNear({ pointer: pointer.current(), viewCenter: camera.capture().center });
+}
+
+/**
+ * Starts placing a part from the dock or the library: its preview waits in the middle of the view and follows the
+ * pointer until a click or tap places it. Enter on the canvas places it where it waits.
+ */
+export function startPlacement({ model, workspace: { camera } }: EditorView, kind: PartKind) {
+  camera.setHand(false);
+  const at = placementCenter(camera.capture().center);
+  camera.reveal(at);
+  return kind === "SPLIT" || kind === "JOIN" ? model.placeBus(kind, DEFAULT_BUS_WIDTH, at) : model.place(kind, at);
+}
+
+/** The part being placed, as the dock and the library name it. */
+export function placingKind(state: EditorState): PartKind | "SUBCIRCUIT" | undefined {
+  return state.interaction.kind === "placing" ? state.interaction.part.type : undefined;
 }

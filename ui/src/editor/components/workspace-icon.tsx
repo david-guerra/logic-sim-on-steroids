@@ -16,11 +16,19 @@ const paths = {
   refresh: "M4 10a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 14a8 8 0 0 1-14 4l-2-3m0 6v-6h6",
   help: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9a3 3 0 1 1 5 2l-2 2v1m0 3v.2",
   close: "M6 6l12 12M18 6 6 18",
+  books: "M3 4h4v16H3zM10 4v16M13 5l4-1 5 15-4 1z",
+  chevron: "m6 9 6 6 6-6",
+  next: "m9 6 6 6-6 6",
+  signals: "M2 16h5V7h10v9h5",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6",
+  chip: "M5 5h14v14H5zM2 9h3M2 15h3M19 9h3M19 15h3M9 2v3M15 2v3M9 19v3M15 19v3",
+  check: "m4 12 5 5L20 6",
+  link: "M9 15l6-6M11 6l2-2a5 5 0 0 1 7 7l-2 2M6 11l-2 2a5 5 0 0 0 7 7l2-2",
 };
 
-export function WorkspaceIcon({ name }: { name: keyof typeof paths }) {
+export function WorkspaceIcon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {
   return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
       strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d={paths[name]} />
     </svg>

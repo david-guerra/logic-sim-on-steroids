@@ -3,7 +3,7 @@ import { componentValue } from "../model/editor-model";
 import { BusValueField } from "./bus-value-field";
 import { useEditor, useEditorView } from "./editor-context";
 
-function Bits({ value }: { value: string }) {
+export function Bits({ value }: { value: string }) {
   return (
     <b className="signal-bits" data-level={value}>
       {value.includes("X") ? [...value].map((bit, lane) => bit === "X"
@@ -12,7 +12,7 @@ function Bits({ value }: { value: string }) {
   );
 }
 
-function LiveInput({ id, width, value }: { id: string; width: number; value: string }) {
+export function LiveInput({ id, width, value }: { id: string; width: number; value: string }) {
   const { model } = useEditorView();
   const [editing, setEditing] = useState(false);
   const button = useRef<HTMLButtonElement>(null);

@@ -1,38 +1,62 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { Button } from "@/components/ui/button";
 import type { EditorModel } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
 import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
-import { CanvasTools, SimulationControls, ZoomControls } from "./canvas-tools";
+import { SimulationControls, ZoomControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
-import { ComponentLibrary, type SheetOpener } from "./component-library";
+import type { DockMenu, PartKind } from "./component-choices";
+import { ComponentLibrary, type LibraryTab } from "./component-library";
 import { ComponentPicker } from "./component-picker";
-import { EditorContext, openPickerHere, type EditorView } from "./editor-context";
-import { useWideLayout } from "./use-wide-layout";
+import { ContextBar } from "./context-bar";
+import { Dock } from "./dock";
+import { EditorContext, openPickerHere, placingKind, startPlacement, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
-import { SignalStrip } from "./signal-strip";
 import { RenameField } from "./rename-field";
-import { SelectionActions } from "./selection-actions";
 import { ShortcutsPanel } from "./shortcuts-panel";
+import { SignalsPanel } from "./signals-panel";
 import { StatusBar } from "./status-bar";
 import { SubcircuitNavigation } from "./subcircuit-navigation";
 import { TopBar } from "./top-bar";
+import { isCompactLayout, useCompactLayout, useWideLayout } from "./use-wide-layout";
+
+/** What the editor's panels add to the keyboard: closing what they opened and reaching the library's searches. */
+export interface ShellKeys {
+  /** Closes an open dock menu, or a panel open over the canvas on a phone. Returns whether one was open. */
+  closeMenu(): boolean;
+  findComponent(): void;
+  findSavedCircuit(): void;
+}
 
 /** Keyboard shortcuts and presses outside the canvas that close or dismiss what is open. */
-function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcutsOpen: (open: boolean) => void) {
+export function useEditorShortcuts(
+  view: EditorView, shortcutsOpen: boolean, setShortcutsOpen: (open: boolean) => void, shell?: ShellKeys,
+) {
   useEffect(() => {
-    const { model, viewport } = view;
+    const { model, viewport, workspace: { camera } } = view;
+    const unmodified = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey;
+    // Editing keys act on the circuit only while focus is on the canvas, or nowhere in particular.
+    const onCanvas = (target: EventTarget | null) =>
+      target === document.body || viewport.current?.contains(target as Node) === true;
 
     function onKeyDown(event: KeyboardEvent) {
       const { key, target } = event;
       if (view.workspace.navigating.current || document.querySelector("dialog[open]")) return;
-      // Esc backs out of one thing at a time: the shortcuts, then whatever the model has open.
+      // Esc backs out of one thing at a time: the shortcuts, a dock menu, the Hand tool, then what the model has open.
       if (key === "Escape") {
         if (shortcutsOpen) setShortcutsOpen(false);
-        else if (view.workspace.camera.isHand()) view.workspace.camera.setHand(false);
+        else if (shell?.closeMenu()) return;
+        else if (camera.isHand()) camera.setHand(false);
         else model.backOut();
+        return;
+      }
+      // Space held over the canvas pans like the Hand tool until it comes up.
+      if (key === " " && unmodified(event) && !isTyping(target) && onCanvas(target)) {
+        event.preventDefault();
+        if (!event.repeat) camera.holdPan(true);
         return;
       }
       if (event.defaultPrevented || isTyping(target)) return;
@@ -41,18 +65,26 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
         void (event.shiftKey ? model.redo() : model.undo());
         return;
       }
-      if (event.ctrlKey || event.metaKey || event.altKey || target instanceof HTMLSelectElement) return;
-      // Editing keys act on the circuit only while focus is on the canvas, or nowhere in particular.
-      const onCanvas = target === document.body || viewport.current?.contains(target as Node) === true;
-      const { selection } = model.getState();
+      if (!unmodified(event) || target instanceof HTMLSelectElement) return;
+      const { selection, interaction } = model.getState();
       const selectedId = selection?.kind === "component" ? selection.id : undefined;
-      if (key === "a" || key === "A") openPickerHere(view);
-      else if (key.toLowerCase() === "f") view.workspace.camera.restore();
+      if (key === "h" || key === "H") {
+        if (event.repeat) return event.preventDefault();
+        const hand = !camera.isHand();
+        if (hand && interaction.kind !== "idle" && interaction.kind !== "moving") model.backOut();
+        if (hand) shell?.closeMenu();
+        camera.setHand(hand);
+      } else if ((key === "v" || key === "V") && camera.isHand()) camera.setHand(false);
+      else if (key === "a" || key === "A") {
+        if (shell) shell.findComponent();
+        else openPickerHere(view);
+      } else if (key === "/" && shell) shell.findSavedCircuit();
+      else if (key.toLowerCase() === "f") camera.restore();
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
       else if (key === "c" || key === "C") void model.stepClock();
       else if (key === "p" || key === "P") model.toggleClockPlayback();
       else if (key === "r" || key === "R") void model.resetSimulation();
-      else if (!onCanvas) return;
+      else if (!onCanvas(target)) return;
       else if (key === "o" || key === "O") {
         if (!view.workspace.openSelectedSubcircuit()) return;
       } else if ((key === "t" || key === "T") && selectedId !== undefined) void model.toggleInput(selectedId);
@@ -61,6 +93,11 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
       else return;
       event.preventDefault();
     }
+
+    function onKeyUp(event: KeyboardEvent) {
+      if (event.key === " ") camera.holdPan(false);
+    }
+    const release = () => camera.holdPan(false);
 
     // Feedback belongs to the interaction that caused it. Capturing clears it before a new press can show its own.
     function dismissNotice() {
@@ -75,15 +112,23 @@ function useEditorShortcuts(view: EditorView, shortcutsOpen: boolean, setShortcu
     }
 
     document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keyup", onKeyUp);
+    window.addEventListener("blur", release);
     document.addEventListener("pointerdown", dismissNotice, true);
     document.addEventListener("pointerdown", closeOutside);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("blur", release);
       document.removeEventListener("pointerdown", dismissNotice, true);
       document.removeEventListener("pointerdown", closeOutside);
     };
-  }, [view, shortcutsOpen, setShortcutsOpen]);
+  }, [view, shortcutsOpen, setShortcutsOpen, shell]);
 }
+
+/** Screen pixels the floating canvas navigation and the dock cover, which a fit keeps the circuit clear of. */
+const COVERED = { top: 52, bottom: 96 };
+const COVERED_COMPACT = { top: 48, bottom: 84 };
 
 export function EditorApp({ model, workspaceId, restored, recoveries, initialExample = false, initialNavigationError }: {
   model: EditorModel;
@@ -97,62 +142,165 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const pointer = useRef<() => Point | undefined>(() => undefined);
   const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries, initialExample, initialNavigationError);
   const view: EditorView = { model, viewport, pointer, workspace };
-  const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  /** How the library sheet was opened on a narrow screen, or undefined while it is closed. */
-  const [librarySheet, setLibrarySheet] = useState<SheetOpener>();
-  /** The button that opened the sheet, which takes focus back when Esc closes it. */
-  const libraryTrigger = useRef<Element | null>(null);
+  const compact = useCompactLayout();
   const wide = useWideLayout();
-  useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen);
-  /** Beside the open library, Add opens the quick picker. On a narrower screen it opens the library as a sheet. */
-  function addComponent(opener: SheetOpener) {
-    if (wide) return openPickerHere(view);
-    libraryTrigger.current = document.activeElement;
-    setLibrarySheet(opener);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  /** Whether the library sidebar stays open beside the canvas, the author's choice on a larger screen. */
+  const [libraryKept, setLibraryKept] = useState(true);
+  /** Whether the library is open over the canvas on a phone. */
+  const [librarySheet, setLibrarySheet] = useState(false);
+  const [libraryTab, setLibraryTab] = useState<LibraryTab>("components");
+  const [libraryFocus, setLibraryFocus] = useState(0);
+  const [signalsOpen, setSignalsOpen] = useState(false);
+  const [menu, setMenu] = useState<DockMenu>();
+  /** Set when a menu opened from the keyboard, so its first part takes focus. */
+  const menuFromKeyboard = useRef(false);
+  const [keyboardPlacement, setKeyboardPlacement] = useState(false);
+  const libraryOpen = compact ? librarySheet : libraryKept && (!signalsOpen || wide);
+  // Once a placement ends, the next one, such as a saved circuit's, is aimed with the pointer unless it says otherwise.
+  const placing = useSyncExternalStore(model.subscribe, () => model.getState().interaction.kind === "placing");
+  const wasPlacing = useRef(false);
+  useEffect(() => {
+    if (wasPlacing.current && !placing) setKeyboardPlacement(false);
+    wasPlacing.current = placing;
+  }, [placing]);
+
+  useLayoutEffect(() => {
+    workspace.camera.cover(compact ? COVERED_COMPACT : COVERED);
+  }, [compact, workspace.camera]);
+
+  useLayoutEffect(() => {
+    if (!menu || !menuFromKeyboard.current) return;
+    menuFromKeyboard.current = false;
+    document.querySelector<HTMLButtonElement>("#context-bar [data-choice]")?.focus();
+  }, [menu]);
+
+  // A press anywhere but the dock and its menu closes the menu, as Esc does.
+  useEffect(() => {
+    if (!menu) return;
+    function closeElsewhere(event: PointerEvent) {
+      if (!(event.target as Element).closest?.("#dock, #context-bar")) setMenu(undefined);
+    }
+    document.addEventListener("pointerdown", closeElsewhere);
+    return () => document.removeEventListener("pointerdown", closeElsewhere);
+  }, [menu]);
+
+  const focusDock = (item: string) => document.querySelector<HTMLElement>(`#dock [data-dock="${item}"]`)?.focus();
+
+  function showLibrary(tab: LibraryTab, focusSearch: boolean) {
+    setLibraryTab(tab);
+    setMenu(undefined);
+    if (isCompactLayout()) {
+      setLibrarySheet(true);
+      setSignalsOpen(false);
+    } else {
+      setLibraryKept(true);
+      if (!wide) setSignalsOpen(false);
+    }
+    if (focusSearch) setLibraryFocus((request) => request + 1);
   }
-  const closeLibrary = useCallback((returnFocus: boolean) => {
-    setLibrarySheet(undefined);
-    if (!returnFocus) return;
-    const trigger = libraryTrigger.current;
-    const target = trigger instanceof HTMLElement && trigger.checkVisibility()
-      ? trigger : document.getElementById("add-component");
-    target?.focus();
-  }, []);
+
+  function closeLibrary(returnFocus: boolean) {
+    if (isCompactLayout()) setLibrarySheet(false);
+    else setLibraryKept(false);
+    if (returnFocus) focusDock("library");
+  }
+
+  const shell: ShellKeys = {
+    closeMenu() {
+      if (menu) {
+        setMenu(undefined);
+        focusDock(menu);
+      } else if (isCompactLayout() && librarySheet) closeLibrary(true);
+      else if (isCompactLayout() && signalsOpen) {
+        setSignalsOpen(false);
+        document.getElementById("signals-toggle")?.focus();
+      } else return false;
+      return true;
+    },
+    findComponent: () => showLibrary("components", true),
+    findSavedCircuit: () => showLibrary("saved", true),
+  };
+  useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen, shell);
+
+  /** Starts placing from the dock, a dock menu, or the library. A part already waiting is put away instead. */
+  function place(kind: PartKind, keyboard: boolean) {
+    setMenu(undefined);
+    if (isCompactLayout()) {
+      setLibrarySheet(false);
+      setSignalsOpen(false);
+    }
+    if (placingKind(model.getState()) === kind) {
+      model.backOut();
+      return;
+    }
+    setKeyboardPlacement(keyboard);
+    void startPlacement(view, kind);
+  }
+
+  function openMenu(next: DockMenu | undefined, event: MouseEvent) {
+    const { interaction } = model.getState();
+    if (next && interaction.kind !== "idle" && interaction.kind !== "moving") model.backOut();
+    if (next) workspace.camera.setHand(false);
+    menuFromKeyboard.current = event.detail === 0;
+    setMenu(next);
+  }
+
+  function toggleSignals() {
+    const next = !signalsOpen;
+    setSignalsOpen(next);
+    if (next && isCompactLayout()) setLibrarySheet(false);
+  }
 
   return (
     <EditorContext value={view}>
-      {workspace.pending && <p role="status" className="absolute top-12 left-4 z-40 rounded-md border bg-background px-3 py-1 shadow-float">
+      {workspace.pending && <p role="status" className="absolute top-12 left-4 z-50 rounded-md border bg-background px-3 py-1 shadow-float">
         {workspace.pending}
       </p>}
       <main inert={Boolean(workspace.pending)} className="relative grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto]">
         <div>
-          <TopBar shortcutsOpen={shortcutsOpen} onToggleShortcuts={() => setShortcutsOpen(!shortcutsOpen)} />
+          <TopBar simulation={!compact} signalsOpen={signalsOpen} onToggleSignals={toggleSignals} />
           <SubcircuitNavigation />
         </div>
-        <ShortcutsPanel open={shortcutsOpen} />
-        <div className="flex min-h-0">
-          <ComponentLibrary sheetOpener={librarySheet} onCloseSheet={closeLibrary} />
-          <div className="flex min-w-0 flex-1 flex-col">
-            <SignalStrip />
-            <div className="grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[1fr_auto]">
-              <CanvasTools libraryOpen={librarySheet !== undefined} onAdd={addComponent}
-                onCloseLibrary={() => closeLibrary(false)} />
-              <div className="relative col-start-2 row-start-1 min-h-0 [container-type:size] max-sm:col-span-2">
-                <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
-                  <CircuitCanvas />
-                </div>
-                <ComponentPicker />
-                <SelectionActions />
-                <RenameField />
-                <CanvasHint />
-                <EmptyBoard onAdd={addComponent} />
-              </div>
-              <div className="col-span-2 row-start-2 flex min-h-14 flex-wrap items-center px-3 pb-3 max-sm:col-span-1 max-sm:col-start-2 max-sm:justify-end max-sm:gap-2 max-sm:pl-0">
-                <SimulationControls />
-                <ZoomControls />
-              </div>
+        <div className="relative flex min-h-0">
+          <ComponentLibrary open={libraryOpen} overlay={compact} tab={libraryTab} focusRequest={libraryFocus}
+            onTab={setLibraryTab} onClose={closeLibrary} onDismissSheet={() => setLibrarySheet(false)}
+            onPlace={place} />
+          <div className="relative min-w-0 flex-1 bg-background [container-type:size]">
+            <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
+              <CircuitCanvas />
             </div>
+            <ZoomControls className="absolute top-[15px] left-4 z-20 max-sm:top-2 max-sm:left-2" />
+            {compact && <SimulationControls className="absolute top-2 right-2 z-20 rounded-[9px] border bg-background p-0.5 shadow-xs" />}
+            <ComponentPicker />
+            <RenameField />
+            <CanvasHint />
+            <EmptyBoard />
+            <ContextBar menu={menu} keyboardPlacement={keyboardPlacement}
+              onChoose={(kind, event) => place(kind, event.detail === 0)}
+              onCloseMenu={() => {
+                if (!menu) return;
+                setMenu(undefined);
+                focusDock(menu);
+              }} />
+            <Dock menu={menu} libraryOpen={libraryOpen}
+              onPlace={(kind, event) => place(kind, event.detail === 0)}
+              onMenu={openMenu}
+              onLibrary={(event) => libraryOpen ? closeLibrary(false) : showLibrary(libraryTab, event.detail === 0)} />
+            {!compact && (
+              <Button variant="outline" size="icon-sm" id="shortcuts-toggle"
+                className="absolute right-4 bottom-[19px] z-20 size-7 rounded-full text-xs text-muted-foreground"
+                aria-expanded={shortcutsOpen} aria-controls="shortcuts" aria-keyshortcuts="?"
+                aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShortcutsOpen(!shortcutsOpen)}>
+                ?
+              </Button>
+            )}
+            <ShortcutsPanel open={shortcutsOpen} className="top-auto right-4 bottom-14 max-h-[calc(100%-80px)]" />
           </div>
+          <SignalsPanel open={signalsOpen} overlay={compact} onClose={(returnFocus) => {
+            setSignalsOpen(false);
+            if (returnFocus) document.getElementById("signals-toggle")?.focus();
+          }} />
         </div>
         <StatusBar />
       </main>

@@ -1,5 +1,6 @@
 import { useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { SimulationControls } from "./canvas-tools";
 import { useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceDialog } from "./workspace-dialog";
@@ -9,7 +10,15 @@ const button = "h-8 gap-1.5 px-2 text-xs has-[>svg]:px-2 max-sm:h-11 aria-expand
 const barButton = `${button} max-sm:has-[>svg]:w-11`;
 const actionButton = `${button} max-sm:justify-start`;
 
-export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: boolean; onToggleShortcuts(): void }) {
+/**
+ * The circuit's name and save state, Undo and Redo, then the simulation, Signals, and the workspace. On a phone the
+ * simulation controls float over the canvas instead, so the header keeps to one row.
+ */
+export function TopBar({ simulation, signalsOpen, onToggleSignals }: {
+  simulation: boolean;
+  signalsOpen: boolean;
+  onToggleSignals(): void;
+}) {
   const { model, workspace: { active, companion, saved, isActiveDirty } } = useEditorView();
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
@@ -39,6 +48,11 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
           <WorkspaceIcon name="redo" /><span className="max-sm:sr-only">Redo</span>
         </Button>
         <div className="flex-1" />
+        {simulation && <SimulationControls className="border-r pr-2" />}
+        <Button variant="ghost" className={`${barButton} aria-pressed:bg-accent`} id="signals-toggle" aria-pressed={signalsOpen}
+          aria-controls="signals" title="Signals" onClick={onToggleSignals}>
+          <WorkspaceIcon name="signals" /><span className="max-sm:sr-only">Signals</span>
+        </Button>
         <WorkspaceActions>
           {companion && components.some(({ type }) => type === "SUBCIRCUIT") && (
             <Button variant="ghost" className={actionButton} id="refresh-subcircuits"
@@ -47,10 +61,6 @@ export function TopBar({ shortcutsOpen, onToggleShortcuts }: { shortcutsOpen: bo
               <WorkspaceIcon name="refresh" /><span className="sm:max-md:sr-only">Refresh subcircuits</span>
             </Button>
           )}
-          <Button variant="ghost" className={actionButton} id="shortcuts-toggle" aria-expanded={shortcutsOpen}
-            title="Keyboard shortcuts (?)" aria-controls="shortcuts" aria-keyshortcuts="?" onClick={onToggleShortcuts}>
-            <WorkspaceIcon name="help" /><span className="sm:max-md:sr-only">Shortcuts</span>
-          </Button>
           <a href="./index.html" className="rounded-md max-sm:flex max-sm:h-11 max-sm:items-center px-2 py-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground">
             Setup
           </a>

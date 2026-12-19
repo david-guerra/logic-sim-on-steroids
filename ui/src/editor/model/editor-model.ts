@@ -8,6 +8,21 @@ import { createCommandQueue, type Follow } from "./command-queue";
 import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point } from "./layout";
 import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
+/**
+ * The component at another width, keeping its ID, or undefined when it cannot take that width. An INPUT or OUTPUT of
+ * one bit is an ordinary one. A bus INPUT starts at zero.
+ */
+export function atWidth(part: AuthoringComponent, width: number): AuthoringComponent | undefined {
+  const { id, type } = part;
+  if (type !== "INPUT" && type !== "OUTPUT" && type !== "SPLIT" && type !== "JOIN") return;
+  if (width === 1 && (type === "INPUT" || type === "OUTPUT")) return type === "INPUT" ? { id, type, initial: 0 } : { id, type };
+  if (!validBusWidth(width)) return;
+  return type === "INPUT" ? { id, type, width, initial: "0".repeat(width) } : { id, type, width };
+}
+
+/** The bits a component carries: its width, or one for an ordinary component. */
+export const widthOf = (part: AuthoringComponent) => "width" in part ? part.width : 1;
+
 const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
 const busValueError = (width: number) => `Enter ${width} bits using 0, 1, or X.`;
 
@@ -142,7 +157,7 @@ export function statusText({ draft, definitions, levels, interaction, selection,
     return `${pinKey(from)} → ${wireKey(selection.wire)} carries ${outputValue(levels, part, index, from, width)}.`;
   }
   if (selection?.kind === "component") return `${selection.id} selected.`;
-  if (draft.netlist.components.length === 0) return "Double-click the canvas or press A to add a component.";
+  if (draft.netlist.components.length === 0) return "Choose a part from the dock, or press A to find one.";
   return "Drag a component to move it. Drag from a pin to wire it.";
 }
 
@@ -197,6 +212,8 @@ export interface EditorModel {
   /** Preview at the supplied point, or commit at the open picker when omitted. */
   place(kind: Kind | "LOW", previewAt?: Point): Promise<void>;
   placeBus(kind: BusComponent["type"], width: number, previewAt?: Point): Promise<void>;
+  /** Changes the width of the INPUT, OUTPUT, SPLIT, or JOIN being placed. One bit makes an ordinary input or output. */
+  setPlacementWidth(width: number): Promise<void>;
   /** Places a saved circuit using the definitions resolved for this draft. */
   placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string, previewAt?: Point): Promise<void>;
 
@@ -241,6 +258,10 @@ export interface EditorModel {
   /** Changes the declared initial signal of an INPUT or DFF and records the edit. */
   setInitial(id: string, initial: CircuitValue): Promise<void>;
   setInputValue(id: string, value: string): Promise<void>;
+  /**
+   * Changes the width of an unconnected INPUT, OUTPUT, SPLIT, or JOIN. An INPUT or OUTPUT can become one bit, which
+   * makes it an ordinary input or output. A connected component keeps its width and the notice says why.
+   */
   setWidth(id: string, width: number): Promise<void>;
   /** Toggles every CLOCK once and settles the running circuit. */
   stepClock(): Promise<void>;
@@ -948,6 +969,14 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         return offerPart(part, previewAt);
       });
     },
+    setPlacementWidth(width) {
+      return run(() => {
+        const { interaction } = state;
+        if (interaction.kind !== "placing" || widthOf(interaction.part) === width) return;
+        const part = atWidth(interaction.part, width);
+        if (part) update({ interaction: { ...interaction, part } });
+      });
+    },
     placeSubcircuit(circuitId, definitions, rootId, previewAt) {
       return run(() => {
         // Keep every placement of a saved circuit on the revision already loaded in this draft.
@@ -1109,13 +1138,13 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run((follow) => afterRename(async () => {
         const { draft } = state;
         const part = findComponent(draft, follow(id));
-        if (!part || !("width" in part) || part.width === width || !validBusWidth(width)) return;
+        const replacement = part && widthOf(part) !== width ? atWidth(part, width) : undefined;
+        if (!part || !replacement) return;
         const at = belowNameField(part.id);
         if (draft.netlist.wires.some(({ from, to }) => from.component === part.id || to.component === part.id)) {
           notify("Disconnect the component’s wires before changing its width.", at);
           return;
         }
-        const replacement = part.type === "INPUT" ? { ...part, width, initial: "0".repeat(width) } : { ...part, width };
         const components = draft.netlist.components.map((candidate) => candidate === part ? replacement : candidate);
         const reason = await commit({ ...draft, netlist: { ...draft.netlist, components } });
         if (reason !== null) notify(reason, at);

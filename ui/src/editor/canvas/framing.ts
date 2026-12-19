@@ -55,12 +55,21 @@ export function resizedFraming(framing: Framing, before: ViewportBox, after: Vie
   } };
 }
 
-/** Frames the drawn content in the view with clear space at the edges. An empty sheet shows its origin at 100%. */
-export function fitFraming(content: Point & Size, view: Size): Framing {
+/** Screen pixels at the top and bottom of the view that controls float over. */
+export interface Covered { top: number; bottom: number }
+
+/**
+ * Frames the drawn content in the view with clear space at the edges, between any controls floating over the top
+ * and bottom of the view. An empty sheet shows its origin at 100%.
+ */
+export function fitFraming(content: Point & Size, view: Size, covered: Covered = { top: 0, bottom: 0 }): Framing {
   if (!content.width || !content.height) return { center: { x: view.width / 2, y: view.height / 2 }, scale: 1 };
+  const height = view.height - covered.top - covered.bottom;
+  const scale = Math.min(MAX_FIT_SCALE, Math.max(1, view.width - 2 * FIT_PADDING) / content.width,
+    Math.max(1, height - 2 * FIT_PADDING) / content.height);
   return {
-    center: { x: content.x + content.width / 2, y: content.y + content.height / 2 },
-    scale: Math.min(MAX_FIT_SCALE, Math.max(1, view.width - 2 * FIT_PADDING) / content.width,
-      Math.max(1, view.height - 2 * FIT_PADDING) / content.height),
+    // The middle of the clear space sits (bottom - top) / 2 screen pixels above the middle of the view.
+    center: { x: content.x + content.width / 2, y: content.y + content.height / 2 + (covered.bottom - covered.top) / (2 * scale) },
+    scale,
   };
 }

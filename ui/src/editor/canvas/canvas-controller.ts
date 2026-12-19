@@ -63,6 +63,8 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   let pointerOnCanvas: Point | undefined;
   /** Set when a pointer gesture already handled the press, so the click that follows does not select. */
   let clickHandled = false;
+  /** What Space was pressed on, which it activates when it comes up unless the view panned meanwhile. */
+  let spacePress: CanvasHit | undefined;
 
   const at = (event: MouseEvent) => renderer.toCanvas(event.clientX, event.clientY);
   /**
@@ -111,11 +113,23 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
    */
   function viewTakesTouch(event: PointerEvent, hit: CanvasHit) {
     const placing = model.getState().interaction.kind === "placing";
-    const onCanvas = camera.isHand() || placing || hit.kind === "canvas";
+    const onCanvas = camera.pans() || placing || hit.kind === "canvas";
     const role = touches.press(event.pointerId, screen(event), onCanvas ? "canvas" : "circuit");
     if (role === "editor") return false;
     if (role === "pinch") cancelPress();
     return true;
+  }
+
+  /** Enter or Space on the canvas: places the preview, works a pin or a switch, or selects what has focus. */
+  function activate(hit: CanvasHit) {
+    const { interaction } = model.getState();
+    if (interaction.kind === "placing") {
+      const center = pointerOnCanvas ? placementCenter(renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y)) : interaction.at;
+      camera.reveal(center);
+      void model.placePreview(center);
+    } else if (hit.kind === "pin") void model.activatePin(hit.pin);
+    else if (hit.kind === "component" && hit.area === "switch") void model.toggleInput(hit.id);
+    else model.select(selectionOf(hit));
   }
 
   function followPointer() {
@@ -132,9 +146,11 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       const hit = event.pointerType === "touch" ? aimedAt(event) : renderer.hitAt(event);
       if (event.pointerType === "touch" && viewTakesTouch(event, hit)) return;
       if (!event.isPrimary || pan) return;
-      if (event.button === 1 || (camera.isHand() && event.button === 0)) {
+      if (event.button === 1 || (camera.pans() && event.button === 0)) {
         event.preventDefault();
         clickHandled = true;
+        // Panning with Space held is not also a press of Space on the focused item.
+        spacePress = undefined;
         pan = { pointer: event.pointerId, last: screen(event) };
         root.setPointerCapture(event.pointerId);
         root.setAttribute("data-panning", "");
@@ -253,7 +269,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       } else model.select(selectionOf(renderer.hitAt(event)));
     },
     dblclick(event) {
-      if (camera.isHand()) return;
+      if (camera.pans()) return;
       const hit = renderer.hitAt(event);
       if (hit.kind === "canvas") model.openPicker(at(event));
       // Quick repeated toggles are not a request to rename.
@@ -268,11 +284,13 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     keydown(event) {
       const hit = renderer.hitAt(event);
       const modified = event.ctrlKey || event.metaKey || event.altKey;
-      if (event.key === "Enter" || event.key === " ") {
+      if (event.key === " ") {
+        // Space also pans while held, so a press of the focused item waits for the key to come up without a pan.
         event.preventDefault();
-        if (hit.kind === "pin") void model.activatePin(hit.pin);
-        else if (hit.kind === "component" && hit.area === "switch") void model.toggleInput(hit.id);
-        else model.select(selectionOf(hit));
+        if (!event.repeat) spacePress = hit;
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        activate(hit);
       } else if ((event.key === "t" || event.key === "T") && !modified && hit.kind === "component" && hit.area === "switch") {
         event.preventDefault();
         void model.toggleInput(hit.id);
@@ -280,6 +298,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         event.preventDefault();
         model.nudgeComponent(hit.id, arrowSteps[event.key]);
       }
+    },
+    keyup(event) {
+      if (event.key !== " " || !spacePress) return;
+      const hit = spacePress;
+      spacePress = undefined;
+      activate(hit);
     },
     focusin(event) {
       // Keyboard wiring previews the wire to whichever pin has focus.

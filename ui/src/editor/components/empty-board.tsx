@@ -1,27 +1,31 @@
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { pristineBlankDraft } from "../workspace/use-workspace-navigation";
-import { sheetOpenerOf, type SheetOpener } from "./component-library";
+import { parts, PartIcon } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
+import { WorkspaceIcon } from "./workspace-icon";
 
-/** Starting points for a blank draft. Add does what the canvas tools' Add does at this width. */
-export function EmptyBoard({ onAdd }: { onAdd(opener: SheetOpener): void }) {
+const and = parts.find(({ kind }) => kind === "AND")!;
+
+/** What a blank draft says: start from a part in the dock, or try the half adder. */
+export function EmptyBoard() {
   const view = useEditorView();
   const canTryExample = view.workspace.canOpenHalfAdder(useEditor(pristineBlankDraft));
   const empty = useEditor((state) => state.draft.netlist.components.length === 0 && state.interaction.kind === "idle");
   return (
-    <div
-      id="empty-board" hidden={!empty}
-      className="pointer-events-none absolute inset-0 grid place-content-center gap-3 p-4 text-center text-muted-foreground"
-    >
-      <div className="flex flex-wrap justify-center gap-2">
-        <Button type="button" className="pointer-events-auto"
-          onClick={(event) => onAdd(sheetOpenerOf(event))}>Add component</Button>
-        {canTryExample && <Button id="try-half-adder" type="button" variant="outline" className="pointer-events-auto"
-          onClick={view.workspace.openHalfAdder}>Try a half adder</Button>}
-      </div>
-      {/* A touch screen has no A key, and Add is right above. */}
-      <p className="m-0 pointer-coarse:hidden">Double-click the canvas or press <Kbd>A</Kbd> to add a component.</p>
+    <div id="empty-board" hidden={!empty}
+      className="pointer-events-none absolute inset-x-0 top-0 bottom-24 grid place-content-center justify-items-center gap-2 p-4 text-center">
+      <span className="text-muted-foreground"><PartIcon part={and} size={37} /></span>
+      <h2 className="text-[15px] font-semibold tracking-tight">Start with a component</h2>
+      <p className="max-w-64 text-xs text-muted-foreground">
+        <span className="pointer-coarse:hidden max-sm:hidden">Choose a part below, then click anywhere on the canvas to place it.</span>
+        <span className="hidden pointer-coarse:inline max-sm:inline">Choose a part below, then tap the canvas to place it.</span>
+      </p>
+      {canTryExample && (
+        <Button id="try-half-adder" type="button" variant="ghost" size="sm" className="pointer-events-auto touch-target"
+          onClick={view.workspace.openHalfAdder}>
+          Try a half adder <WorkspaceIcon name="next" size={14} />
+        </Button>
+      )}
     </div>
   );
 }

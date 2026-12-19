@@ -68,18 +68,22 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
   );
 }
 
-/** Clock controls for a circuit with a CLOCK, and Reset while the circuit has an input or clock to restore. */
-export function SimulationControls() {
+/**
+ * Clock controls for a circuit with a CLOCK, and Reset while the circuit has an input or clock to restore. A circuit
+ * without a clock runs live, which the group says in words beside Reset.
+ */
+export function SimulationControls({ className }: { className?: string }) {
   const { model } = useEditorView();
   const clocked = useEditor(hasClock);
   const canClock = useEditor(canRunClock);
   const canReset = useEditor(canResetSimulation);
   const playing = useEditor((state) => state.playing);
+  const live = useEditor((state) => state.draft.netlist.components.length > 0 && !state.simulationProblem);
   if (!clocked && !canReset) return null;
   const unavailableReason = canClock ? undefined : "Simulation unavailable";
   return (
-    <div role="group" aria-label="Simulation" className="flex items-center gap-0.5 rounded-xl border bg-chrome p-1 shadow-xs">
-      {clocked && (
+    <div role="group" aria-label="Simulation" className={cn("flex items-center gap-0.5", className)}>
+      {clocked ? (
         <>
           <SimulationButton id="clock-playback" shortcut="P" variant={playing ? "default" : "ghost"}
             className="justify-start sm:min-w-[5.75rem]" title={playing ? "Pause clock (P)" : "Play clock (P)"}
@@ -93,32 +97,59 @@ export function SimulationControls() {
             <WorkspaceIcon name="step" /><span className="max-sm:sr-only">Step clock</span>
           </SimulationButton>
         </>
+      ) : live && (
+        <span className="flex items-center gap-1.5 px-2 text-xs font-medium max-sm:sr-only" title="Signals update as you edit">
+          <i aria-hidden="true" className="size-1.5 rounded-full bg-[var(--highlight)]" />Live
+        </span>
       )}
       {canReset && (
         <SimulationButton id="reset-simulation" shortcut="R" title="Reset simulation (R)"
           onClick={() => void model.resetSimulation()}>
-          <WorkspaceIcon name="reset" /><span className="max-sm:sr-only">Reset simulation</span>
+          <WorkspaceIcon name="reset" /><span className="sr-only">Reset simulation</span>
         </SimulationButton>
       )}
     </div>
   );
 }
 
-export function ZoomControls() {
-  const { workspace: { camera } } = useEditorView();
+const zoomButton = "inline-flex h-[27px] min-w-[27px] items-center justify-center rounded-md px-[5px] text-[11.5px] "
+  + "font-medium text-muted-foreground tabular-nums outline-none hover:bg-accent hover:text-foreground "
+  + "focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11 max-sm:min-w-11";
+
+/**
+ * Canvas navigation: the Hand tool beside zoom and fit. The Hand tool pans on a press anywhere, even over a
+ * component, without moving or toggling it. H turns it on or off, and Esc or V turns it off.
+ */
+export function ZoomControls({ className }: { className?: string }) {
+  const { model, workspace: { camera } } = useEditorView();
   const scale = useSyncExternalStore(camera.subscribe, camera.zoomLevel);
+  const hand = useSyncExternalStore(camera.subscribe, camera.isHand);
+  const rule = <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border-strong" />;
   return (
-    <div role="group" aria-label="Canvas zoom" className="ml-auto flex items-center rounded-xl border bg-chrome p-1 shadow-xs">
-      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Zoom out" title="Zoom out" onClick={() => camera.zoom(scale / 1.25)}>
-        <WorkspaceIcon name="minus" />
-      </Button>
-      <Button variant="ghost" size="sm" className="w-14 font-mono touch-target" aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
-        onClick={() => camera.zoom(1)}>{Math.round(scale * 100)}%</Button>
-      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Zoom in" title="Zoom in" onClick={() => camera.zoom(scale * 1.25)}>
-        <WorkspaceIcon name="add" />
-      </Button>
-      <Button variant="ghost" size="icon-sm" className="touch-target" aria-label="Fit circuit" title="Fit circuit (F)" aria-keyshortcuts="F"
-        onClick={() => camera.restore()}><WorkspaceIcon name="fit" /></Button>
+    <div role="group" aria-label="Canvas navigation"
+      className={cn("flex items-center rounded-[9px] border bg-background p-0.5 shadow-xs", className)}>
+      <button type="button" id="hand-tool" className={cn(zoomButton, "aria-pressed:bg-accent aria-pressed:text-foreground")}
+        aria-label="Hand tool" aria-pressed={hand} aria-keyshortcuts="H"
+        title={hand ? "Exit hand tool (H or Esc)" : "Hand tool · Pan canvas (H)"}
+        onClick={() => {
+          const { interaction } = model.getState();
+          if (!hand && interaction.kind !== "idle" && interaction.kind !== "moving") model.backOut();
+          camera.setHand(!hand);
+        }}>
+        <WorkspaceIcon name="hand" size={17} />
+      </button>
+      {rule}
+      <button type="button" className={zoomButton} aria-label="Zoom out" title="Zoom out" onClick={() => camera.zoom(scale / 1.25)}>
+        <WorkspaceIcon name="minus" size={16} />
+      </button>
+      <button type="button" className={cn(zoomButton, "w-11")} aria-label="Reset zoom to 100%" title="Reset zoom to 100%"
+        onClick={() => camera.zoom(1)}>{Math.round(scale * 100)}%</button>
+      <button type="button" className={zoomButton} aria-label="Zoom in" title="Zoom in" onClick={() => camera.zoom(scale * 1.25)}>
+        <WorkspaceIcon name="add" size={16} />
+      </button>
+      {rule}
+      <button type="button" className={zoomButton} aria-label="Fit circuit" title="Fit circuit (F)" aria-keyshortcuts="F"
+        onClick={() => camera.restore()}><WorkspaceIcon name="fit" size={16} /></button>
     </div>
   );
 }
