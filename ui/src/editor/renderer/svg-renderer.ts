@@ -3,9 +3,11 @@ import type { CircuitDefinition } from "../../../../server/src/companion-protoco
 import { drawPart, svg } from "../../circuit-svg";
 import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
-import { placementLabel, componentValue, outputValue, type EditorState, type FocusTarget, type Interaction, type Selection } from "../model/editor-model";
+import { bundleAnchor, type Bundle } from "../model/clipboard";
+import { componentCount, placementLabel, componentValue, outputValue, type EditorState, type FocusTarget, type Interaction } from "../model/editor-model";
 import { PORT_OUT } from "../../circuit-pins";
-import { HANDLE_TOP, placementOrigin, wireCurve, type Point } from "../model/layout";
+import { boxAround, HANDLE_TOP, placementOrigin, wireCurve, type Point } from "../model/layout";
+import { selectedComponents, type Selection } from "../model/selection";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, type Definitions, type PinDescriptor } from "../model/subcircuit-pins";
 import type { CanvasHit, CircuitRenderer } from "./circuit-renderer";
 import "./svg-renderer.css";
@@ -118,6 +120,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     preview.setAttribute("transform", `translate(${x},${y})`);
   }
   const pending = svg("path", { class: "pending-wire" });
+  const selectionBox = svg("rect", { class: "selection-box" });
+  /** The copied components the preview shows while pasting. */
+  let previewBundle: Bundle | undefined;
 
   let netlist: AuthoringCircuit = { components: [], wires: [] };
   let parts: DrawnPart[] = [];
@@ -309,6 +314,29 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     }
   }
 
+  /** Draws copied components and the wires between them around the preview's origin, which is their middle. */
+  function drawBundle({ bundle, context }: Extract<Interaction, { kind: "pasting" }>) {
+    const layouts = new Map(bundle.components.map((part) => {
+      const definition = definitionOf(part, context.definitions);
+      return [part.id, { part, definition, pins: pinsFor(part, definition) }];
+    }));
+    const pinAt = ({ component, pin }: PinRef, direction: PinDescriptor["direction"]) => {
+      const { offset } = layouts.get(component)!.pins.find((descriptor) => descriptor.id === pin && descriptor.direction === direction)!;
+      const at = bundle.offsets.get(component)!;
+      return { x: at.x + offset.x, y: at.y + offset.y };
+    };
+    for (const { from, to } of bundle.wires) {
+      preview.append(svg("path", { class: "preview-wire", d: wirePath(pinAt(from, "output"), pinAt(to, "input")) }));
+    }
+    for (const { part, definition, pins } of layouts.values()) {
+      const { group } = drawSymbol(preview, part, definition, pins);
+      const { x, y } = bundle.offsets.get(part.id)!;
+      group.setAttribute("transform", `translate(${x},${y})`);
+      group.removeAttribute("data-component");
+      preview.append(group);
+    }
+  }
+
   /** Draws the placement mark, the wire being connected, and the pins it can reach. */
   function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
     if (interaction.kind === "placing") {
@@ -321,7 +349,17 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       preview.setAttribute("aria-label", `${placementLabel(interaction)} preview`);
       overlay.append(preview);
       movePreview(placementOrigin(interaction.part.type, interaction.at));
+    } else if (interaction.kind === "pasting") {
+      // Pasting another copy keeps the same preview.
+      if (interaction.bundle !== previewBundle) {
+        preview.replaceChildren();
+        drawBundle(interaction);
+      }
+      preview.setAttribute("aria-label", `${componentCount(interaction.bundle.components.length)} preview`);
+      overlay.append(preview);
+      movePreview(bundleAnchor(interaction.bundle, interaction.at));
     } else preview.remove();
+    previewBundle = interaction.kind === "pasting" ? interaction.bundle : undefined;
     marker.style.display = interaction.kind === "picking" ? "" : "none";
     if (interaction.kind === "picking") marker.setAttribute("transform", `translate(${interaction.at.x},${interaction.at.y})`);
     const wiring = interaction.kind === "wiring" ? interaction : undefined;
@@ -351,10 +389,10 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   function drawPressed(selection: Selection | undefined, interaction: Interaction) {
     const anchor = interaction.kind === "wiring" ? pinKey(interaction.anchor) : undefined;
-    const selectedId = selection?.kind === "component" ? selection.id : undefined;
+    const selectedIds = new Set(selectedComponents(selection));
     const selectedWire = selection?.kind === "wire" ? wireKey(selection.wire) : undefined;
     for (const { part, handle, pins } of parts) {
-      handle.setAttribute("aria-pressed", String(part.id === selectedId));
+      handle.setAttribute("aria-pressed", String(selectedIds.has(part.id)));
       for (const { descriptor: { id: pin }, port } of pins) port.setAttribute("aria-pressed", String(pinKey({ component: part.id, pin }) === anchor));
     }
     for (const { wire, group } of routes.values()) group.setAttribute("aria-pressed", String(wireKey(wire) === selectedWire));
@@ -378,7 +416,24 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   return {
     element: root,
     movePreview,
-    contentBounds: () => symbolLayer.getBBox(),
+    showSelectionBox(box) {
+      if (!box) {
+        selectionBox.remove();
+        return;
+      }
+      for (const key of ["x", "y", "width", "height"] as const) selectionBox.setAttribute(key, String(box[key]));
+      overlay.append(selectionBox);
+    },
+    contentBounds(ids) {
+      if (!ids) return symbolLayer.getBBox();
+      // A group's box leaves out its own position.
+      return boxAround(ids.flatMap((id) => {
+        const drawn = partsById.get(id);
+        if (!drawn?.at) return [];
+        const { x, y, width, height } = drawn.group.getBBox();
+        return [{ x: x + drawn.at.x, y: y + drawn.at.y, width, height }];
+      }));
+    },
     setView({ x, y, width, height, scale }) {
       root.setAttribute("viewBox", `${-x / scale} ${-y / scale} ${width / scale} ${height / scale}`);
       root.style.width = `${width}px`;

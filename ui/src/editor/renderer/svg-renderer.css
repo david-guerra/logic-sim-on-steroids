@@ -72,3 +72,7 @@
 .placement-preview { opacity: .7; }
 #circuit .placement-preview .body { stroke: var(--ink-strong); stroke-dasharray: 4 2; }
 #circuit:has(.placement-preview), #circuit:has(.placement-preview) * { cursor: crosshair; }
+#circuit .placement-preview .preview-wire { fill: none; stroke: var(--ink-strong); stroke-width: 1.5; stroke-dasharray: 4 2; }
+
+/* The box dragged to select components. Dashes keep it apart from the components it passes over. */
+.selection-box { fill: rgb(128 128 128 / .08); stroke: var(--ink-strong); stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }

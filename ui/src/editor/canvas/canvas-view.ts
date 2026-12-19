@@ -180,6 +180,13 @@ export class CanvasView {
     this.notify();
   }
 
+  /** Fits the listed components, or the whole circuit, between the controls floating over the view. */
+  fit(ids?: readonly string[]) {
+    const viewport = this.viewport;
+    if (!viewport || !this.renderer) return;
+    this.restore(fitFraming(this.renderer.contentBounds(ids), measure(viewport), this.covered));
+  }
+
   zoom(scale: number, anchor?: Point) {
     const { width, height } = this.box;
     const at = anchor ?? { x: width / 2, y: height / 2 };

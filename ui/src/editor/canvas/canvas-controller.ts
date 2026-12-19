@@ -1,7 +1,9 @@
 import type { CanvasView } from "./canvas-view";
+import { bundleAnchor } from "../model/clipboard";
 import type { Follow } from "../model/command-queue";
-import type { EditorModel, Selection } from "../model/editor-model";
-import { pinLocation, pinNear, placementCenter, placementOrigin, type Point } from "../model/layout";
+import type { EditorModel, EditorState } from "../model/editor-model";
+import { componentsInBox, pinLocation, pinNear, placementCenter, placementOrigin, type Point } from "../model/layout";
+import { selectedComponents, type Selection } from "../model/selection";
 import type { CanvasHit, CircuitRenderer } from "../renderer/circuit-renderer";
 import { TouchGestures } from "./touch-gestures";
 
@@ -10,6 +12,12 @@ const DRAG_THRESHOLD = 4;
 
 /** A finger is broad, so a touch this many pixels from a pin still reaches it: a 44 px target. */
 const TOUCH_REACH = 22;
+
+/** How long a finger rests on empty canvas before it draws a selection box instead of panning. */
+const HOLD_MS = 430;
+
+/** How many grid steps an arrow key moves the selection with Shift held. */
+const LARGE_STEPS = 4;
 
 const arrowSteps: Record<string, Point> = {
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -27,6 +35,21 @@ interface Press {
   pressedAt: Point;
   dragging: boolean;
 }
+
+/**
+ * A press on empty canvas, which draws a selection box once it becomes a drag. `initial` holds the components a
+ * Shift-drag adds to, and `before` the selection to put back if a pinch takes the finger.
+ */
+interface BoxPress extends Press {
+  start: Point;
+  initial: readonly string[];
+  before: Selection | undefined;
+  /** The components the box last chose, so moving within the same ones selects nothing new. */
+  chosen?: string;
+}
+
+/** Whether copied components or a part wait on the pointer to be placed. */
+const waitsToPlace = ({ interaction }: EditorState) => interaction.kind === "placing" || interaction.kind === "pasting";
 
 const pinOf = (hit: CanvasHit) => (hit.kind === "pin" ? hit.pin : undefined);
 
@@ -53,7 +76,14 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
    * A press on a component's body or switch, which moves the component once it becomes a drag. `follow` reaches the
    * component if a name still being typed when the press began gives it a new ID.
    */
-  let componentPress: (Press & { id: string; follow: Follow; origin: Point; offset: Point; onSwitch: boolean }) | undefined;
+  let componentPress: (Press & {
+    id: string; follow: Follow; origin: Point; offset: Point; onSwitch: boolean;
+    /** Set for a Shift-press on an unselected component, which a drag adds to the selection before moving it. */
+    adds: boolean;
+  }) | undefined;
+  let boxPress: BoxPress | undefined;
+  /** A finger resting on empty canvas, which becomes a selection box unless it moves first. */
+  let hold: ReturnType<typeof setTimeout> | undefined;
   /** A press on a pin that started a wire. A drag drops the wire on release. A click leaves it on the pointer. */
   let wirePress: Press | undefined;
   let pan: { pointer: number; last: Point } | undefined;
@@ -90,6 +120,48 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     componentPress = undefined;
   }
 
+  /** Draws the selection box to a canvas point and selects what it touches, with any components it adds to. */
+  function drawBox(press: BoxPress, to: Point) {
+    const { start } = press;
+    const box = { x: Math.min(start.x, to.x), y: Math.min(start.y, to.y), width: Math.abs(to.x - start.x), height: Math.abs(to.y - start.y) };
+    renderer.showSelectionBox(box);
+    const { draft, definitions } = model.getState();
+    const ids = [...press.initial, ...componentsInBox(draft, definitions, box)];
+    const chosen = ids.join("\n");
+    if (chosen === press.chosen) return;
+    press.chosen = chosen;
+    model.selectComponents(ids);
+  }
+
+  function endBox() {
+    if (!boxPress) return;
+    // A box drawn is not also a click that clears the selection.
+    if (boxPress.dragging) clickHandled = true;
+    if (root.hasPointerCapture(boxPress.pointer)) root.releasePointerCapture(boxPress.pointer);
+    boxPress = undefined;
+    renderer.showSelectionBox(undefined);
+  }
+
+  function cancelHold() {
+    clearTimeout(hold);
+    hold = undefined;
+  }
+
+  /** A finger held still on empty canvas draws a selection box. Moving first pans instead. */
+  function holdForBox(event: PointerEvent) {
+    cancelHold();
+    const pointer = event.pointerId;
+    const pressedAt = screen(event);
+    const start = at(event);
+    hold = setTimeout(() => {
+      hold = undefined;
+      if (!touches.claim(pointer)) return;
+      void model.settleRename();
+      boxPress = { pointer, pressedAt, dragging: true, start, initial: [], before: model.getState().selection };
+      drawBox(boxPress, start);
+    }, HOLD_MS);
+  }
+
   /** A second finger turns the first finger's press into a pinch, so whatever that press started is undone. */
   function cancelPress() {
     if (componentPress) {
@@ -104,6 +176,13 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       wirePress = undefined;
       model.backOut();
     }
+    cancelHold();
+    if (boxPress) {
+      const { before } = boxPress;
+      boxPress.dragging = false;
+      endBox();
+      model.select(before);
+    }
   }
 
   /**
@@ -112,21 +191,31 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
    * the view took the finger.
    */
   function viewTakesTouch(event: PointerEvent, hit: CanvasHit) {
-    const placing = model.getState().interaction.kind === "placing";
-    const onCanvas = camera.pans() || placing || hit.kind === "canvas";
+    const state = model.getState();
+    const onCanvas = camera.pans() || waitsToPlace(state) || hit.kind === "canvas";
     const role = touches.press(event.pointerId, screen(event), onCanvas ? "canvas" : "circuit");
     if (role === "editor") return false;
     if (role === "pinch") cancelPress();
+    else if (hit.kind === "canvas" && !camera.pans() && (state.interaction.kind === "idle" || state.interaction.kind === "renaming")) {
+      holdForBox(event);
+    }
     return true;
   }
 
-  /** Enter or Space on the canvas: places the preview, works a pin or a switch, or selects what has focus. */
-  function activate(hit: CanvasHit) {
+  /**
+   * Enter or Space on the canvas: places the preview, works a pin or a switch, or selects what has focus. With
+   * `again`, the same part or copy waits to be placed once more.
+   */
+  function activate(hit: CanvasHit, again = false) {
     const { interaction } = model.getState();
     if (interaction.kind === "placing") {
       const center = pointerOnCanvas ? placementCenter(renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y)) : interaction.at;
       camera.reveal(center);
-      void model.placePreview(center);
+      void model.placePreview(center, again);
+    } else if (interaction.kind === "pasting") {
+      const center = pointerOnCanvas ? renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y) : interaction.at;
+      camera.reveal(center);
+      void model.placePaste(center, again);
     } else if (hit.kind === "pin") void model.activatePin(hit.pin);
     else if (hit.kind === "component" && hit.area === "switch") void model.toggleInput(hit.id);
     else model.select(selectionOf(hit));
@@ -134,9 +223,10 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
 
   function followPointer() {
     const { interaction } = model.getState();
-    if (interaction.kind !== "placing" || !pointerOnCanvas) return;
+    if (!pointerOnCanvas) return;
     const at = renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y);
-    renderer.movePreview(placementOrigin(interaction.part.type, at));
+    if (interaction.kind === "placing") renderer.movePreview(placementOrigin(interaction.part.type, at));
+    else if (interaction.kind === "pasting") renderer.movePreview(bundleAnchor(interaction.bundle, at));
   }
   const unsubscribe = camera.subscribe(followPointer);
 
@@ -157,7 +247,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         return;
       }
       if (event.button !== 0) return;
-      if (model.getState().interaction.kind === "placing") {
+      if (waitsToPlace(model.getState())) {
         event.preventDefault();
         return;
       }
@@ -178,12 +268,23 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         void model.startWiring(hit.pin, "pointer");
         return;
       }
+      if (hit.kind === "canvas") {
+        const { selection } = model.getState();
+        boxPress = {
+          pointer: event.pointerId, pressedAt: screen(event), dragging: false, start: point,
+          initial: event.shiftKey ? selectedComponents(selection) : [], before: selection,
+        };
+        root.setPointerCapture(event.pointerId);
+        return;
+      }
       if (hit.kind !== "component" || hit.area === "other") return;
-      const origin = model.getState().draft.positions.get(hit.id);
+      const { draft, selection } = model.getState();
+      const origin = draft.positions.get(hit.id);
       if (!origin) return;
       componentPress = {
         pointer: event.pointerId, pressedAt: screen(event), dragging: false, id: hit.id, follow: model.followRenames(),
         origin, offset: { x: point.x - origin.x, y: point.y - origin.y }, onSwitch: hit.area === "switch",
+        adds: event.shiftKey && !selectedComponents(selection).includes(hit.id),
       };
       // Capturing on the pressed element keeps the following click and dblclick aimed at the component.
       (event.target as Element).setPointerCapture(event.pointerId);
@@ -202,8 +303,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         pan.last = pointerOnCanvas;
         return;
       }
-      if (model.getState().interaction.kind === "placing") return followPointer();
+      if (waitsToPlace(model.getState())) return followPointer();
       const point = at(event);
+      if (boxPress?.pointer === event.pointerId) {
+        if (travel(boxPress, screen(event))) drawBox(boxPress, point);
+        return;
+      }
       if (wirePress?.pointer === event.pointerId) {
         travel(wirePress, screen(event));
         model.aimWiring(point, pinUnder(event));
@@ -217,21 +322,33 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       }
       if (componentPress?.pointer !== event.pointerId || !travel(componentPress, screen(event))) return;
       const { id, follow, offset } = componentPress;
+      if (componentPress.adds) {
+        // A Shift-drag on an unselected component adds it, then moves the whole selection.
+        componentPress.adds = false;
+        model.toggleSelected(follow(id));
+      }
       model.dragComponent(follow(id), { x: point.x - offset.x, y: point.y - offset.y });
     },
     pointerup(event) {
       if (event.pointerType === "touch") {
+        cancelHold();
         const handled = touches.handles(event.pointerId);
         // A pan or pinch is not also a tap.
         if (touches.release(event.pointerId)) clickHandled = true;
         if (handled) return;
       }
+      if (boxPress?.pointer === event.pointerId) {
+        endBox();
+        return;
+      }
       if (componentPress?.pointer === event.pointerId) {
         const { onSwitch, dragging, id, follow } = componentPress;
-        if (onSwitch) {
+        // A drag already selected what it moved, so the click that follows selects nothing else.
+        if (dragging) clickHandled = true;
+        else if (onSwitch && !event.shiftKey) {
           // A press that stays put on the switch toggles the input and leaves the selection alone.
           clickHandled = true;
-          if (!dragging) void model.toggleInput(follow(id));
+          void model.toggleInput(follow(id));
         }
         endComponentPress();
         return;
@@ -244,9 +361,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       if (dragging) void model.finishWiring(pinUnder(event), at(event));
     },
     pointercancel(event) {
+      cancelHold();
       touches.release(event.pointerId);
+      if (boxPress?.pointer === event.pointerId) endBox();
     },
     lostpointercapture(event) {
+      if (boxPress?.pointer === event.pointerId) endBox();
       if (pan?.pointer === event.pointerId) {
         pan = undefined;
         root.removeAttribute("data-panning");
@@ -260,13 +380,23 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       if (clickHandled) return;
       const { interaction } = model.getState();
       if (interaction.kind === "placing") {
+        // Shift-click places the part and keeps the same part waiting for another.
         const center = placementCenter(at(event));
         camera.reveal(center);
-        void model.placePreview(center);
+        void model.placePreview(center, event.shiftKey);
+      } else if (interaction.kind === "pasting") {
+        const center = at(event);
+        camera.reveal(center);
+        void model.placePaste(center, event.shiftKey);
       } else if (interaction.kind === "wiring") {
         // A mouse press ends a waiting wire. A finger on empty canvas may pan instead, so its tap ends the wire here.
         void model.finishWiring(undefined, at(event));
-      } else model.select(selectionOf(renderer.hitAt(event)));
+      } else {
+        const hit = renderer.hitAt(event);
+        // Shift-click adds a component to the selection or takes it out, and leaves the rest of the selection alone.
+        if (!event.shiftKey) model.select(selectionOf(hit));
+        else if (hit.kind === "component") model.toggleSelected(hit.id);
+      }
     },
     dblclick(event) {
       if (camera.pans()) return;
@@ -277,6 +407,8 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     },
     contextmenu(event) {
       event.preventDefault();
+      // A finger held for a selection box is not also asking for the picker.
+      if (boxPress || hold) return;
       const hit = renderer.hitAt(event);
       if (hit.kind === "canvas") model.openPicker(at(event));
       else model.select(selectionOf(hit));
@@ -290,20 +422,27 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         if (!event.repeat) spacePress = hit;
       } else if (event.key === "Enter") {
         event.preventDefault();
-        activate(hit);
+        activate(hit, event.shiftKey);
       } else if ((event.key === "t" || event.key === "T") && !modified && hit.kind === "component" && hit.area === "switch") {
         event.preventDefault();
         void model.toggleInput(hit.id);
-      } else if (hit.kind === "component" && hit.area === "body" && Object.hasOwn(arrowSteps, event.key)) {
+      } else if (Object.hasOwn(arrowSteps, event.key) && !modified) {
+        // Arrows move the focused component, or the selection it belongs to. Shift moves further.
+        const scale = event.shiftKey ? LARGE_STEPS : 1;
+        const steps = { x: arrowSteps[event.key].x * scale, y: arrowSteps[event.key].y * scale };
+        const selected = selectedComponents(model.getState().selection);
+        const focused = hit.kind === "component" && hit.area === "body" ? hit.id : undefined;
+        if (focused !== undefined && !selected.includes(focused)) model.nudgeComponent(focused, steps);
+        else if (focused !== undefined || (hit.kind === "canvas" && selected.length > 0)) model.nudgeSelection(steps);
+        else return;
         event.preventDefault();
-        model.nudgeComponent(hit.id, arrowSteps[event.key]);
       }
     },
     keyup(event) {
       if (event.key !== " " || !spacePress) return;
       const hit = spacePress;
       spacePress = undefined;
-      activate(hit);
+      activate(hit, event.shiftKey);
     },
     focusin(event) {
       // Keyboard wiring previews the wire to whichever pin has focus.
@@ -319,6 +458,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   return {
     pointer: () => pointerOnCanvas && renderer.toCanvas(pointerOnCanvas.x, pointerOnCanvas.y),
     dispose() {
+      cancelHold();
       unsubscribe();
       for (const [type, listener] of Object.entries(listeners)) root.removeEventListener(type, listener as EventListener);
     },

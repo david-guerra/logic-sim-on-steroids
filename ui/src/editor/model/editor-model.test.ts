@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
 import type { CircuitEngine } from "../engine/circuit-engine";
 import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
-import { canResetSimulation, createEditorModel, statusText, type EditorModel } from "./editor-model";
+import { canResetSimulation, createEditorModel, GRID_STEP, statusText, type EditorModel } from "./editor-model";
+import { componentsInBox } from "./layout";
 import type { Definitions } from "./subcircuit-pins";
 
 let model: EditorModel;
@@ -1139,4 +1140,337 @@ test("changing a bus initial value keeps the running simulation until reset", as
   await model.resetSimulation();
   expect(model.signalOf("A")).toBe("0111");
   expect(model.signalOf("clock")).toBe(0);
+});
+
+describe("selecting several components", () => {
+  const selection = () => model.getState().selection;
+
+  test("Shift-click adds and removes components, and the last one left is a single selection", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["A", "B"]);
+    expect(selection()).toEqual({ kind: "components", ids: ["A", "B"] });
+    expect(statusText(model.getState())).toBe("2 components selected.");
+
+    model.toggleSelected("xor");
+    expect(selection()).toEqual({ kind: "components", ids: ["A", "B", "xor"] });
+    model.toggleSelected("A");
+    model.toggleSelected("B");
+    expect(selection()).toEqual({ kind: "component", id: "xor" });
+    model.toggleSelected("xor");
+    expect(selection()).toBeUndefined();
+  });
+
+  test("select all chooses every component in netlist order, even from a selected wire", async () => {
+    await buildHalfAdder();
+    model.select({ kind: "wire", wire: model.getState().draft.netlist.wires[0] });
+    model.selectAll();
+    expect(selection()).toEqual({ kind: "components", ids: ["A", "B", "xor", "and", "Sum", "Carry"] });
+  });
+
+  test("a box takes the components whose footprints it touches", async () => {
+    await buildHalfAdder();
+    const { draft, definitions } = model.getState();
+    expect(componentsInBox(draft, definitions, { x: 40, y: 150, width: 60, height: 200 })).toEqual(["A", "B"]);
+    expect(componentsInBox(draft, definitions, { x: 200, y: 0, width: 10, height: 600 })).toEqual([]);
+  });
+
+  test("undoing a placement drops it from the selection", async () => {
+    await place("INPUT", undefined, 120, 165);
+    await place("OUTPUT", "Y", 420, 165);
+    model.selectComponents(["A", "Y"]);
+    await model.undo();
+    expect(selection()).toEqual({ kind: "component", id: "A" });
+  });
+});
+
+describe("moving a selection", () => {
+  const positionOf = (id: string) => model.getState().draft.positions.get(id)!;
+
+  test("dragging a selected component moves the whole selection as one undo step", async () => {
+    await buildHalfAdder();
+    const before = { A: positionOf("A"), B: positionOf("B"), xor: positionOf("xor") };
+    model.selectComponents(["A", "xor"]);
+
+    model.dragComponent("xor", { x: before.xor.x + 12, y: before.xor.y + 6 });
+    model.dragComponent("xor", { x: before.xor.x + 24, y: before.xor.y + 12 });
+    model.dropComponent();
+    expect(positionOf("A")).toEqual({ x: before.A.x + 24, y: before.A.y + 12 });
+    expect(positionOf("xor")).toEqual({ x: before.xor.x + 24, y: before.xor.y + 12 });
+    expect(positionOf("B")).toEqual(before.B);
+    expect(model.getState().selection).toEqual({ kind: "components", ids: ["A", "xor"] });
+
+    await model.undo();
+    expect([positionOf("A"), positionOf("xor")]).toEqual([before.A, before.xor]);
+    await model.redo();
+    expect(positionOf("A")).toEqual({ x: before.A.x + 24, y: before.A.y + 12 });
+  });
+
+  test("dragging a component outside the selection selects and moves only that component", async () => {
+    await buildHalfAdder();
+    const a = positionOf("A");
+    const sum = positionOf("Sum");
+    model.selectComponents(["A", "xor"]);
+
+    model.dragComponent("Sum", { x: sum.x, y: sum.y + 36 });
+    model.dropComponent();
+    expect(model.getState().selection).toEqual({ kind: "component", id: "Sum" });
+    expect(positionOf("Sum")).toEqual({ x: sum.x, y: sum.y + 36 });
+    expect(positionOf("A")).toEqual(a);
+  });
+
+  test("a selection dragged against the edge stops there and keeps its shape", async () => {
+    await buildHalfAdder();
+    const a = positionOf("A");
+    const xor = positionOf("xor");
+    model.selectComponents(["A", "xor"]);
+
+    model.dragComponent("xor", { x: xor.x - 500, y: xor.y });
+    model.dropComponent();
+    expect(positionOf("A")).toEqual({ x: 12, y: a.y });
+    expect(positionOf("xor")).toEqual({ x: 12 + xor.x - a.x, y: xor.y });
+  });
+
+  test("arrow keys move the selection by grid steps, one undo step each", async () => {
+    await buildHalfAdder();
+    const a = positionOf("A");
+    const b = positionOf("B");
+    model.selectComponents(["A", "B"]);
+
+    model.nudgeSelection({ x: 1, y: 0 });
+    model.nudgeSelection({ x: 0, y: 4 });
+    expect(positionOf("A")).toEqual({ x: a.x + GRID_STEP, y: a.y + 4 * GRID_STEP });
+    expect(positionOf("B")).toEqual({ x: b.x + GRID_STEP, y: b.y + 4 * GRID_STEP });
+
+    await model.undo();
+    expect(positionOf("B")).toEqual({ x: b.x + GRID_STEP, y: b.y });
+    await model.undo();
+    expect([positionOf("A"), positionOf("B")]).toEqual([a, b]);
+  });
+});
+
+describe("removing a selection", () => {
+  test("Delete removes every selected component and its wires in one undo step", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["xor", "and"]);
+    await model.removeSelection();
+
+    const { draft, selection } = model.getState();
+    expect(draft.netlist.components.map(({ id }) => id)).toEqual(["A", "B", "Sum", "Carry"]);
+    expect(draft.netlist.wires).toEqual([]);
+    expect(selection).toBeUndefined();
+    expect(outputs()).toEqual(["X", "X"]);
+
+    await model.undo();
+    expect(model.getState().draft.netlist.wires).toHaveLength(6);
+    expect(outputs()).toEqual([0, 0]);
+  });
+
+  test("removing every component leaves an empty canvas", async () => {
+    await buildHalfAdder();
+    model.selectAll();
+    await model.removeSelection();
+    expect(model.getState().draft.netlist).toEqual({ components: [], wires: [] });
+  });
+});
+
+describe("copy, cut, paste and duplicate", () => {
+  const ids = () => model.getState().draft.netlist.components.map(({ id }) => id);
+  const positionOf = (id: string) => model.getState().draft.positions.get(id)!;
+
+  test("a paste takes fresh IDs, keeps only the wires inside the copy, and lands as one undo step", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["xor", "Sum", "A", "B"]);
+    model.copySelection();
+    expect(model.getState().announcement).toBe("Copied 4 components.");
+
+    model.paste({ x: 400, y: 500 });
+    expect(model.getState().interaction).toMatchObject({ kind: "pasting", at: { x: 400, y: 500 } });
+    expect(statusText(model.getState())).toBe("Click or tap to place 4 components. Press Esc to cancel.");
+    await model.placePaste({ x: 400, y: 600 });
+
+    const { draft, selection, interaction } = model.getState();
+    expect(ids()).toEqual(["A", "B", "xor", "and", "Sum", "Carry", "A2", "B2", "xor2", "Sum2"]);
+    expect(draft.netlist.wires.slice(6)).toEqual([
+      link("A2", "out", "xor2", "a"), link("B2", "out", "xor2", "b"), link("xor2", "out", "Sum2", "in"),
+    ]);
+    // The copy keeps its shape, centered where it was placed.
+    expect([positionOf("A2"), positionOf("B2"), positionOf("xor2"), positionOf("Sum2")]).toEqual([
+      { x: 116, y: 516 }, { x: 116, y: 681 }, { x: 346, y: 516 }, { x: 576, y: 516 },
+    ]);
+    expect(interaction.kind).toBe("idle");
+    expect(selection).toEqual({ kind: "components", ids: ["A2", "B2", "xor2", "Sum2"] });
+    await model.toggleInput("A2");
+    expect(model.signalOf("Sum2")).toBe(1);
+
+    await model.undo();
+    expect(ids()).toEqual(["A", "B", "xor", "and", "Sum", "Carry"]);
+  });
+
+  test("Shift-click keeps pasting copies until Esc, each its own undo step", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["xor"]);
+    model.copySelection();
+    expect(model.getState().announcement).toBe("Copied 1 component.");
+
+    model.paste({ x: 300, y: 500 });
+    await model.placePaste({ x: 300, y: 500 }, true);
+    await model.placePaste({ x: 300, y: 620 }, true);
+    expect(model.getState().interaction.kind).toBe("pasting");
+    model.backOut();
+    expect(model.getState().interaction.kind).toBe("idle");
+    expect(ids().slice(6)).toEqual(["xor2", "xor3"]);
+
+    await model.undo();
+    expect(ids().slice(6)).toEqual(["xor2"]);
+  });
+
+  test("cut removes the selection in one step, and paste brings it back with its own IDs", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["and", "Carry"]);
+    await model.cutSelection();
+    expect(ids()).toEqual(["A", "B", "xor", "Sum"]);
+    expect(model.getState().announcement).toBe("Cut 2 components.");
+
+    model.paste({ x: 400, y: 330 });
+    await model.placePaste({ x: 400, y: 330 });
+    expect(ids()).toEqual(["A", "B", "xor", "Sum", "and", "Carry"]);
+    expect(model.getState().draft.netlist.wires.at(-1)).toEqual(link("and", "out", "Carry", "in"));
+
+    await model.undo();
+    await model.undo();
+    expect(ids()).toEqual(["A", "B", "xor", "and", "Sum", "Carry"]);
+    expect(model.getState().draft.netlist.wires).toHaveLength(6);
+  });
+
+  test("duplicate pastes the selection and leaves the clipboard as it was", async () => {
+    await buildHalfAdder();
+    model.selectComponents(["A"]);
+    model.copySelection();
+    model.selectComponents(["xor", "and"]);
+    model.duplicateSelection({ x: 300, y: 600 });
+    await model.placePaste({ x: 300, y: 600 });
+    expect(ids().slice(6)).toEqual(["xor2", "and2"]);
+
+    model.paste({ x: 300, y: 700 });
+    await model.placePaste({ x: 300, y: 700 });
+    expect(ids().slice(8)).toEqual(["A2"]);
+  });
+
+  test("paste with nothing copied says how to start", () => {
+    model.paste({ x: 0, y: 0 });
+    expect(model.getState().interaction.kind).toBe("idle");
+    expect(model.getState().announcement).toBe("Copy components first, then paste them.");
+  });
+
+  test("the engine checks a paste, and a rejected paste leaves the circuit as it was", async () => {
+    const components = Array.from({ length: 200 }, (_, index) => ({ id: `out${index}`, type: "OUTPUT" as const }));
+    await model.openDraft({
+      netlist: { components, wires: [] }, positions: new Map(components.map(({ id }, index) => [id, { x: 12 + 2 * index, y: 48 }])),
+    });
+    model.selectAll();
+    model.duplicateSelection({ x: 400, y: 400 });
+    await model.placePaste({ x: 400, y: 400 });
+
+    expect(ids()).toHaveLength(200);
+    expect(model.getState().notice?.message).toMatch(/1–256 components/);
+    expect(model.getState().canUndo).toBe(false);
+  });
+
+  test("a copied placement brings its saved circuit into another draft, but not into that saved circuit", async () => {
+    await openLinkedParent();
+    model.selectComponents(["placement"]);
+    model.copySelection();
+
+    await model.openDraft({ netlist: { components: [], wires: [] }, positions: new Map() }, { definitions: {}, rootId: "other" });
+    model.paste({ x: 300, y: 200 });
+    await model.placePaste({ x: 300, y: 200 });
+    expect(ids()).toEqual(["placement"]);
+    expect(model.getState().definitions.child?.name).toBe("Signal driver");
+
+    await model.openDraft({ netlist: child, positions: new Map(child.components.map(({ id }, index) => [id, { x: 100 + 150 * index, y: 120 }])) },
+      { definitions: {}, rootId: "child" });
+    model.paste({ x: 300, y: 300 });
+    await model.placePaste({ x: 300, y: 300 });
+    expect(ids()).toEqual(["in", "invert", "out"]);
+    expect(model.getState().notice?.message).toMatch(/recursive/);
+  });
+});
+
+describe("placing the same part again", () => {
+  test("Shift-click places the part and keeps the same part and width waiting, without naming it", async () => {
+    await model.placeBus("INPUT", 4, { x: 200, y: 160 });
+    await model.placePreview({ x: 200, y: 160 }, true);
+    expect(model.getState().interaction).toMatchObject({
+      kind: "placing", part: { id: "B", type: "INPUT", width: 4, initial: "0000" },
+    });
+    await model.placePreview({ x: 200, y: 280 }, true);
+    await model.placePreview({ x: 200, y: 400 });
+    expect(model.getState().interaction).toMatchObject({ kind: "renaming", id: "C" });
+    await model.commitRename();
+
+    const { draft } = model.getState();
+    expect(draft.netlist.components).toEqual(["A", "B", "C"].map((id) => ({ id, type: "INPUT", width: 4, initial: "0000" })));
+    expect(draft.positions.get("B")).toEqual({ x: 146, y: 280 });
+    await model.undo();
+    expect(model.getState().draft.netlist.components).toHaveLength(2);
+  });
+});
+
+describe("arranging a selection", () => {
+  const positionOf = (id: string) => model.getState().draft.positions.get(id)!;
+  const steps = async () => {
+    let count = 0;
+    while (model.getState().canUndo) {
+      await model.undo();
+      count++;
+    }
+    return count;
+  };
+
+  async function scatter() {
+    await place("NOT", "first", 120, 150);
+    await place("NOT", "second", 400, 200);
+    await place("NOT", "third", 520, 260);
+    model.selectComponents(["first", "second", "third"]);
+  }
+
+  test("align in a row lines up the first pin rows halfway between the outermost, as one undo step", async () => {
+    await scatter();
+    model.arrangeSelection("row");
+    expect([positionOf("first"), positionOf("second"), positionOf("third")])
+      .toEqual([{ x: 66, y: 205 }, { x: 346, y: 205 }, { x: 466, y: 205 }]);
+    await model.undo();
+    expect(positionOf("second")).toEqual({ x: 346, y: 200 });
+    expect(await steps()).toBe(3);
+  });
+
+  test("align in a column spreads components that would overlap, in their order, with space between", async () => {
+    await scatter();
+    model.arrangeSelection("column");
+    expect([positionOf("first"), positionOf("second"), positionOf("third")])
+      .toEqual([{ x: 266, y: 93 }, { x: 266, y: 205 }, { x: 266, y: 317 }]);
+  });
+
+  test("align in a row spreads stacked components side by side", async () => {
+    await place("NOT", "top", 200, 150);
+    await place("NOT", "bottom", 200, 300);
+    model.selectComponents(["top", "bottom"]);
+    model.arrangeSelection("row");
+    expect([positionOf("top"), positionOf("bottom")]).toEqual([{ x: 68, y: 225 }, { x: 224, y: 225 }]);
+  });
+
+  test("space evenly keeps the outermost components and evens the gaps along the longer side", async () => {
+    await scatter();
+    model.arrangeSelection("spread");
+    expect([positionOf("first"), positionOf("second"), positionOf("third")])
+      .toEqual([{ x: 66, y: 150 }, { x: 266, y: 200 }, { x: 466, y: 260 }]);
+  });
+
+  test("space evenly needs three components", async () => {
+    await scatter();
+    model.selectComponents(["first", "second"]);
+    model.arrangeSelection("spread");
+    expect(positionOf("second")).toEqual({ x: 346, y: 200 });
+    expect(await steps()).toBe(3);
+  });
 });

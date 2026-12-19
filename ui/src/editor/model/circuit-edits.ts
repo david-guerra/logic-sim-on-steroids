@@ -55,17 +55,21 @@ export function renameComponent({ netlist, positions }: Draft, from: string, to:
   };
 }
 
-/** Removes a component together with the wires attached to it. */
-export function removeComponent({ netlist, positions }: Draft, id: string): Draft {
-  const nextPositions = new Map(positions);
-  nextPositions.delete(id);
+/** Removes several components together with every wire attached to any of them. */
+export function removeComponents({ netlist, positions }: Draft, ids: Iterable<string>): Draft {
+  const gone = new Set(ids);
   return {
     netlist: {
-      components: netlist.components.filter((part) => part.id !== id),
-      wires: netlist.wires.filter(({ from, to }) => from.component !== id && to.component !== id),
+      components: netlist.components.filter((part) => !gone.has(part.id)),
+      wires: netlist.wires.filter(({ from, to }) => !gone.has(from.component) && !gone.has(to.component)),
     },
-    positions: nextPositions,
+    positions: new Map([...positions].filter(([id]) => !gone.has(id))),
   };
+}
+
+/** Puts components at new positions, keeping the netlist. */
+export function moveComponents(draft: Draft, moves: ReadonlyMap<string, Point>): Draft {
+  return { ...draft, positions: new Map([...draft.positions, ...moves]) };
 }
 
 export function connect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {

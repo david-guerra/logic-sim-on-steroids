@@ -24,6 +24,10 @@ const paths = {
   chip: "M5 5h14v14H5zM2 9h3M2 15h3M19 9h3M19 15h3M9 2v3M15 2v3M9 19v3M15 19v3",
   check: "m4 12 5 5L20 6",
   link: "M9 15l6-6M11 6l2-2a5 5 0 0 1 7 7l-2 2M6 11l-2 2a5 5 0 0 0 7 7l2-2",
+  alignRow: "M2 12h20M6 5v14h4V5zM14 8v8h4V8z",
+  alignColumn: "M12 2v20M5 6h14v4H5zM8 14h8v4H8z",
+  spaceEvenly: "M3 4v16M21 4v16M8 7v10M16 7v10M3 12h18",
+  duplicate: "M9 8h11v12H9zM5 16H3V3h12v2",
 };
 
 export function WorkspaceIcon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {

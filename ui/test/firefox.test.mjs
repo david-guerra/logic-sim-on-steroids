@@ -767,6 +767,10 @@ async function openPhoneEditor(t, { theme, example = true } = {}) {
   };
   const swipe = (from, to) => driver.actions()
     .insert(finger, finger.move(at(from)), finger.press(), finger.move({ ...at(to), duration: 250 }), finger.release()).perform();
+  // A finger rests on the glass before it moves, as a press and hold does.
+  const holdAndDrag = (from, to) => driver.actions()
+    .insert(finger, finger.move(at(from)), finger.press(), { type: "pause", duration: 700 }, finger.move({ ...at(to), duration: 300 }),
+      finger.release()).perform();
   // Both fingers land together, then move at the same time.
   const twoFingers = ([fingerFrom, fingerTo], [thumbFrom, thumbTo]) => driver.actions()
     .insert(finger, finger.move(at(fingerFrom)), finger.press(), finger.move({ ...at(fingerTo), duration: 300 }), finger.release())
@@ -783,7 +787,7 @@ async function openPhoneEditor(t, { theme, example = true } = {}) {
     await driver.switchTo().frame(frame);
     await driver.wait(() => driver.executeScript("return innerWidth === arguments[0] && innerHeight === arguments[1]", width, height), 2000);
   }
-  return { driver, frame, find, findAll, centerOf, distance, tap, swipe, twoFingers, resize, handle, value, zoom, canUndo };
+  return { driver, frame, find, findAll, centerOf, distance, tap, swipe, holdAndDrag, twoFingers, resize, handle, value, zoom, canUndo };
 }
 
 test("Firefox pans with one finger and pinches with two at phone width without editing the circuit", { timeout: 45_000 }, async (t) => {
@@ -1587,7 +1591,7 @@ test("the keyboard places, wires, toggles, renames, and removes", { timeout: 90_
   await type("?");
   assert.ok(await (await find("#shortcuts")).isDisplayed(), "? lists the shortcuts");
   await type(Key.ESCAPE);
-  assert.equal(await (await find("#shortcuts")).isDisplayed(), false);
+  await driver.wait(async () => !await (await find("#shortcuts")).isDisplayed(), 2000, "Esc closes the shortcuts");
 });
 
 test("undo and redo reverse circuit edits from the keyboard and the top bar", { timeout: 90_000 }, async (t) => {
@@ -1617,7 +1621,7 @@ test("undo and redo reverse circuit edits from the keyboard and the top bar", { 
   assert.equal(await (await find('button[title^="Redo"]')).isEnabled(), false, "nothing is left to redo");
 
   await driver.actions().sendKeys("?").perform();
-  assert.match(await (await find("#shortcuts")).getText(), /Undo the last change[\s\S]*Redo the change/);
+  assert.match(await (await find("#shortcuts")).getText(), /Undo \/ redo/);
 });
 
 test("Firefox builds, corrects, and simulates a half adder on the canvas", { timeout: 90_000 }, async (t) => {
@@ -4000,4 +4004,242 @@ test("Firefox measures dense-sheet playback", { skip: !measurement, timeout: 120
       assert.ok(p95 <= limit, `${interaction} p95 ${p95.toFixed(1)} ms exceeds ${limit} ms`);
     }
   }
+});
+
+/** The components whose handles show them selected, in drawing order. */
+const selectedParts = (driver) => driver.executeScript(`
+  return [...document.querySelectorAll('.component-handle[aria-pressed="true"]')].map((handle) => handle.closest('[data-component]').dataset.component);
+`);
+/** The IDs drawn on the canvas, in netlist order. */
+const drawnParts = (driver) => driver.executeScript("return [...document.querySelectorAll('.editor-symbols > [data-component]')].map((group) => group.dataset.component)");
+/** A component's origin from its transform. */
+const originOf = async (find, id) => (await (await find(`[data-component="${id}"]`)).getAttribute("transform")).match(/-?[\d.]+/g).map(Number);
+const shiftClick = (driver, element, offset = {}) =>
+  driver.actions().keyDown(Key.SHIFT).move({ origin: element, ...offset }).click().keyUp(Key.SHIFT).perform();
+const emptyAt = (driver, { x, y }) => driver.executeScript("return document.elementFromPoint(arguments[0], arguments[1]).id === 'circuit'", x, y);
+
+test("Firefox selects parts by box, Shift-click and select all, and moves them together", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, point, chord, type, centerOf, value } = await openEditor(t, { example: true });
+  const handle = (id) => find(`[data-component="${id}"] .component-handle`);
+  const eventually = (check, message) => driver.wait(check, 2_000, message);
+
+  // From the gap below B, between the inputs and the gates, up into A's label.
+  const [ax, ay] = await originOf(find, "A");
+  const [, by] = await originOf(find, "B");
+  const start = await point(ax + 150, by + 60);
+  const end = await point(ax + 10, ay - 40);
+  assert.equal(await emptyAt(driver, start), true, "the box starts on empty canvas");
+  await driver.actions().move(start).press().move({ ...end, duration: 250 }).release().perform();
+  assert.deepEqual(await selectedParts(driver), ["A", "B"], "a box selects the parts it touches");
+  assert.equal(await (await find("#selection-count")).getText(), "2 selected");
+  assert.equal(await (await find("#status")).getText(), "2 components selected.");
+  assert.equal((await findAll(".selection-box")).length, 0, "the box goes once released");
+
+  await shiftClick(driver, await handle("XOR"));
+  assert.deepEqual(await selectedParts(driver), ["A", "B", "XOR"], "Shift-click adds a part");
+  await shiftClick(driver, await find('[data-component="A"] .switch-track'));
+  assert.deepEqual(await selectedParts(driver), ["B", "XOR"], "Shift-click on a switch takes the input out of the selection");
+  assert.equal(await value("A"), "0", "and leaves the input's value alone");
+
+  const before = { A: await originOf(find, "A"), B: await originOf(find, "B"), XOR: await originOf(find, "XOR") };
+  const from = await centerOf(await handle("XOR"));
+  await driver.actions().move(from).press().move({ x: from.x + 48, y: from.y + 96, duration: 250 }).release().perform();
+  const moved = { B: await originOf(find, "B"), XOR: await originOf(find, "XOR") };
+  const offset = (a, b) => [b[0] - a[0], b[1] - a[1]];
+  assert.notDeepEqual(offset(before.XOR, moved.XOR), [0, 0]);
+  assert.deepEqual(offset(before.B, moved.B), offset(before.XOR, moved.XOR), "dragging one selected part moves the selection");
+  assert.deepEqual(await originOf(find, "A"), before.A);
+  assert.deepEqual(await selectedParts(driver), ["B", "XOR"], "the drag keeps the selection");
+  await chord("z", Key.CONTROL);
+  await eventually(async () => String(await originOf(find, "B")) === String(before.B)
+    && String(await originOf(find, "XOR")) === String(before.XOR), "one undo puts the whole move back");
+
+  await type(Key.ARROW_RIGHT);
+  assert.deepEqual(offset(before.B, await originOf(find, "B")), [12, 0], "an arrow key moves the selection one grid step");
+  assert.deepEqual(offset(before.XOR, await originOf(find, "XOR")), [12, 0]);
+  await driver.actions().keyDown(Key.SHIFT).sendKeys(Key.ARROW_DOWN).keyUp(Key.SHIFT).perform();
+  assert.deepEqual(offset(before.B, await originOf(find, "B")), [12, 48], "Shift moves four grid steps");
+
+  await chord("a", Key.CONTROL);
+  assert.deepEqual(await selectedParts(driver), ["A", "B", "XOR", "AND", "Sum", "Carry"], "select all");
+  await type(Key.DELETE);
+  await eventually(async () => (await findAll("[data-component]")).length === 0, "Delete removes the whole selection");
+  assert.equal((await findAll("[data-wire-to]")).length, 0);
+  await chord("z", Key.CONTROL);
+  await eventually(async () => (await findAll("[data-wire-to]")).length === 6, "one undo restores the parts and their wires");
+
+  // Neither the Hand tool nor a held Space selects.
+  await type(Key.ESCAPE);
+  await type("h");
+  await driver.actions().move(start).press().move({ ...end, duration: 250 }).release().perform();
+  assert.deepEqual(await selectedParts(driver), [], "a drag with the Hand tool pans instead");
+  await type("h");
+  await driver.executeScript("document.getElementById('circuit').focus({ preventScroll: true })");
+  const [sx, sy] = await originOf(find, "A").then(([x, y]) => [x + 150, y + 60 + by - ay]);
+  const spaced = await point(sx, sy);
+  await driver.actions().keyDown(Key.SPACE).move(spaced).press().move({ x: spaced.x - 100, y: spaced.y - 150, duration: 250 })
+    .release().keyUp(Key.SPACE).perform();
+  assert.deepEqual(await selectedParts(driver), [], "a drag with Space held pans instead");
+});
+
+test("Firefox copies, pastes, duplicates and cuts parts with the wires between them", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, point, chord, type } = await openEditor(t, { example: true });
+  const eventually = (check, message) => driver.wait(check, 3_000, message);
+  await click('[aria-label="Reset zoom to 100%"]');
+
+  await click('[data-component="XOR"] .component-handle');
+  await shiftClick(driver, await find('[data-component="Sum"] .component-handle'));
+  await chord("c", Key.CONTROL);
+  await eventually(async () => await (await find("#status")).getText() === "Copied 2 components.", "copy reports what it took");
+
+  const spot = await point(300, 300);
+  assert.equal(await emptyAt(driver, spot), true);
+  await driver.actions().move(spot).perform();
+  await chord("v", Key.CONTROL);
+  const preview = await find(".placement-preview");
+  assert.equal(await preview.getAttribute("aria-label"), "2 components preview");
+  assert.match(await (await find("#context-bar")).getText(), /Place 2 components[\s\S]*Click to place · Shift to repeat/);
+  const waiting = await preview.getAttribute("transform");
+  await driver.actions().move({ x: spot.x + 30, y: spot.y + 12 }).perform();
+  assert.notEqual(await preview.getAttribute("transform"), waiting, "the copy follows the pointer");
+  await driver.actions().click().perform();
+  await eventually(async () => (await drawnParts(driver)).length === 8, "a click places the copy");
+  assert.deepEqual((await drawnParts(driver)).slice(6), ["XOR2", "Sum2"], "pasted parts take free IDs");
+  assert.equal((await findAll(wireElement("Sum2", "in"))).length, 1, "the wire between copied parts comes along");
+  assert.equal((await findAll(wireElement("XOR2", "a"))).length, 0, "wires to parts left behind stay behind");
+  assert.deepEqual(await selectedParts(driver), ["XOR2", "Sum2"], "the copy becomes the selection");
+  await chord("z", Key.CONTROL);
+  await eventually(async () => (await drawnParts(driver)).length === 6, "one undo removes the whole paste");
+
+  await click('[data-component="AND"] .component-handle');
+  await chord("d", Key.CONTROL);
+  const again = await point(420, 260);
+  await driver.actions().move(again).keyDown(Key.SHIFT).click().move({ x: again.x, y: again.y + 90 }).click().keyUp(Key.SHIFT).perform();
+  await eventually(async () => (await drawnParts(driver)).length === 8, "Shift-click places a copy each time");
+  assert.equal((await findAll(".placement-preview")).length, 1, "Shift-click keeps another copy waiting");
+  await type(Key.ESCAPE);
+  assert.equal((await findAll(".placement-preview")).length, 0, "Esc puts the waiting copy away");
+  assert.deepEqual((await drawnParts(driver)).slice(6), ["AND2", "AND3"]);
+
+  await click('[data-component="AND2"] .component-handle');
+  await shiftClick(driver, await find('[data-component="AND3"] .component-handle'));
+  await chord("x", Key.CONTROL);
+  await eventually(async () => (await drawnParts(driver)).length === 6, "cut removes the selection");
+  await chord("v", Key.CONTROL);
+  await type(Key.ENTER);
+  await eventually(async () => (await drawnParts(driver)).length === 8, "Enter places the paste where it waits");
+  assert.deepEqual((await drawnParts(driver)).slice(6), ["AND2", "AND3"], "a cut part keeps its ID when pasted back");
+});
+
+test("Firefox places the same part again with Shift-click and names only the last one", { timeout: 60_000 }, async (t) => {
+  const { driver, find, findAll, click, point, type } = await openEditor(t);
+  await click('#dock [data-dock="INPUT"]');
+  assert.match(await (await find("#context-bar")).getText(), /Click to place · Shift to repeat/);
+  await click('#placement-width option[value="4"]');
+  for (const y of [120, 240]) await driver.actions().move(await point(150, y)).keyDown(Key.SHIFT).click().keyUp(Key.SHIFT).perform();
+  await driver.wait(async () => (await findAll("[data-component]")).length === 2, 3000, "each Shift-click places a part");
+  assert.equal(await (await find("#component-id")).isDisplayed(), false, "Shift-click places without naming");
+  await find('[aria-label="4-bit INPUT preview"]');
+
+  await driver.actions().move(await point(150, 360)).click().perform();
+  await driver.wait(until.elementIsVisible(await find("#component-id")), 5000, "a plain click places and names the last one");
+  assert.equal(await (await find("#component-id")).getAttribute("value"), "C");
+  await type("Bus", Key.ENTER);
+  for (const id of ["A", "B", "Bus"]) assert.equal(await (await find(pin(id, "out"))).getAttribute("data-width"), "4", `${id} keeps the width`);
+  for (const left of [2, 1, 0]) {
+    await click('[title^="Undo ("]');
+    await driver.wait(async () => (await findAll("[data-component]")).length === left, 3000, "each placement is one undo step");
+  }
+});
+
+test("Firefox aligns, spaces and fits a selection from the bar above the dock", { timeout: 90_000 }, async (t) => {
+  const { driver, find, findAll, click, chord, centerOf } = await openEditor(t, { example: true });
+  const eventually = (check, message) => driver.wait(check, 3_000, message);
+  const offered = async () => Promise.all((await findAll("#selection-actions [data-action]")).map((button) => button.getAttribute("data-action")));
+  const origins = () => Promise.all(["XOR", "AND", "Carry"].map((id) => originOf(find, id)));
+  await click('[data-component="XOR"] .component-handle');
+  await shiftClick(driver, await find('[data-component="AND"] .component-handle'));
+  assert.deepEqual(await offered(), ["duplicate", "align-row", "align-column", "fit-selection", "delete"],
+    "two parts cannot be spaced evenly");
+  await shiftClick(driver, await find('[data-component="Carry"] .component-handle'));
+  assert.deepEqual(await offered(), ["duplicate", "align-row", "align-column", "space-evenly", "fit-selection", "delete"]);
+  const placed = await origins();
+
+  await click('#selection-actions [data-action="align-row"]');
+  const row = await origins();
+  assert.equal(new Set(row.map(([, y]) => y)).size, 1, "a row shares one pin line");
+  assert.ok(row[1][0] - row[0][0] >= 108 && row[2][0] - row[1][0] >= 108, "parts that would overlap spread out along the row");
+  await chord("z", Key.CONTROL);
+  await eventually(async () => String(await origins()) === String(placed), "one undo puts the row back");
+
+  await click('#selection-actions [data-action="align-column"]');
+  const column = await origins();
+  assert.equal(new Set(column.map(([x]) => x)).size, 1, "a column shares one x");
+  assert.ok(column[1][1] - column[0][1] >= 88 && column[2][1] - column[1][1] >= 88, "parts that would overlap spread down the column");
+  await chord("z", Key.CONTROL);
+  await eventually(async () => String(await origins()) === String(placed));
+
+  await click('#selection-actions [data-action="space-evenly"]');
+  const spaced = await origins();
+  assert.equal(spaced[1][0] - spaced[0][0], spaced[2][0] - spaced[1][0], "equal space between neighbours");
+  assert.deepEqual([spaced[0], spaced[2]], [placed[0], placed[2]], "the outermost parts stay");
+
+  // Fit selection frames the selected parts. F still frames the whole circuit.
+  const zoom = async () => parseInt(await (await find('[aria-label="Reset zoom to 100%"]')).getText(), 10);
+  const fitted = await zoom();
+  for (let step = 0; step < 3; step++) await click('[aria-label="Zoom out"]');
+  assert.ok(await zoom() < fitted);
+  await click('[data-component="Carry"] .component-handle');
+  await driver.actions().keyDown(Key.SHIFT).sendKeys("f").keyUp(Key.SHIFT).perform();
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const carry = await centerOf(await find('[data-component="Carry"] .component-handle'));
+  assert.equal(await zoom(), 200, "Shift F frames the selection, up to the fit limit");
+  assert.ok(Math.abs(carry.x - (canvas.x + canvas.width / 2)) < 40, "the selection sits in the middle of the view");
+  await driver.actions().sendKeys("f").perform();
+  assert.equal(await zoom(), fitted, "F frames the whole circuit");
+});
+
+test("Firefox lists the editing shortcuts in a dialog", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click } = await openEditor(t);
+  await click("#shortcuts-toggle");
+  const dialog = await find("#shortcuts");
+  assert.ok(await dialog.isDisplayed(), "? opens the editing shortcuts");
+  assert.equal(await dialog.getAccessibleName(), "Editing shortcuts");
+  assert.match(await dialog.getText(), /Select several[\s\S]*Copy, cut, paste[\s\S]*Duplicate[\s\S]*Place another[\s\S]*Fit all \/ selection/);
+  await click('#shortcuts [aria-label="Close"]');
+  await driver.wait(async () => !await dialog.isDisplayed(), 2000, "Close closes the dialog");
+  await driver.executeScript("document.getElementById('circuit').focus({ preventScroll: true })");
+  await driver.actions().sendKeys("?").perform();
+  await driver.wait(() => dialog.isDisplayed(), 2000, "? opens the dialog from the canvas");
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(async () => !await dialog.isDisplayed(), 2000, "Esc closes the dialog");
+});
+
+test("Firefox selects with a held finger at phone width and still pans with one finger", { timeout: 60_000 }, async (t) => {
+  const { driver, find, centerOf, distance, swipe, holdAndDrag, handle, canUndo } = await openPhoneEditor(t);
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const dock = await (await find("#dock")).getRect();
+  const below = { x: canvas.x + canvas.width / 2, y: dock.y - 30 };
+  assert.equal(await emptyAt(driver, below), true, "the spot below the fitted circuit is empty canvas");
+  const a = await (await handle("A")).getRect();
+  const xor = await centerOf(await handle("XOR"));
+
+  await holdAndDrag(below, { x: a.x + 4, y: a.y + 4 });
+  await driver.wait(async () => (await selectedParts(driver)).includes("A"), 2000, "a held finger draws a selection box");
+  const chosen = await selectedParts(driver);
+  assert.ok(chosen.includes("B") && chosen.length >= 2, `the box selects what it touches: ${chosen}`);
+  assert.ok(distance(await centerOf(await handle("XOR")), xor) < 2, "drawing the box does not pan");
+  assert.equal(await canUndo(), false, "selecting leaves the circuit unedited");
+  const bar = await (await find("#context-bar")).getRect();
+  assert.match(await (await find("#selection-count")).getText(), /^\d+ selected$/);
+  assert.ok(bar.x >= 0 && bar.x + bar.width <= 390, "the bar for several parts fits a phone");
+
+  // The bar for the selection now covers the spot below the circuit, so pan from clear canvas at the top.
+  const controls = await (await find('[aria-label="Canvas navigation"]')).getRect();
+  const above = { x: canvas.x + canvas.width / 2, y: (controls.y + controls.height + a.y) / 2 };
+  assert.equal(await emptyAt(driver, above), true, "the spot above the fitted circuit is empty canvas");
+  await swipe(above, { x: above.x - 40, y: above.y + 30 });
+  await driver.wait(async () => distance(await centerOf(await handle("XOR")), { x: xor.x - 40, y: xor.y + 30 }) < 2, 2000,
+    "a finger that moves at once still pans");
+  assert.deepEqual(await selectedParts(driver), chosen, "panning keeps the selection");
 });

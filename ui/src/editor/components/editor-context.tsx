@@ -55,6 +55,18 @@ export function startPlacement({ model, workspace: { camera } }: EditorView, kin
   return kind === "SPLIT" || kind === "JOIN" ? model.placeBus(kind, DEFAULT_BUS_WIDTH, at) : model.place(kind, at);
 }
 
+/**
+ * Starts placing copied components, or a copy of the selection: they wait at the pointer when it is over the canvas,
+ * otherwise in the middle of the view, and follow the pointer until a click or tap places them.
+ */
+export function startPaste({ model, workspace: { camera }, pointer }: EditorView, source: "clipboard" | "selection") {
+  camera.setHand(false);
+  const { x, y } = pointer.current() ?? camera.capture().center;
+  const at = { x: Math.round(x), y: Math.round(y) };
+  if (source === "clipboard") model.paste(at);
+  else model.duplicateSelection(at);
+}
+
 /** The part being placed, as the dock and the library name it. */
 export function placingKind(state: EditorState): PartKind | "SUBCIRCUIT" | undefined {
   return state.interaction.kind === "placing" ? state.interaction.part.type : undefined;

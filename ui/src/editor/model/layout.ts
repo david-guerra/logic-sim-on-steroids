@@ -1,8 +1,9 @@
-import type { AuthoringComponent } from "../../../../engine/types";
+import type { AuthoringComponent, AuthoringWire } from "../../../../engine/types";
+import type { CircuitDefinition } from "../../../../server/src/companion-protocol";
 import type { Point } from "../../circuit-pins";
-import { PINS } from "../../circuit-pins";
+import { PINS, PORT_OUT } from "../../circuit-pins";
 import { findComponent, type Draft, type PinRef } from "./circuit-edits";
-import type { Selection } from "./editor-model";
+import type { Selection } from "./selection";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
 export type { Point };
@@ -64,9 +65,65 @@ export function pinNear(draft: Draft, definitions: Definitions, point: Point, re
   return nearest;
 }
 
+/** The top-left limit for a component's origin, which keeps its body and label inside the canvas. */
+const ORIGIN_MIN: Point = { x: 12, y: 48 };
+
 /** Keeps a component's origin far enough inside the canvas for its body and label to show. */
 export function clampPosition({ x, y }: Point): Point {
-  return { x: Math.max(12, x), y: Math.max(48, y) };
+  return { x: Math.max(ORIGIN_MIN.x, x), y: Math.max(ORIGIN_MIN.y, y) };
+}
+
+/**
+ * Limits a move shared by several components so that each stays inside the canvas. The group keeps its shape: at the
+ * edge it stops, instead of the components bunching up.
+ */
+export function clampOffset(origins: Iterable<Point>, offset: Point): Point {
+  let { x, y } = offset;
+  for (const origin of origins) {
+    x = Math.max(x, ORIGIN_MIN.x - origin.x);
+    y = Math.max(y, ORIGIN_MIN.y - origin.y);
+  }
+  return { x, y };
+}
+
+/**
+ * The area a component covers, relative to its origin: from its input pins to its output pins, and from its ID label
+ * to the bottom of its body. It matches the drag handle, widened to the pins.
+ */
+export function footprint(part: AuthoringComponent, definition?: CircuitDefinition, wires?: AuthoringWire[]): Point & Size {
+  const primitive = part.type !== "SUBCIRCUIT" && part.type !== "LOW" && !("width" in part);
+  const rows = primitive ? [] : pinsFor(part, definition, wires).map(({ offset }) => offset.y);
+  const bottom = primitive ? 45 : Math.max(0, ...rows) + 15;
+  return { x: 0, y: HANDLE_TOP, width: part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH : PORT_OUT, height: bottom - HANDLE_TOP };
+}
+
+/** Where a component's footprint sits on the canvas. */
+export function placedFootprint(draft: Draft, definitions: Definitions, id: string): Point & Size {
+  const part = findComponent(draft, id)!;
+  const box = footprint(part, definitionOf(part, definitions), draft.netlist.wires);
+  const { x, y } = draft.positions.get(id)!;
+  return { ...box, x: x + box.x, y: y + box.y };
+}
+
+/** The smallest box around several boxes. */
+export function boxAround(boxes: Iterable<Point & Size>): Point & Size {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const { x, y, width, height } of boxes) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + width);
+    bottom = Math.max(bottom, y + height);
+  }
+  return left === Infinity ? { x: 0, y: 0, width: 0, height: 0 } : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The components whose footprints meet a box on the canvas, in netlist order. */
+export function componentsInBox(draft: Draft, definitions: Definitions, box: Point & Size): string[] {
+  return draft.netlist.components.filter(({ id }) => {
+    const area = placedFootprint(draft, definitions, id);
+    return area.x <= box.x + box.width && box.x <= area.x + area.width
+      && area.y <= box.y + box.height && box.y <= area.y + area.height;
+  }).map(({ id }) => id);
 }
 
 export function placementOrigin(type: AuthoringComponent["type"], at: Point) {
@@ -108,11 +165,19 @@ export function wireMidpoint(start: Point, end: Point): Point {
   return { x: (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8, y: (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8 };
 }
 
-/** Where a selection sits: where the component's first pin row crosses its handle, or halfway along the wire. */
+/**
+ * Where a selection sits: where the component's first pin row crosses its handle, halfway along the wire, or the
+ * middle of several components.
+ */
 export function selectionPoint(draft: Draft, definitions: Definitions, selection: Selection | undefined): Point | undefined {
   if (selection?.kind === "wire") {
     const { from, to } = selection.wire;
     return wireMidpoint(pinLocation(draft, definitions, from, "output"), pinLocation(draft, definitions, to, "input"));
+  }
+  if (selection?.kind === "components") {
+    const { x, y, width, height } = boxAround(selection.ids.filter((id) => findComponent(draft, id))
+      .map((id) => placedFootprint(draft, definitions, id)));
+    return width ? { x: x + width / 2, y: y + height / 2 } : undefined;
   }
   const part = selection && findComponent(draft, selection.id);
   const at = part && draft.positions.get(part.id);

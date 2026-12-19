@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { widthOf } from "../model/editor-model";
+import { componentCount, widthOf } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import { dockMenus, parts, PartIcon, type DockMenu, type PartKind } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
@@ -93,18 +93,40 @@ function PlacementBar({ keyboard }: { keyboard: boolean }) {
         </label>
       )}
       <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
-      <span className="text-xs text-muted-foreground">
-        {keyboard ? "Press Enter to place" : <><span className="pointer-coarse:hidden max-sm:hidden">Click</span><span className="hidden pointer-coarse:inline max-sm:inline">Tap</span> to place</>}
-      </span>
+      <span className="text-xs text-muted-foreground">{keyboard ? "Press Enter to place" : <ToPlace />}</span>
       <Dismiss label="Cancel placement" onClick={() => model.backOut()} />
       {known?.hint && <p className="w-full pb-0.5 text-center text-xs text-muted-foreground">{known.hint}</p>}
     </>
   );
 }
 
+/** How to place what waits on the pointer. Shift repeats a placement with a mouse. */
+function ToPlace() {
+  return (
+    <>
+      <span className="pointer-coarse:hidden max-sm:hidden">Click</span><span className="hidden pointer-coarse:inline max-sm:inline">Tap</span> to place
+      <span className="pointer-coarse:hidden max-sm:hidden"> · Shift to repeat</span>
+    </>
+  );
+}
+
+/** How many copied components wait to be placed, and how to place or cancel them. */
+function PasteBar() {
+  const { model } = useEditorView();
+  const count = useEditor((state) => state.interaction.kind === "pasting" ? state.interaction.bundle.components.length : 0);
+  return (
+    <>
+      <strong className="mx-1 text-xs font-semibold">Place {componentCount(count)}</strong>
+      <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
+      <span className="text-xs text-muted-foreground"><ToPlace /></span>
+      <Dismiss label="Cancel paste" onClick={() => model.backOut()} />
+    </>
+  );
+}
+
 /**
- * The bar above the dock: a dock menu's parts, the part being placed, or the selection's settings and actions. It
- * shows one of them at a time and hides while it has nothing to show.
+ * The bar above the dock: a dock menu's parts, the part or copies being placed, or the selection's settings and
+ * actions. It shows one of them at a time and hides while it has nothing to show.
  */
 export function ContextBar({ menu, keyboardPlacement, onChoose, onCloseMenu }: {
   menu: DockMenu | undefined;
@@ -113,13 +135,15 @@ export function ContextBar({ menu, keyboardPlacement, onChoose, onCloseMenu }: {
   onCloseMenu(): void;
 }) {
   const placing = useEditor((state) => state.interaction.kind === "placing");
+  const pasting = useEditor((state) => state.interaction.kind === "pasting");
   const selected = useEditor((state) => state.interaction.kind === "idle" && state.selection !== undefined);
-  const content = menu ? "menu" : placing ? "placing" : selected ? "selection" : undefined;
+  const content = menu ? "menu" : placing ? "placing" : pasting ? "pasting" : selected ? "selection" : undefined;
   return (
     <div id="context-bar" hidden={!content} data-content={content}
       className="absolute bottom-[94px] left-1/2 z-20 flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-[13px] border bg-background px-[7px] py-1.5 shadow-float max-sm:bottom-[84px]">
       {content === "menu" && <MenuChoices menu={menu!} onChoose={onChoose} onClose={onCloseMenu} />}
       {content === "placing" && <PlacementBar keyboard={keyboardPlacement} />}
+      {content === "pasting" && <PasteBar />}
       {content === "selection" && <SelectionActions />}
     </div>
   );

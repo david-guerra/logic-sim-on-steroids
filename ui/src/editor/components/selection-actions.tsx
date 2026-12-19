@@ -3,7 +3,8 @@ import { Button } from "@/components/ui/button";
 import { findComponent, pinKey, wireKey } from "../model/circuit-edits";
 import { outputValue, widthOf } from "../model/editor-model";
 import { definitionOf, pinsFor } from "../model/subcircuit-pins";
-import { useEditor, useEditorView } from "./editor-context";
+import { startPaste, useEditor, useEditorView } from "./editor-context";
+import { MOD_KEY } from "./keys";
 import { WorkspaceIcon } from "./workspace-icon";
 
 export const barButton = "h-[31px] gap-1.5 rounded-[7px] px-2.5 text-xs font-medium touch-target";
@@ -17,12 +18,74 @@ export function widthChoices(type: string) {
 
 export const bits = (width: number) => `${width} bit${width === 1 ? "" : "s"}`;
 
+const iconButton = "touch-target size-[31px]";
+
+function ClearSelection() {
+  const { model } = useEditorView();
+  return (
+    <Button variant="ghost" size="icon-sm" className={iconButton} aria-label="Clear selection"
+      title="Clear selection (Esc)" onClick={() => {
+        model.select(undefined);
+        model.focusCanvas();
+      }}>
+      <WorkspaceIcon name="close" size={16} />
+    </Button>
+  );
+}
+
+/** Arranges, copies, frames, or removes several selected components together. */
+function SeveralSelected({ ids }: { ids: readonly string[] }) {
+  const view = useEditorView();
+  const { model, workspace: { camera } } = view;
+  const count = ids.length;
+  return (
+    <div id="selection-actions" role="toolbar" aria-label="Selection actions"
+      className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
+      <strong id="selection-count" className="px-1 text-xs font-semibold">{count} selected</strong>
+      {rule}
+      <Button variant="ghost" className={barButton} data-action="duplicate" aria-keyshortcuts="Control+D Meta+D"
+        title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>
+        <WorkspaceIcon name="duplicate" size={16} />Duplicate
+      </Button>
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="align-row" aria-label="Align in a row"
+        title="Align in a row" onClick={() => model.arrangeSelection("row")}>
+        <WorkspaceIcon name="alignRow" size={17} />
+      </Button>
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="align-column" aria-label="Align in a column"
+        title="Align in a column" onClick={() => model.arrangeSelection("column")}>
+        <WorkspaceIcon name="alignColumn" size={17} />
+      </Button>
+      {count > 2 && (
+        <Button variant="ghost" size="icon-sm" className={iconButton} data-action="space-evenly" aria-label="Space evenly"
+          title="Space evenly" onClick={() => model.arrangeSelection("spread")}>
+          <WorkspaceIcon name="spaceEvenly" size={17} />
+        </Button>
+      )}
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="fit-selection" aria-label="Fit selection"
+        aria-keyshortcuts="Shift+F" title="Fit selection (Shift F)" onClick={() => camera.fit(ids)}>
+        <WorkspaceIcon name="fit" size={16} />
+      </Button>
+      <Button variant="ghost" className={barButton} data-action="delete" aria-keyshortcuts="Delete" title="Delete (Delete)"
+        aria-label={`Delete ${count} components`} onClick={() => void model.removeSelection()}>
+        Delete
+      </Button>
+      <ClearSelection />
+    </div>
+  );
+}
+
 /**
- * Edits the selected component or wire from the context bar while nothing else is under way: its value, width and
- * initial signal, and the actions that rename, open, or remove it. A wired component shows its width with the reason
- * it cannot change.
+ * Edits the selection from the context bar while nothing else is under way. A component or wire shows its value,
+ * width and initial signal, and the actions that rename, open, or remove it. A wired component shows its width with
+ * the reason it cannot change. Several components show how many there are and the actions that work on all of them.
  */
 export function SelectionActions() {
+  const selection = useEditor((state) => state.selection);
+  if (selection?.kind === "components") return <SeveralSelected ids={selection.ids} />;
+  return <OneSelected />;
+}
+
+function OneSelected() {
   const { model, workspace: { companion, openSelectedSubcircuit } } = useEditorView();
   // Reading the draft only while idle keeps this panel still during drags and wiring.
   const draft = useEditor((state) => (state.interaction.kind === "idle" && state.selection ? state.draft : undefined));
@@ -120,13 +183,7 @@ export function SelectionActions() {
         onClick={() => void model.removeSelection()}>
         Delete
       </Button>
-      <Button variant="ghost" size="icon-sm" className="touch-target size-[31px]" aria-label="Clear selection"
-        title="Clear selection (Esc)" onClick={() => {
-          model.select(undefined);
-          model.focusCanvas();
-        }}>
-        <WorkspaceIcon name="close" size={16} />
-      </Button>
+      <ClearSelection />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
 import type { EditorModel } from "../model/editor-model";
+import { selectedComponents } from "../model/selection";
 import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
 import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
@@ -12,11 +13,11 @@ import { ComponentLibrary, type LibraryTab } from "./component-library";
 import { ComponentPicker } from "./component-picker";
 import { ContextBar } from "./context-bar";
 import { Dock } from "./dock";
-import { EditorContext, openPickerHere, placingKind, startPlacement, type EditorView } from "./editor-context";
+import { EditorContext, openPickerHere, placingKind, startPaste, startPlacement, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { isTyping } from "./keys";
 import { RenameField } from "./rename-field";
-import { ShortcutsPanel } from "./shortcuts-panel";
+import { ShortcutsDialog } from "./shortcuts-panel";
 import { SignalsPanel } from "./signals-panel";
 import { StatusBar } from "./status-bar";
 import { SubcircuitNavigation } from "./subcircuit-navigation";
@@ -41,6 +42,10 @@ export function useEditorShortcuts(
     // Editing keys act on the circuit only while focus is on the canvas, or nowhere in particular.
     const onCanvas = (target: EventTarget | null) =>
       target === document.body || viewport.current?.contains(target as Node) === true;
+    // Selection and clipboard keys also work from the dock and the bar above it, such as right after Align.
+    const nearCanvas = (target: EventTarget | null) =>
+      onCanvas(target) || (target instanceof Element && target.closest("#context-bar, #dock") !== null);
+    const selectionKeys = new Set(["a", "c", "x", "v", "d"]);
 
     function onKeyDown(event: KeyboardEvent) {
       const { key, target } = event;
@@ -65,6 +70,15 @@ export function useEditorShortcuts(
         void (event.shiftKey ? model.redo() : model.undo());
         return;
       }
+      const lower = key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && selectionKeys.has(lower) && nearCanvas(target)) {
+        event.preventDefault();
+        if (lower === "a") model.selectAll();
+        else if (lower === "c") model.copySelection();
+        else if (lower === "x") void model.cutSelection();
+        else startPaste(view, lower === "v" ? "clipboard" : "selection");
+        return;
+      }
       if (!unmodified(event) || target instanceof HTMLSelectElement) return;
       const { selection, interaction } = model.getState();
       const selectedId = selection?.kind === "component" ? selection.id : undefined;
@@ -79,7 +93,12 @@ export function useEditorShortcuts(
         if (shell) shell.findComponent();
         else openPickerHere(view);
       } else if (key === "/" && shell) shell.findSavedCircuit();
-      else if (key.toLowerCase() === "f") camera.restore();
+      else if (lower === "f") {
+        // Shift F fits the selected components, and F the whole circuit.
+        const selected = selectedComponents(selection);
+        if (event.shiftKey && selected.length > 0) camera.fit(selected);
+        else camera.restore();
+      }
       else if (key === "?") setShortcutsOpen(!shortcutsOpen);
       else if (key === "c" || key === "C") void model.stepClock();
       else if (key === "p" || key === "P") model.toggleClockPlayback();
@@ -159,11 +178,16 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const libraryOpen = compact ? librarySheet : libraryKept && (!signalsOpen || wide);
   // Once a placement ends, the next one, such as a saved circuit's, is aimed with the pointer unless it says otherwise.
   const placing = useSyncExternalStore(model.subscribe, () => model.getState().interaction.kind === "placing");
+  const pasting = useSyncExternalStore(model.subscribe, () => model.getState().interaction.kind === "pasting");
   const wasPlacing = useRef(false);
   useEffect(() => {
     if (wasPlacing.current && !placing) setKeyboardPlacement(false);
     wasPlacing.current = placing;
   }, [placing]);
+  // Copied components waiting to be placed take the bar above the dock from an open menu.
+  useEffect(() => {
+    if (pasting) setMenu(undefined);
+  }, [pasting]);
 
   useLayoutEffect(() => {
     workspace.camera.cover(compact ? COVERED_COMPACT : COVERED);
@@ -290,12 +314,12 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
             {!compact && (
               <Button variant="outline" size="icon-sm" id="shortcuts-toggle"
                 className="absolute right-4 bottom-[19px] z-20 size-7 rounded-full text-xs text-muted-foreground"
-                aria-expanded={shortcutsOpen} aria-controls="shortcuts" aria-keyshortcuts="?"
-                aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setShortcutsOpen(!shortcutsOpen)}>
+                aria-haspopup="dialog" aria-controls="shortcuts" aria-keyshortcuts="?"
+                aria-label="Editing shortcuts" title="Editing shortcuts (?)" onClick={() => setShortcutsOpen(true)}>
                 ?
               </Button>
             )}
-            <ShortcutsPanel open={shortcutsOpen} className="top-auto right-4 bottom-14 max-h-[calc(100%-80px)]" />
+            <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
           </div>
           <SignalsPanel open={signalsOpen} overlay={compact} onClose={(returnFocus) => {
             setSignalsOpen(false);
