@@ -192,32 +192,43 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     content.requestAnimationFrame(zoom);
   `));
   const zoomSamples = await driver.executeAsyncScript("window.zoomIntervals.then(arguments[0]);");
-  const wheelSamples = await driver.executeAsyncScript(`
-    const done = arguments[0];
+  const wheel = await driver.executeAsyncScript(`
+    const [updates, done] = arguments;
     const canvas = document.querySelector('#circuit');
     const zoom = document.querySelector('[aria-label="Reset zoom to 100%"]');
-    if (!zoom) return done([]);
+    // Both historical comparison builds predate editor zoom, including df261d4 in target mode.
+    if (!zoom && !document.querySelector('[aria-label="Zoom in"], [aria-label="Zoom out"], #hand-tool')) return done(null);
+    if (!zoom) throw new Error("Editor zoom controls are missing the scale readout");
     const intervals = [];
-    const initialZoom = zoom.textContent;
+    const scales = [];
     let last;
     function frame(now) {
+      // Check the previous update without forcing a layout during the measurement.
+      scales.push(parseInt(zoom.textContent, 10));
+      if (scales.length > updates) return done({ intervals, scales });
       if (last !== undefined) intervals.push(now - last);
-      if (intervals.length === 1 && zoom.textContent === initialZoom) return done(null);
       last = now;
       const deltaY = intervals.length % 24 < 12 ? -11 : 11;
       canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 400, deltaY, cancelable: true }));
-
-      if (intervals.length < 119) requestAnimationFrame(frame);
-      else done(intervals);
+      requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
-  `);
+  `, zoomUpdates);
   await click(play);
-  assert.ok(wheelSamples, "editor wheel zoom should change the displayed scale");
   assert.equal(zoomSamples.length, zoomUpdates - 1, "measure every zoom frame interval");
   const results = {};
   const measurements = { wire: wireSamples, pause: pauseSamples, pan: panSamples, zoom: zoomSamples };
-  if (wheelSamples.length) measurements.wheel = wheelSamples;
+  if (wheel) {
+    const { intervals, scales } = wheel;
+    assert.equal(intervals.length, zoomUpdates - 1, "measure every editor wheel frame interval");
+    assert.equal(scales[0], 100, "start at 100% editor zoom after Firefox visual zoom");
+    for (let i = 0; i < zoomUpdates; i++) {
+      assert.ok(i % 24 < 12 ? scales[i + 1] > scales[i] : scales[i + 1] < scales[i],
+        `wheel event ${i + 1} should zoom in the requested direction, got ${scales[i]}% → ${scales[i + 1]}%`);
+    }
+    assert.equal(scales.at(-1), scales[0], "opposite wheel movements restore the editor scale");
+    measurements.wheel = intervals;
+  } else t.diagnostic("No editor zoom controls in this build, skipping wheel measurement");
   for (const [name, samples] of Object.entries(measurements)) {
     assert.ok(samples.length >= 30 && samples.every((sample) => Number.isFinite(sample) && sample >= 0), name);
     samples.sort((a, b) => a - b);

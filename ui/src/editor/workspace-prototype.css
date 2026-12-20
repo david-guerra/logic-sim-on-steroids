@@ -1,452 +1,209 @@
-.prototype {
-  --surface: #111315;
-  --chrome: #191b1e;
-  --ink: #f1f3f5;
-  --ink-strong: #fff;
-  --line: #313438;
-  --line-strong: #484b50;
-  --muted: #a6abb3;
-  --hover: #292c30;
-  --low: #858b94;
-  --high: #f5f8fc;
-  --grid: #2c3035;
-  --accent: #b9f4d0;
-  display: flex;
-  flex-direction: column;
-  height: 100dvh;
-  background: var(--chrome);
-  color: var(--ink);
-  overflow: hidden;
-}
-.row,
-.prototype button,
-.signals,
-.signals > div,
-.search,
-.switcher,
-.work {
-  display: flex;
-  align-items: center;
-}
-.prototype :is(.row, .library, .signals, .switcher) button {
-  cursor: pointer;
-  justify-content: center;
-  min-width: 32px;
-  height: 32px;
-  padding: 0 7px;
-  border-radius: 6px;
-  gap: 8px;
-  transition: background 0.12s;
-  color: inherit;
-}
-.prototype button:disabled {
-  cursor: default;
-}
-.prototype .row button:disabled {
-  opacity: 0.32;
-}
-.prototype :is(.row, .library, .signals) button:enabled:hover {
-  background: var(--hover);
-}
-.prototype button[aria-pressed="true"] {
-  background: var(--line-strong);
-}
-.prototype header {
-  height: 54px;
-  padding: 0 18px;
-  gap: 4px;
-  border-bottom: 1px solid var(--line);
-  flex: none;
-}
-.brand {
-  display: grid;
-  place-items: center;
-  background: var(--accent);
-  color: #101714;
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  margin-right: 8px;
-}
-.prototype strong {
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.prototype small,
-.count {
-  color: var(--muted);
-  font-size: 12px;
-  padding: 0 10px;
-}
-.prototype small {
-  border-right: 1px solid var(--line-strong);
-  margin-right: 6px;
-}
-.space {
-  flex: 1;
-}
-.work {
-  flex: 1;
-  min-height: 0;
-  align-items: stretch;
-}
-.dock,
-.monitor {
-  flex: none;
-  width: 222px;
-  border-right: 1px solid var(--line);
-  overflow: auto;
-}
-.stage {
-  position: relative;
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-.board {
-  position: absolute;
-  inset: 0;
-  overflow: clip;
-  touch-action: none;
-  background: radial-gradient(var(--grid) 1px, transparent 1.25px) var(--surface);
-}
-.board[data-pan="true"],
-.board[data-pan="true"] * {
-  cursor: grab;
-}
-.sheet {
-  position: absolute;
-  transform-origin: 0 0;
-  width: max-content;
-}
-.sheet #circuit .body {
-  fill: var(--chrome);
-}
-.sheet #circuit .id-label {
-  font-size: 14px;
-}
-.sheet #circuit .kind-label {
-  fill: var(--ink);
-}
-.sheet #circuit .node-value {
-  font-size: 15px;
-}
-.sheet #circuit .input-switch[data-level="1"] .switch-track {
-  fill: var(--accent);
-  stroke: var(--accent);
-}
-.library,
-.monitor {
-  padding: 18px 14px;
-}
-.library .row {
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-.library section {
-  margin-top: 22px;
-}
-.prototype h3 {
-  font-size: 11px;
-  font-weight: 550;
-  letter-spacing: 0.07em;
-  color: var(--muted);
-  text-transform: uppercase;
-}
-.library h3 {
-  margin: 0 6px 6px;
-}
-.prototype .library section button {
-  width: 100%;
-  height: 36px;
-  justify-content: flex-start;
-  gap: 13px;
-  font-weight: 500;
-}
-.library svg {
-  color: var(--muted);
-}
-.search {
+/* One workspace, three schematic styles. These rules only load on the comparison page. */
+.study {
+  color-scheme: light;
+  --surface: #fafaf7;
+  --chrome: #f3f4f1;
+  --ink: #1c2836;
+  --ink-strong: var(--ink);
+  --muted: #606b79;
+  --line: #d7dbdc;
+  --line-strong: #adb6bf;
+  --hover: #e5e9ec;
+  --highlight: #194ede;
+  --high: #06664f;
+  --low: #606c76;
+  --unknown: #9b5200;
+  --grid: #d6dae0;
+  --unknown-text: #98621a;
+  --error-text: #b02927;
+  --shadow: 0 6px 20px #0001;
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  gap: 7px;
-  padding: 8px;
-}
-.search input {
-  min-width: 0;
-  width: 100%;
-  outline: none;
-  font-size: 12px;
-}
-.search:focus-within {
-  border-color: var(--accent);
-}
-.library p {
-  margin: 14px 0;
-  color: var(--muted);
-}
-.stage > :is(.row, .signals, .popup),
-.switcher {
-  position: absolute;
-  background: var(--chrome);
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  box-shadow: 0 4px 14px #0002;
-  padding: 4px;
-}
-.stage > .signals {
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  max-width: 95%;
-  overflow: auto;
-}
-.signals > div {
-  gap: 4px;
-  padding: 0 8px;
-}
-.signals > div + div {
-  border-left: 1px solid var(--line-strong);
-}
-.signals h3 {
-  margin: 0 6px;
-}
-.signals b {
-  font: 600 12px/20px var(--mono);
-  min-width: 20px;
-  text-align: center;
-  border-radius: 5px;
-  background: var(--line);
   color: var(--ink);
+  display: grid;
+  height: 100dvh;
+  overflow: hidden;
+  grid-template:
+    "head head" 52px
+    "tools signals" 46px
+    "parts sheet" minmax(0,1fr)
+    "foot foot" 52px / 188px minmax(0,1fr);
 }
-.signals b[data-bit="1"] {
-  background: var(--accent);
-  color: #13251b;
+.study header, .study footer, .history, .instruments, .study aside button, .compare {
+  display:flex;
+  align-items:center;
 }
-.stage > .tools {
-  left: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  flex-direction: column;
-  gap: 4px;
+.study header { grid-area:head; border-bottom:1px solid var(--line); padding:0 20px; gap:14px }
+.mark { color:var(--ink); flex:none }
+.sample { position:relative; min-width:0 }
+.sample:after { content:""; position:absolute; right:3px; top:40%; width:7px; height:7px; border:solid currentColor; border-width:0 1.5px 1.5px 0; transform:rotate(45deg); pointer-events:none }
+.sample select { field-sizing:content; max-width:100%; appearance:none; padding:0 22px 0 0; cursor:pointer; font:600 16px var(--sans); letter-spacing:-.03em; background:transparent }
+.history { margin-right:auto; border-left:1px solid var(--line); padding-left:12px }
+.study button:enabled { cursor:pointer }
+.history button, #shortcuts-toggle { display:grid; place-items:center; width:34px; height:34px; border-radius:5px }
+.history button:disabled { opacity:.28 }
+.study :is(.history,aside,.compare) button:enabled:hover, #shortcuts-toggle:hover { background:var(--hover) }
+.study :is([aria-label="Simulation"],[aria-label="Canvas tools"],[aria-label="Canvas zoom"],#named-outputs) {
+  border:none; padding:0; margin:0; border-radius:0; background:none; box-shadow:none;
 }
-.zoom {
-  bottom: 18px;
-  right: 18px;
-  font: 12px var(--mono);
+.study [aria-label="Simulation"] button { font-size:12px }
+.study kbd { display:none }
+.study .instruments { grid-area:tools; justify-content:center }
+.study [aria-label="Canvas tools"] { flex-direction:row; gap:6px }
+.study [aria-label="Canvas tools"] button[aria-pressed=true] { background:var(--ink); color:var(--surface) }
+.study #named-outputs { grid-area:signals; max-width:100%; min-width:0; justify-self:center; align-self:center; grid-auto-flow:column }
+.study .signal-group { border-block:0; padding:0 10px }
+.study .signal-group h2, .study aside h2, .study #status {
+  color:var(--muted); font:550 12px var(--sans);
 }
-.stage > .sim {
-  bottom: 18px;
-  left: 18px;
-  padding-left: 12px;
+.study .signal-list { background:none }
+.study .signal-bits { border-radius:4px; background:var(--hover) }
+.study .signal-bits[data-level="1"] { background:var(--high) }
+.study aside { grid-area:parts; overflow:auto }
+.study aside button { justify-content:center; flex-direction:column; gap:6px; height:56px; font-size:12px; font-weight:500; border-radius:5px }
+.study aside button[aria-pressed=true] { color:var(--highlight); background:var(--hover) }
+.study aside svg { flex:none }
+.drawing { grid-area:sheet; position:relative; container-type:size }
+.study footer { grid-area:foot; position:relative; padding:0 16px; justify-content:space-between; border-top:1px solid var(--line) }
+.compare { position:absolute; left:50%; transform:translateX(-50%); border:1px solid var(--line-strong); border-radius:24px; background:var(--surface); padding:2px; box-shadow:0 2px 6px #0001 }
+.compare button { font:20px/28px var(--sans); width:30px; border-radius:50% }
+.compare b { min-width:130px; text-align:center; font-size:12px; font-weight:550 }
+.study #status button { color:var(--highlight); font-size:12px; text-transform:none }
+.study #circuit { background:radial-gradient(var(--grid) .85px,transparent 1.1px) var(--grid-position) / var(--spacing-grid) var(--spacing-grid) }
+.study #circuit .body { stroke:var(--ink); fill:var(--surface); stroke-width:1.45 }
+.study #circuit :is(.id-label,.node-value) { paint-order:stroke; stroke:var(--surface); stroke-width:5; stroke-linejoin:round }
+.study #circuit .kind-label { font-weight:500; font-size:10px }
+.study #circuit .node-value { font-size:14px }
+.study #circuit:not([data-wiring]) .editor-pin:not(:hover,:focus-visible) { stroke:var(--ink); stroke-width:1.25; r:3.4px }
+.study .component-handle[aria-pressed=true] { stroke:var(--highlight); fill:color-mix(in srgb,var(--highlight) 7%,transparent) }
+.study .component-handle:focus-visible { outline:none; stroke:var(--highlight); stroke-width:2 }
+.study .wire-line { stroke-linecap:round }
+.study .editor-wires g:focus-visible .wire-hit { stroke:color-mix(in srgb,var(--highlight) 25%,transparent) }
+.study [data-level="1"]>.wire-line { stroke-width:2.5 }
+.study .editor-wires g:hover>.wire-hit { stroke:color-mix(in srgb,var(--highlight) 13%,transparent) }
+
+/* Folio — a drawing sheet with a symbol catalogue. */
+
+.study .instruments, .study aside { border-right:1px solid var(--line); background:var(--chrome) }
+.study aside { padding:0 14px }
+.study aside section { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:13px 0; border-top:1px solid var(--line) }
+.study aside h2 { grid-column:1/-1; margin:0 0 6px 4px }
+.study aside button svg { width:32px; height:22px; stroke-width:1 }
+.study #circuit .id-label { font-family:var(--sans); font-weight:500 }
+.study .switch-track { rx:4px }
+.study #circuit .body { rx:2px }
+.study .drawing { border-top:1px solid var(--line) }
+
+/* Narrow mode keeps one tool row and gives the drawing the remaining height. */
+@media(max-width:800px) {
+  .study {
+    grid-template:
+      "head head" 52px
+      "signals signals" auto
+      "sheet sheet" minmax(0,1fr)
+      "parts parts" 68px
+      "tools zoom" 48px
+      "foot foot" 46px / 1fr 1fr;
+  }
+  .study header { gap:4px; padding:0 8px }
+  .study .mark { width:20px }
+  .study .sample select { font-size:16px }
+  .history { padding:0; border:0 }
+  .study header kbd, .study header button span, .study #shortcuts-toggle { display:none }
+  .study [aria-label="Simulation"] button, .history button { padding:0; width:34px; min-width:34px }
+  .study [aria-label="Simulation"] { margin-left:auto }
+  .study #named-outputs { display:grid; grid-auto-flow:column; align-content:center; justify-self:stretch; overflow:hidden; min-height:54px; border:0; border-bottom:1px solid var(--line) }
+  .study .signal-group, .study .signal-list { display:flex; padding:0 }
+  .study .signal-group { padding:0 5px }
+  .study .signal-group + .signal-group { border-left:1px solid var(--line) }
+  .study .signal-group h2 { display:none }
+  .study .signal-list button, .study dl.signal-list>div { width:auto; padding:4px 8px; border:none; font-size:12px }
+  .study .signal-bits { font-size:12px; min-width:20px; line-height:21px }
+  .study aside { display:flex; width:100%; max-width:100%; align-self:center; border-radius:0; padding:0 6px; border-width:1px 0; border-style:solid; border-color:var(--line) }
+  .study aside section { display:flex; border:0; margin:0; padding:0; gap:0 }
+  .study aside h2 { display:none }
+  .study aside button { flex:none; width:58px; height:62px }
+  .study aside button span { display:block }
+  .study .instruments { padding:0; justify-content:center; border:0; background:none }
+  .study [aria-label="Canvas tools"] { gap:0 }
+  .study footer { display:contents }
+  .study #status { display:none }
+  .study #status:has(button) { display:block; grid-area:foot; align-self:center; padding-left:8px }
+  .study #status:has(button) ~ .compare { justify-self:end; margin-right:6px }
+  .study .compare { position:static; transform:none; grid-area:foot; place-self:center }
+  .study [aria-label="Canvas zoom"] { grid-area:zoom; justify-content:center }
+  .study [aria-label="Canvas zoom"] button { min-width:36px; width:36px }
+  .study [aria-label="Canvas zoom"] button:nth-child(2) { width:48px }
+  .study { grid-template-rows:52px auto minmax(0,1fr) 108px 48px 46px }
+  .study aside { display:grid; grid-template-columns:repeat(5,1fr); padding:3px }
+  .study aside section { display:contents }
+  .study aside button { height:49px; width:auto; gap:2px }
+  .study .history button, .study [aria-label="Simulation"] button { height:44px }
+  .study #clock-playback { min-width:34px }
+  .study .sample { margin-right:auto }
+  .study .history { margin-right:0 }
+  .study .mark { flex-shrink:0 }
 }
-.sim {
-  gap: 9px;
-  font-size: 12px;
-  font-weight: 550;
+@media (max-width:360px) {
+  .study .mark { display:none }
+  .study .sample select { font-size:14px; padding-right:16px }
+  .study .signal-list button, .study dl.signal-list>div { padding:4px }
+  .study dl.signal-list { gap:3px }
 }
-.sim > svg {
-  color: var(--accent);
+
+.study .input-switch[data-level="1"] .switch-track { fill:var(--high); stroke:var(--high) }
+.study #circuit:not([data-wiring]) .editor-pin[data-connected]:not(:hover,:focus-visible) { opacity:0; r:6px }
+.study #circuit .editor-symbols > g:hover .editor-pin[data-connected]:not(:hover) { opacity:1; r:3.4px }
+.gap { stroke:var(--surface); stroke-width:8; fill:none; pointer-events:none }
+.junctions circle { fill:var(--signal); pointer-events:none }
+.study .editor-wires g[data-net] > .wire-hit { stroke:#194ede26; stroke-width:10 }
+.study .editor-wires g[aria-pressed=true] > .wire-hit { stroke:#194ede45 }
+.study #circuit .marks { stroke:var(--ink) }
+.iec { display:none }
+
+/* A — conventional symbols, green highs and a quiet square grid. */
+[data-design=A] #circuit { background-image:linear-gradient(to right,#44536b0d 1px,transparent 1px),linear-gradient(to bottom,#44536b0d 1px,transparent 1px) }
+[data-design=A] #circuit .id-label { font-weight:600 }
+[data-design=A] #circuit .kind-label { fill:var(--ink) }
+
+/* B — rectangular IEC notation. Keep internal values available on demand. */
+[data-design=B] { --ink:#171a1d; --high:#15181b; --low:#606469; --unknown:#383838; --surface:#fff; --grid:#dadddf }
+[data-design=B] .iec { display:inline; stroke:var(--ink); stroke-width:1.2; fill:var(--surface) }
+[data-design=B] .iec text { stroke:none; fill:var(--ink); font:550 15px var(--mono) }
+[data-design=B] #circuit g:has(> .iec) > :is(.body,.marks,.kind-label) { display:none }
+[data-design=B] #circuit g:has(> .iec):not(:hover,:focus-within) > .node-value:not([data-level=X]) { visibility:hidden }
+[data-design=B] #circuit .id-label { font:500 12px var(--mono) }
+[data-design=B] #circuit :is(.body,.switch-track) { rx:0; stroke-width:1.2 }
+[data-design=B] .wire-line { stroke-width:1.1 }
+[data-design=B] [data-level="1"] > .wire-line { stroke-width:2.2 }
+
+/* C — show the value inside the gate and follow the determining paths. */
+[data-design=C] { --surface:#fcfcfa; --high:#00604f; --grid:#e0e3e1 }
+[data-design=C] #circuit g:has(> .iec) > .kind-label { display:none }
+[data-design=C] #circuit g:has(> .iec) > .node-value { transform:translateY(-33px); stroke:none }
+[data-design=C] #circuit [data-kind=NOT] > .node-value { transform:translate(-16px,-33px) }
+[data-tracing] .editor-wires > [data-wire-to]:not([data-net]) > .wire-line { opacity:.32 }
+[data-tracing] .editor-symbols > g:not([data-traced],:hover,:focus-within) > :is(.body,.marks,.id-label) { opacity:.55 }
+.trace-lines .gap { stroke-width:12 }
+.trace-band { stroke:#cfdefa; stroke-width:8; fill:none }
+.study #circuit[data-tracing] .editor-symbols > g[data-traced] .body { stroke:var(--highlight); stroke-width:1.8; fill:#eff4ff }
+.study #status:has(~ .trace):not(:has(button)) { display:none }
+.study #status:has(button) ~ .trace { display:none }
+.trace { max-width:calc(50% - 112px); display:flex; align-items:center; gap:8px; font-size:12px; font-weight:550; color:var(--ink); background:var(--surface) }
+.trace select { font:600 12px var(--mono); padding:4px 6px; border:1px solid var(--line-strong); border-radius:4px; cursor:pointer; max-width:130px }
+.trace span { font:500 12px var(--mono); color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+@media (max-width:800px) {
+  .trace { grid-area:sheet; z-index:1; max-width:calc(100% - 18px); place-self:start; margin:6px 8px }
 }
-.stage > .popup {
-  left: 62px;
-  top: 10px;
-  width: 232px;
-  max-height: calc(100% - 24px);
-  overflow: auto;
-  z-index: 3;
-  box-shadow: 0 12px 40px #0005;
+@media (max-width:480px) {
+  .study #status:has(button) ~ .compare { display:none }
 }
-.prototype .switcher {
-  position: fixed;
-  bottom: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: #f4f4f5;
-  color: #1a1b1d;
-  border-radius: 24px;
-  z-index: 2;
-  box-shadow: 0 3px 20px #0003;
-}
-.switcher b {
-  width: 100px;
-  text-align: center;
-  font-size: 12px;
-  font-weight: 600;
-}
-.prototype .switcher button:hover {
-  background: #dedfe0;
-  border-radius: 100%;
-}
-.B .stage > .tools {
-  flex-direction: row;
-  bottom: 18px;
-  left: 18px;
-  top: auto;
-  transform: none;
-}
-.B .stage > .signals {
-  top: 18px;
-  left: 18px;
-  transform: none;
-}
-.B .popup {
-  left: 16px;
-}
-.monitor {
-  border-left: 1px solid var(--line);
-  border-right: none;
-  padding: 22px 18px;
-}
-.monitor .signals,
-.monitor .signals > div {
-  display: block;
-  border: 0;
-  padding: 0;
-}
-.monitor h3 {
-  margin: 28px 0 10px;
-}
-.prototype .monitor .signals button {
-  width: 100%;
-  justify-content: space-between;
-  height: 40px;
-}
-.monitor .sim {
-  border-top: 1px solid var(--line);
-  padding-top: 16px;
-  margin-top: 24px;
-}
-.monitor .sim button:last-child {
-  margin-left: auto;
-}
-.C .stage > .tools {
-  top: 18px;
-  transform: none;
-  flex-direction: row;
-}
-@media (max-width: 900px) {
-  .dock,
-  .monitor {
-    width: 184px;
-  }
-  .stage .signals h3,
-  .count {
-    display: none;
-  }
-  .stage > .tools {
-    top: auto;
-    bottom: 70px;
-    flex-direction: row;
-    transform: none;
-  }
-  .stage > .zoom {
-    bottom: 70px;
-  }
-  .stage > .sim {
-    bottom: 70px;
-    left: 50%;
-    transform: translateX(-50%);
-  }
-}
-@media (max-width: 680px) {
-  .prototype header {
-    height: 48px;
-    padding: 0 8px;
-    gap: 0;
-  }
-  .prototype small,
-  .dock,
-  .stage > .sim,
-  .B .sim > svg {
-    display: none;
-  }
-  .prototype header strong {
-    margin-right: 8px;
-  }
-  .stage > .signals {
-    top: 10px;
-  }
-  .signals > div {
-    gap: 0;
-    padding: 0 2px;
-  }
-  .prototype .signals button {
-    padding: 0 5px;
-    gap: 5px;
-    font-size: 12px;
-  }
-  .stage > .tools,
-  .B .stage > .tools,
-  .C .stage > .tools {
-    top: auto;
-    left: 8px;
-    bottom: 64px;
-  }
-  .stage > .zoom {
-    right: 8px;
-    bottom: 64px;
-  }
-  .prototype .switcher {
-    bottom: 10px;
-  }
-  .stage > .popup {
-    top: auto;
-    bottom: 112px;
-    left: 8px;
-    max-height: calc(100% - 120px);
-  }
-  .work {
-    flex-direction: column;
-  }
-  .monitor {
-    order: -1;
-    width: 100%;
-    padding: 5px;
-    border-bottom: 1px solid var(--line);
-    overflow: auto;
-  }
-  .monitor strong,
-  .monitor h3 {
-    display: none;
-  }
-  .monitor .signals,
-  .monitor .signals > div {
-    display: flex;
-    justify-content: center;
-  }
-  .monitor .sim {
-    margin: 0;
-    padding: 0 8px;
-  }
-  .B .sim {
-    gap: 0;
-  }
-}
-.mobileSim {
-  display: none;
-}
-@media (max-width: 680px) {
-  .mobileSim {
-    display: block;
-  }
-  .mobileSim .sim {
-    gap: 2px;
-  }
-  .mobileSim .sim > svg {
-    display: none;
-  }
-}
-@media (min-width: 681px) and (max-width: 900px) {
-  .stage > .sim {
-    bottom: 15px;
-    left: 8px;
-    transform: none;
-  }
-  .stage > .signals {
-    width: max-content;
-  }
+.study #circuit [data-kind=CLOCK] .node-value { transform:translateY(-33px); stroke:none }
+.study #circuit [data-kind=CLOCK] .kind-label { display:none }
+.study #circuit .trace-lines { pointer-events:none }
+.study #circuit .trace-lines [data-level*="X"] .wire-line { stroke-dasharray:5 4; stroke:var(--unknown) }
+.study #circuit .trace-lines .wire-line { stroke-linejoin:round }
+@media (max-width:600px) {
+  .study #circuit .id-label, .study #circuit .node-value { font-size:16px }
+  .trace { font-size:11px; gap:5px }
+  .trace span { font-size:11px }
 }

@@ -2,6 +2,10 @@
 
 Before planning or changing product behavior, read [Product scope](docs/product-scope.md).
 
+### Independent testing
+
+For every implementation change, assign a separate test agent to verify the behavior. The test agent owns all new and changed tests, fixtures, and benchmark assertions. Derive expectations from the requirements and user workflows, reproduce regressions before the fix when possible, and verify the final result independently. The implementation agent may run tests but must leave test edits to the test agent.
+
 ### Issue tracker
 
 Work is tracked in GitHub Issues. See [Issue tracker](docs/agents/issue-tracker.md).

@@ -1,52 +1,69 @@
 @import "tailwindcss";
 
 /*
- * The editor's monochrome tokens. Signals read through line weight, dashes, and 0/1/X labels as well as tone.
+ * The editor's tokens: blue-gray neutral surfaces, ink for the drawing, and one action blue kept for selection, focus,
+ * and other interaction states. Signals read through line weight, dashes, and 0/1/X labels; tone is a second cue.
  * The Tailwind theme and the circuit renderer both read these properties.
+ *
+ * Contrast (WCAG 2.2) against the sheet, light / dark: ink 13.3 / 14.9, low wire 3.9 / 6.2 (3.2 / 4.2 on the selection
+ * halo), unknown 5.8 / 8.4, action 5.5 / 7.3, muted text 5.8 / 8.2.
  */
 :root {
   color-scheme: light dark;
-  --ink: #202427;
+  --ink: #242d40;
   --highlight: #176444;
-  --ink-strong: #000;
-  --muted: #6e6e6e;
-  --faint: #a3a3a3;
-  --line: #e7e7e7;
-  --line-strong: #cfcfcf;
+  --ink-strong: #141a26;
+  --muted: #596479;
+  --faint: #8993a6;
+  --line: #dae0e9;
+  --line-strong: #c4ccd9;
   --surface: #fff;
-  --chrome: #f7f8f9;
-  --hover: #f2f2f2;
-  --grid: #dde1e4;
-  --high: var(--ink-strong);
-  --low: var(--muted);
-  --unknown: var(--muted);
-  --unknown-text: #895000;
+  /* The paper the circuit is drawn on, a shade off the surrounding surfaces. */
+  --sheet: #fafbfd;
+  --chrome: #f6f8fb;
+  --hover: #f0f3f8;
+  --grid: #d5dce7;
+  /* The one accent: selection, keyboard focus, the active tool, and pins a wire can reach. */
+  --action: #245edb;
+  --action-tint: #eaf1ff;
+  /* Behind a hovered or selected wire. Light enough that a low wire on it keeps 3:1. */
+  --halo: #d9e6ff;
+  --high: var(--ink);
+  --low: #727f95;
+  --unknown: #995000;
+  --unknown-text: #995000;
   --error-text: #a61b1b;
-  --shadow: 0 1px 2px rgb(0 0 0 / .06), 0 8px 24px rgb(0 0 0 / .08);
+  --shadow: 0 1px 2px rgb(32 47 77 / .05), 0 6px 20px rgb(32 47 77 / .07);
   --sans: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ink: #f1f3f5;
+    --ink: #e2e7f0;
     --highlight: #b9f4d0;
-    --ink-strong: #fff;
-    --muted: #a6abb3;
-    --faint: #838a94;
-    --line: #313438;
-    --line-strong: #484b50;
-    --surface: #111315;
-    --chrome: #191b1e;
-    --hover: #292c30;
-    --grid: #2c3035;
-    --unknown-text: #ffc16a;
+    --ink-strong: #f7f9fc;
+    --muted: #a3adbf;
+    --faint: #7b869a;
+    --line: #2a313d;
+    --line-strong: #3b4452;
+    --surface: #161b24;
+    --sheet: #10141b;
+    --chrome: #1a1f29;
+    --hover: #232a36;
+    --grid: #2d3644;
+    --action: #79a0ff;
+    --action-tint: #1a2740;
+    --halo: #1e3358;
+    --low: #8a96ab;
+    --unknown: #e8a04c;
+    --unknown-text: #e8a04c;
     --error-text: #ff9a94;
     --shadow: 0 1px 2px rgb(0 0 0 / .5), 0 8px 24px rgb(0 0 0 / .45);
   }
 }
 
-/* shadcn/ui's semantic colors, mapped onto the monochrome tokens. Destructive actions stay monochrome too. */
+/* shadcn/ui's semantic colors, mapped onto the tokens. Destructive actions stay neutral. Focus rings take the accent. */
 @theme inline {
   --color-background: var(--surface);
   --color-foreground: var(--ink);
@@ -66,7 +83,9 @@
   --color-border: var(--line);
   --color-border-strong: var(--line-strong);
   --color-input: var(--line-strong);
-  --color-ring: var(--ink-strong);
+  --color-ring: var(--action);
+  --color-action: var(--action);
+  --color-action-tint: var(--action-tint);
   --color-chrome: var(--chrome);
   --color-grid: var(--grid);
   --font-sans: var(--sans);
@@ -82,15 +101,20 @@
     color: var(--ink);
     font: 13px/1.5 var(--sans);
   }
-  :focus-visible { outline: 2px solid var(--ink-strong); outline-offset: 2px; }
+  :focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 }
 
-/* The dotted grid behind the circuit. */
+/* Only the SVG background uses these. Inheriting them restyles the whole drawing on every zoom step. */
+@property --spacing-grid { syntax: "<length>"; inherits: false; initial-value: 24px; }
+@property --grid-position { syntax: "<length>+"; inherits: false; initial-value: 0px 0px; }
+
+/* The dotted grid on the sheet. Space before the canvas origin, where nothing can be placed, has no dots. */
 #circuit {
+  background-color: var(--sheet);
   background-image:
-    linear-gradient(to right, var(--surface) var(--origin-x), transparent var(--origin-x)),
-    linear-gradient(to bottom, var(--surface) var(--origin-y), transparent var(--origin-y)),
-    radial-gradient(var(--grid) 1px, transparent 1.2px);
+    linear-gradient(to right, var(--sheet) var(--origin-x), transparent var(--origin-x)),
+    linear-gradient(to bottom, var(--sheet) var(--origin-y), transparent var(--origin-y)),
+    radial-gradient(var(--grid) .9px, transparent 1.1px);
   background-size: auto, auto, var(--spacing-grid) var(--spacing-grid);
   background-position: 0 0, 0 0, var(--grid-position);
 }
@@ -104,9 +128,9 @@
 [data-level="X"] { --signal: var(--unknown); }
 
 /* Signal legend strokes, drawn the same way as wires. */
-.legend path { stroke: var(--signal); stroke-width: 1.5; }
-.legend [data-level="1"] path { stroke-width: 3; }
-.legend [data-level="X"] path { stroke-dasharray: 4 3; }
+.legend path { stroke: var(--signal); stroke-width: 1.4; }
+.legend [data-level="1"] path { stroke-width: 2.8; }
+.legend [data-level="X"] path { stroke-dasharray: 5 3.5; }
 
 /* Give short groups their intrinsic width before sharing the remaining space. */
 .signal-strip { grid-auto-flow: column; grid-auto-columns: minmax(0, auto); }
@@ -145,7 +169,8 @@
   text-align: center;
   background: var(--line);
 }
-.signal-bits[data-level="1"] { background: var(--highlight); color: var(--surface); }
+/* A 1 fills with ink, as a high output does on the canvas. */
+.signal-bits[data-level="1"] { background: var(--ink); color: var(--surface); }
 @media (max-width: 640px) {
   .signal-strip { grid-auto-flow: row; }
   .signal-group + .signal-group { border-left: 0; border-top: 1px solid var(--line-strong); }

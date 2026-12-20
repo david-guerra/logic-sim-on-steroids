@@ -1,5 +1,6 @@
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
@@ -10,6 +11,10 @@ export default defineConfig(({ mode }) => {
   const editor = mode === "editor" || prototype;
   return {
     root: fileURLToPath(new URL(".", import.meta.url)),
+    // Use the existing benchmark circuit without committing a generated copy.
+    define: prototype ? {
+      __DENSE_SHEET__: execFileSync(process.execPath, ["examples/dense-sheet/generate.mjs"], { encoding: "utf8" }),
+    } : {},
     plugins: editor ? [react(), tailwindcss(), viteSingleFile()] : [viteSingleFile()],
     resolve: { alias: { "@": fileURLToPath(new URL("src/editor", import.meta.url)) } },
     assetsInclude: ["**/*.wasm"],

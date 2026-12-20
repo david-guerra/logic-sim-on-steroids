@@ -128,7 +128,7 @@ export function ZoomControls({ className }: { className?: string }) {
   return (
     <div role="group" aria-label="Canvas navigation"
       className={cn("flex items-center rounded-[9px] border bg-background p-0.5 shadow-xs", className)}>
-      <button type="button" id="hand-tool" className={cn(zoomButton, "aria-pressed:bg-accent aria-pressed:text-foreground")}
+      <button type="button" id="hand-tool" className={cn(zoomButton, "aria-pressed:bg-action-tint aria-pressed:text-action")}
         aria-label="Hand tool" aria-pressed={hand} aria-keyshortcuts="H"
         title={hand ? "Exit hand tool (H or Esc)" : "Hand tool · Pan canvas (H)"}
         onClick={() => {

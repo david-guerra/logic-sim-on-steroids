@@ -49,7 +49,7 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals }: {
         </Button>
         <div className="flex-1" />
         {simulation && <SimulationControls className="border-r pr-2" />}
-        <Button variant="ghost" className={`${barButton} aria-pressed:bg-accent`} id="signals-toggle" aria-pressed={signalsOpen}
+        <Button variant="ghost" className={`${barButton} aria-pressed:bg-action-tint aria-pressed:text-action`} id="signals-toggle" aria-pressed={signalsOpen}
           aria-controls="signals" title="Signals" onClick={onToggleSignals}>
           <WorkspaceIcon name="signals" /><span className="max-sm:sr-only">Signals</span>
         </Button>

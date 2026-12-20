@@ -5,7 +5,6 @@ import type { Point } from "../model/layout";
 import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
 import { useSavedChoices } from "./use-saved-choices";
 import { busChoices, choices } from "./component-choices";
-export { choices } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 

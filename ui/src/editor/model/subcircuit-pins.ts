@@ -19,7 +19,7 @@ export interface PinDescriptor {
 }
 
 /** Visible pins in drawing order, with directions from the component or its saved definition. */
-export function pinsFor(part: AuthoringComponent, definition?: CircuitDefinition, wires?: AuthoringWire[]): PinDescriptor[] {
+export function pinsFor(part: AuthoringComponent, definition?: CircuitDefinition, wires?: readonly AuthoringWire[]): PinDescriptor[] {
   if (part.type !== "SUBCIRCUIT") {
     const input = (id: string, width: number, y = 0): PinDescriptor => ({ id, direction: "input", width, offset: { x: 0, y } });
     const output = (id: string, width: number, y = 0): PinDescriptor => ({ id, direction: "output", width, offset: { x: PORT_OUT, y } });

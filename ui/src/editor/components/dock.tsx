@@ -6,7 +6,7 @@ import { WorkspaceIcon } from "./workspace-icon";
 
 const dockButton = "flex h-[53px] min-w-[60px] flex-col items-center justify-center gap-1 rounded-xl px-2 text-[11.5px] "
   + "font-medium text-foreground outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring "
-  + "aria-expanded:bg-accent aria-pressed:bg-accent max-sm:min-w-0 max-sm:flex-1";
+  + "aria-expanded:bg-action-tint aria-expanded:text-action aria-pressed:bg-action-tint aria-pressed:text-action max-sm:min-w-0 max-sm:flex-1";
 
 const menuOf = (kind: PartKind | "SUBCIRCUIT" | undefined) =>
   (Object.keys(dockMenus) as DockMenu[]).find((menu) => dockMenus[menu].parts.some((part) => part.kind === kind));

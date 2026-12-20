@@ -1485,7 +1485,8 @@ test("the context bar edits the selection: toggle, width, rename, and remove", {
     return bar.y + bar.height <= dock.y;
   };
 
-  const wireMiddle = await point(Math.round((174 + 366) / 2), 165);
+  // A's wires to Y and Z share a run up to the junction where Z's turns off, so click past it, on Y's own segment.
+  const wireMiddle = await point(Math.round((174 + 366) / 2) + 48, 165);
   await driver.actions().move(wireMiddle).click().perform();
   assert.ok(await (await find("#selection-actions")).isDisplayed());
   assert.equal(await sitsAboveDock(), true, "the selection's actions sit above the dock");
@@ -2182,7 +2183,8 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
       "the open circuit, its parent and its indirect dependent cannot be placed");
   }
   await reopen(saved.id);
-  await driver.actions().move(await point(665, 635)).doubleClick().perform();
+  // Open the picker on empty canvas beside the outputs. The carry chain's right-angled detours run below the adders.
+  await driver.actions().move(await point(900, 200)).doubleClick().perform();
   await driver.wait(until.elementLocated(By.css(`#component-picker [data-place="${fullAdder.id}"]`)), 5000);
   assert.equal((await findAll(`#component-picker [data-place="${nested.id}"]`)).length, 0);
   await type(Key.ESCAPE);
@@ -3426,12 +3428,15 @@ test("Firefox builds a bus ALU and tests its placement through MCP", { timeout: 
   await wire("Select", "out", "add_mode", "in");
   await wire("zero", "out", "adder", "Cin");
   await wire("join", "out", "Result", "in");
+  // Place every gate before wiring them: right-angled routes run along pin rows, where a later placement would land on a wire.
   for (const bit of [0, 1, 2, 3]) {
     const y = 110 + bit * 130;
     await place("AND", `and${bit}`, 430, [110, 415, 505, 595][bit]);
     await place("AND", `sum${bit}`, 610, y);
     await place("AND", `logic${bit}`, 750, y);
     await place("OR", `result${bit}`, 890, y);
+  }
+  for (const bit of [0, 1, 2, 3]) {
     await wire("splitA", `bit${bit}`, "adder", `a${bit}`);
     await wire("splitB", `bit${bit}`, "adder", `b${bit}`);
     await wire("splitA", `bit${bit}`, `and${bit}`, "a");
@@ -3910,7 +3915,7 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
     }] },
   };
   const directory = await writeDenseWorkspace(t, { Dense: target, tooManyComponents, tooManyWires });
-  const { driver, find, findAll, click, type, value, reopen, save, client } = await openSharedEditor(t, directory);
+  const { driver, find, findAll, click, type, value, reopen, save, client, pinCenter, distance } = await openSharedEditor(t, directory);
   const expectedOutputs = denseTrace.map((word) => ({ Result1: word, Result32: word }));
   const testCircuit = (id) => client.callTool({ name: "test_circuit", arguments: {
     id, input_sequence: denseTrace.map(() => ({})), expected_outputs: expectedOutputs,
@@ -3921,10 +3926,22 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
   await state("X000100");
   assert.equal((await findAll("[data-component]")).length, 256);
   assert.equal((await findAll("[data-wire-to]")).length, 512);
+  const showOrigin = async () => {
+    await click('[aria-label="Reset zoom to 100%"]');
+    await driver.executeScript(`
+      document.querySelector('[data-component="Clock1"]').scrollIntoView({ block: "start", inline: "start" });
+    `);
+  };
+  await showOrigin();
+  const anchor = await pinCenter("And1", "out");
+  const separation = async () => distance(anchor, await pinCenter("Or1", "out"));
+  const before = await separation();
+  await driver.actions().scroll(Math.round(anchor.x), Math.round(anchor.y), 0, -120).perform();
+  await driver.wait(async () => await separation() > before, 2000, "wheel zoom spreads the dense sheet's pins apart");
+  assert.ok(distance(anchor, await pinCenter("And1", "out")) < 2, "the pin under the pointer stays in place");
   const farHandle = '[data-component="Clock4"] .component-handle';
-  await click('[aria-label="Reset zoom to 100%"]');
+  await showOrigin();
   await driver.executeScript(`
-    document.querySelector('[data-component="Clock1"]').scrollIntoView({ block: "start", inline: "start" });
     document.querySelector('[data-component="Result3"] [data-pin="in"]').focus({ preventScroll: true });
   `);
   assert.ok(await driver.executeScript(`
