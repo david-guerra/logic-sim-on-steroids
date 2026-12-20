@@ -28,6 +28,7 @@ const paths = {
   alignColumn: "M12 2v20M5 6h14v4H5zM8 14h8v4H8z",
   spaceEvenly: "M3 4v16M21 4v16M8 7v10M16 7v10M3 12h18",
   duplicate: "M9 8h11v12H9zM5 16H3V3h12v2",
+  branch: "M2 17h20M10 17V7h10M17 4l3 3-3 3",
 };
 
 export function WorkspaceIcon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {

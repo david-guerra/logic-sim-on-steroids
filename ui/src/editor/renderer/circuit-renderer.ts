@@ -1,4 +1,5 @@
 import type { AuthoringWire } from "../../../../engine/types";
+import type { Guide } from "../model/alignment";
 import type { PinRef } from "../model/circuit-edits";
 import type { EditorState, FocusTarget } from "../model/editor-model";
 import type { Point, Size } from "../model/layout";
@@ -30,6 +31,8 @@ export interface CircuitRenderer {
   movePreview(origin: Point): void;
   /** Draws the box being dragged to select components, in canvas coordinates, or hides it. */
   showSelectionBox(box: (Point & Size) | undefined): void;
+  /** Draws the guides a dragged part lines up with, in canvas coordinates. None hides them. */
+  showGuides(guides: readonly Guide[]): void;
   /** The canvas area the drawn components cover: all of them, or only those listed. */
   contentBounds(ids?: readonly string[]): Point & Size;
   setView(view: Point & Size & { scale: number }): void;

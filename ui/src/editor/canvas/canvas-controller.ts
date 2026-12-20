@@ -1,8 +1,10 @@
+import type { AuthoringWire } from "../../../../engine/types";
 import type { CanvasView } from "./canvas-view";
+import { alignmentFor, type Alignment } from "../model/alignment";
 import { bundleAnchor } from "../model/clipboard";
 import type { Follow } from "../model/command-queue";
 import type { EditorModel, EditorState } from "../model/editor-model";
-import { componentsInBox, pinLocation, pinNear, placementCenter, placementOrigin, type Point } from "../model/layout";
+import { componentsInBox, pinLocation, pinNear, placementCenter, placementOrigin, wireMidpoint, type Point } from "../model/layout";
 import { selectedComponents, type Selection } from "../model/selection";
 import type { CanvasHit, CircuitRenderer } from "../renderer/circuit-renderer";
 import { TouchGestures } from "./touch-gestures";
@@ -18,6 +20,9 @@ const HOLD_MS = 430;
 
 /** How many grid steps an arrow key moves the selection with Shift held. */
 const LARGE_STEPS = 4;
+
+/** How close, in screen pixels, a dragged part comes to lining up with another before it snaps to it. */
+const ALIGN_REACH = 7;
 
 const arrowSteps: Record<string, Point> = {
   ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
@@ -80,12 +85,17 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     id: string; follow: Follow; origin: Point; offset: Point; onSwitch: boolean;
     /** Set for a Shift-press on an unselected component, which a drag adds to the selection before moving it. */
     adds: boolean;
+    /** Lines the dragged component up with the parts that stay put, prepared when the drag starts. */
+    align?: (id: string, origin: Point, reach: number) => Alignment;
   }) | undefined;
   let boxPress: BoxPress | undefined;
   /** A finger resting on empty canvas, which becomes a selection box unless it moves first. */
   let hold: ReturnType<typeof setTimeout> | undefined;
-  /** A press on a pin that started a wire. A drag drops the wire on release. A click leaves it on the pointer. */
-  let wirePress: Press | undefined;
+  /**
+   * A press on a pin that started a wire. A drag drops the wire on release. A click leaves it on the pointer. A press on
+   * a wire holds the wire as `branch` until it becomes a drag, which starts a new wire from it. A click selects it.
+   */
+  let wirePress: (Press & { branch?: AuthoringWire; start?: Point }) | undefined;
   let pan: { pointer: number; last: Point } | undefined;
   /** Fingers on empty canvas pan the view, and a second finger pinches it, whatever the first finger touched. */
   const touches = new TouchGestures(DRAG_THRESHOLD);
@@ -95,6 +105,8 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   let clickHandled = false;
   /** What Space was pressed on, which it activates when it comes up unless the view panned meanwhile. */
   let spacePress: CanvasHit | undefined;
+  /** The element the pointer last rested on, so the pin or wire it shows changes only when the pointer moves on. */
+  let hovered: EventTarget | null = null;
 
   const at = (event: MouseEvent) => renderer.toCanvas(event.clientX, event.clientY);
   /**
@@ -109,15 +121,44 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     const pin = pinNear(draft, definitions, at(event), TOUCH_REACH / camera.zoomLevel());
     return pin ? { kind: "pin", pin } : hit;
   }
-  const pinUnder = (event: PointerEvent) => pinOf(aimedAt(event));
   const wiring = () => {
     const { interaction } = model.getState();
     return interaction.kind === "wiring" ? interaction : undefined;
   };
+  /** The pin a pending wire would end on: a pin, or the source of a wire whose signal a wire seeking an output joins. */
+  function targetOf(hit: CanvasHit) {
+    if (hit.kind === "pin") return hit.pin;
+    if (hit.kind === "wire" && wiring()?.direction === "input") return hit.wire.from;
+  }
+  const targetUnder = (event: PointerEvent) => targetOf(aimedAt(event));
+
+  /** Ends the pending wire where it was let go: on a pin or wire it can take, on empty canvas, or elsewhere to cancel. */
+  function endWire(hit: CanvasHit, point: Point) {
+    const target = targetOf(hit);
+    if (!target && hit.kind === "canvas") void model.dropWire(point);
+    else void model.finishWiring(target, point);
+  }
 
   function endComponentPress() {
     if (componentPress?.dragging) model.dropComponent();
     componentPress = undefined;
+    renderer.showGuides([]);
+  }
+
+  /** Shows the pin or wire under a resting pointer. Pins and wires show only while nothing else is under way. */
+  function hover(event: PointerEvent) {
+    if (event.target === hovered) return;
+    hovered = event.target;
+    const hit = renderer.hitAt(event);
+    if (hit.kind === "pin") {
+      const { draft, definitions } = model.getState();
+      model.inspect({ target: hit, at: pinLocation(draft, definitions, hit.pin) });
+    } else model.inspect(hit.kind === "wire" ? { target: hit, at: at(event) } : undefined);
+  }
+
+  function stopInspecting() {
+    hovered = null;
+    model.inspect(undefined);
   }
 
   /** Draws the selection box to a canvas point and selects what it touches, with any components it adds to. */
@@ -167,14 +208,17 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     if (componentPress) {
       const { dragging, id, follow, origin } = componentPress;
       componentPress = undefined;
+      renderer.showGuides([]);
       if (dragging) {
         model.dragComponent(follow(id), origin);
         model.dropComponent();
       }
     }
     if (wirePress) {
+      // A press on a wire that has not moved yet started nothing.
+      const started = !wirePress.branch;
       wirePress = undefined;
-      model.backOut();
+      if (started) model.backOut();
     }
     cancelHold();
     if (boxPress) {
@@ -217,6 +261,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       camera.reveal(center);
       void model.placePaste(center, again);
     } else if (hit.kind === "pin") void model.activatePin(hit.pin);
+    else if (interaction.kind === "attaching") model.backOut();
     else if (hit.kind === "component" && hit.area === "switch") void model.toggleInput(hit.id);
     else model.select(selectionOf(hit));
   }
@@ -233,6 +278,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
   const listeners: { [K in keyof HTMLElementEventMap]?: (event: HTMLElementEventMap[K]) => void } = {
     pointerdown(event) {
       if (event.isPrimary) clickHandled = false;
+      stopInspecting();
       const hit = event.pointerType === "touch" ? aimedAt(event) : renderer.hitAt(event);
       if (event.pointerType === "touch" && viewTakesTouch(event, hit)) return;
       if (!event.isPrimary || pan) return;
@@ -251,6 +297,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         event.preventDefault();
         return;
       }
+      // A press while parts are offered for a released wire puts the wire away.
+      if (model.getState().interaction.kind === "attaching") {
+        clickHandled = true;
+        model.backOut();
+        return;
+      }
       // A name still being typed is kept, and the press then acts on the renamed component.
       void model.settleRename();
       const point = at(event);
@@ -258,7 +310,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         // A wire following the pointer, or started from the keyboard, ends on the next press wherever it lands.
         clickHandled = true;
         wirePress = undefined;
-        void model.finishWiring(pinOf(hit), point);
+        endWire(hit, point);
         return;
       }
       if (hit.kind === "pin") {
@@ -266,6 +318,12 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         wirePress = { pointer: event.pointerId, pressedAt: screen(event), dragging: false };
         root.setPointerCapture(event.pointerId);
         void model.startWiring(hit.pin, "pointer");
+        return;
+      }
+      if (hit.kind === "wire") {
+        // Capturing on the wire keeps a click that never moves aimed at it, so it selects the wire.
+        wirePress = { pointer: event.pointerId, pressedAt: screen(event), dragging: false, branch: hit.wire, start: point };
+        (event.target as Element).setPointerCapture(event.pointerId);
         return;
       }
       if (hit.kind === "canvas") {
@@ -310,24 +368,46 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         return;
       }
       if (wirePress?.pointer === event.pointerId) {
-        travel(wirePress, screen(event));
-        model.aimWiring(point, pinUnder(event));
+        const dragged = travel(wirePress, screen(event));
+        if (wirePress.branch) {
+          // Dragging from a wire draws a new wire from its source, which joins the same signal.
+          if (!dragged) return;
+          void model.branchFrom(wirePress.branch, "pointer", wirePress.start);
+          wirePress.branch = undefined;
+        }
+        model.aimWiring(point, targetUnder(event));
         return;
       }
       const pending = wiring();
       if (pending) {
         // A keyboard wire follows the focused pin, not the mouse.
-        if (pending.source === "pointer" && !wirePress) model.aimWiring(point, pinUnder(event));
+        if (pending.source === "pointer" && !wirePress) model.aimWiring(point, targetUnder(event));
         return;
       }
-      if (componentPress?.pointer !== event.pointerId || !travel(componentPress, screen(event))) return;
+      if (componentPress?.pointer !== event.pointerId) {
+        if (!boxPress && !pan && event.pointerType !== "touch" && !camera.pans()) hover(event);
+        return;
+      }
+      if (!travel(componentPress, screen(event))) return;
       const { id, follow, offset } = componentPress;
+      const current = follow(id);
+      if (!componentPress.align) {
+        // The parts that move together stay out of the alignment: the selection, with the pressed part.
+        const { draft, definitions, selection } = model.getState();
+        const selected = selectedComponents(selection);
+        const moving = componentPress.adds || selected.includes(current) ? [...selected, current] : [current];
+        componentPress.align = alignmentFor(draft, definitions, moving);
+      }
       if (componentPress.adds) {
         // A Shift-drag on an unselected component adds it, then moves the whole selection.
         componentPress.adds = false;
-        model.toggleSelected(follow(id));
+        model.toggleSelected(current);
       }
-      model.dragComponent(follow(id), { x: point.x - offset.x, y: point.y - offset.y });
+      const wanted = { x: point.x - offset.x, y: point.y - offset.y };
+      // Alt drags freely, without lining up.
+      const { origin, guides } = event.altKey ? { origin: wanted, guides: [] } : componentPress.align(current, wanted, ALIGN_REACH / camera.zoomLevel());
+      renderer.showGuides(guides);
+      model.dragComponent(current, origin);
     },
     pointerup(event) {
       if (event.pointerType === "touch") {
@@ -357,8 +437,10 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       if (root.hasPointerCapture(event.pointerId)) root.releasePointerCapture(event.pointerId);
       const { dragging } = wirePress;
       wirePress = undefined;
-      // A press and release on the pin leaves the wire on the pointer until the next press.
-      if (dragging) void model.finishWiring(pinUnder(event), at(event));
+      // A press and release on a pin leaves the wire on the pointer until the next press. One on a wire selects it.
+      if (!dragging) return;
+      clickHandled = true;
+      endWire(aimedAt(event), at(event));
     },
     pointercancel(event) {
       cancelHold();
@@ -375,6 +457,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     },
     pointerleave() {
       pointerOnCanvas = undefined;
+      stopInspecting();
     },
     click(event) {
       if (clickHandled) return;
@@ -390,7 +473,9 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
         void model.placePaste(center, event.shiftKey);
       } else if (interaction.kind === "wiring") {
         // A mouse press ends a waiting wire. A finger on empty canvas may pan instead, so its tap ends the wire here.
-        void model.finishWiring(undefined, at(event));
+        void model.dropWire(at(event));
+      } else if (interaction.kind === "attaching") {
+        model.backOut();
       } else {
         const hit = renderer.hitAt(event);
         // Shift-click adds a component to the selection or takes it out, and leaves the rest of the selection alone.
@@ -445,12 +530,20 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
       activate(hit, event.shiftKey);
     },
     focusin(event) {
+      const hit = renderer.hitAt(event);
+      const pin = pinOf(hit);
+      const { draft, definitions } = model.getState();
       // Keyboard wiring previews the wire to whichever pin has focus.
-      const pin = pinOf(renderer.hitAt(event));
-      if (pin && wiring()?.source === "keyboard") {
-        const { draft, definitions } = model.getState();
-        model.aimWiring(pinLocation(draft, definitions, pin), pin);
-      }
+      if (pin && wiring()?.source === "keyboard") model.aimWiring(pinLocation(draft, definitions, pin), pin);
+      // The focused pin or wire shows its value, as one the pointer rests on does.
+      if (pin) model.inspect({ target: { kind: "pin", pin }, at: pinLocation(draft, definitions, pin) });
+      else if (hit.kind === "wire") {
+        const middle = wireMidpoint(draft, definitions, hit.wire);
+        model.inspect(middle && { target: hit, at: middle });
+      } else model.inspect(undefined);
+    },
+    focusout(event) {
+      if (!root.contains(event.relatedTarget as Node | null)) model.inspect(undefined);
     },
   };
 

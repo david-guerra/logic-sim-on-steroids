@@ -15,6 +15,7 @@ import { ContextBar } from "./context-bar";
 import { Dock } from "./dock";
 import { EditorContext, openPickerHere, placingKind, startPaste, startPlacement, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
+import { InspectionTip } from "./inspection-tip";
 import { isTyping } from "./keys";
 import { RenameField } from "./rename-field";
 import { ShortcutsDialog } from "./shortcuts-panel";
@@ -299,6 +300,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
             <ComponentPicker />
             <RenameField />
             <CanvasHint />
+            <InspectionTip />
             <EmptyBoard />
             <ContextBar menu={menu} keyboardPlacement={keyboardPlacement}
               onChoose={(kind, event) => place(kind, event.detail === 0)}

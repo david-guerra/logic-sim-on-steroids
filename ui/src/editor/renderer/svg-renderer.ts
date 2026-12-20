@@ -84,6 +84,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   }
   const pending = svg("path", { class: "pending-wire" });
   const selectionBox = svg("rect", { class: "selection-box" });
+  const guideLayer = svg("g", { class: "alignment-guides" });
+  /** The route of the wire picked up by one end, drawn faintly until the wiring ends. */
+  let replaced: DrawnWire | undefined;
   /** The copied components the preview shows while pasting. */
   let previewBundle: Extract<Interaction, { kind: "pasting" }>["bundle"] | undefined;
 
@@ -389,6 +392,12 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     marker.style.display = interaction.kind === "picking" ? "" : "none";
     if (interaction.kind === "picking") marker.setAttribute("transform", `translate(${interaction.at.x},${interaction.at.y})`);
     const wiring = interaction.kind === "wiring" ? interaction : undefined;
+    const replacing = wiring?.replaces && routes.get(routeKey(wiring.replaces));
+    if (replacing !== replaced) {
+      replaced?.group.removeAttribute("data-replaced");
+      replacing?.group.setAttribute("data-replaced", "");
+      replaced = replacing;
+    }
     for (const { part, pins } of parts) {
       for (const { descriptor: { id: pin }, port, dot } of pins) {
         const key = pinKey({ component: part.id, pin });
@@ -409,14 +418,16 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       }
     }
     root.toggleAttribute("data-wiring", wiring !== undefined);
-    if (!wiring) {
+    // A wire released on empty canvas stays drawn to where it was released while a part is chosen to end it.
+    const loose = wiring ?? (interaction.kind === "attaching" ? interaction : undefined);
+    if (!loose) {
       pending.remove();
       return;
     }
-    const { anchor, direction, end, snapped } = wiring;
-    const start = locate(anchor, positions);
+    const { anchor, direction } = loose;
+    const start = (loose.kind === "wiring" && loose.start) || locate(anchor, positions);
     // A valid target pulls the wire onto its pin. A rejected one leaves the wire on the pointer.
-    const tip = snapped?.reason === null ? locate(snapped.pin, positions) : end;
+    const tip = loose.kind === "attaching" ? loose.at : loose.snapped?.reason === null ? locate(loose.snapped.pin, positions) : loose.end;
     pending.setAttribute("d", direction === "output" ? loosePath(start, tip) : loosePath(tip, start));
     overlay.append(pending);
   }
@@ -457,6 +468,14 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       }
       for (const key of ["x", "y", "width", "height"] as const) selectionBox.setAttribute(key, String(box[key]));
       overlay.append(selectionBox);
+    },
+    showGuides(guides) {
+      if (!guides.length) {
+        guideLayer.remove();
+        return;
+      }
+      guideLayer.replaceChildren(...guides.map(({ from, to }) => svg("path", { d: `M ${from.x},${from.y} L ${to.x},${to.y}` })));
+      overlay.append(guideLayer);
     },
     contentBounds(ids) {
       if (!ids) return symbolLayer.getBBox();
@@ -501,7 +520,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       if (target.kind === "canvas") root.focus({ preventScroll: true });
       else if (target.kind === "component") partsById.get(target.id)?.handle.focus();
       else if (target.kind === "input") partsById.get(target.id)?.toggle?.focus();
-      else {
+      else if (target.kind === "pin") {
+        partsById.get(target.pin.component)?.pins.find(({ descriptor }) => descriptor.id === target.pin.pin)?.port.focus({ preventScroll: true });
+      } else {
         // Firefox can scroll to the SVG group origin when a new wire receives focus.
         // Keep the endpoints where the user just connected them.
         const route = [...routes.values()].find(({ wire }) => wireKey(wire) === wireKey(target.wire));

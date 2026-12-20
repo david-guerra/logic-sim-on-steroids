@@ -70,7 +70,7 @@ export function useSavedChoices(source: Point | "library" | undefined) {
 
   return {
     circuits: current?.circuits ?? [], error: current?.error, opening: current?.opening,
-    offline: !companion, loading: companion && !current,
+    offline: !companion, loading: companion && !current, rootId,
     reload: () => setRevision(value => value + 1), placeSaved,
   };
 }

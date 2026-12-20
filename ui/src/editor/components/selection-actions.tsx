@@ -1,8 +1,7 @@
 import { BusValueField } from "./bus-value-field";
 import { Button } from "@/components/ui/button";
 import { findComponent, pinKey, wireKey } from "../model/circuit-edits";
-import { outputValue, widthOf } from "../model/editor-model";
-import { definitionOf, pinsFor } from "../model/subcircuit-pins";
+import { widthOf, wireValue } from "../model/editor-model";
 import { startPaste, useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceIcon } from "./workspace-icon";
@@ -89,9 +88,10 @@ function OneSelected() {
   const { model, workspace: { companion, openSelectedSubcircuit } } = useEditorView();
   // Reading the draft only while idle keeps this panel still during drags and wiring.
   const draft = useEditor((state) => (state.interaction.kind === "idle" && state.selection ? state.draft : undefined));
-  const definitions = useEditor((state) => state.definitions);
   const levels = useEditor((state) => state.levels);
   const selection = useEditor((state) => state.selection);
+  const wireValueText = useEditor((state) => state.interaction.kind === "idle" && state.selection?.kind === "wire"
+    ? String(wireValue(state, state.selection.wire).value) : undefined);
   const part = draft && selection?.kind === "component" ? findComponent(draft, selection.id) : undefined;
   const wire = draft && selection?.kind === "wire" ? selection.wire : undefined;
   if (!part && !wire) return null;
@@ -101,14 +101,6 @@ function OneSelected() {
   const busValue = busInput && levels.buses?.components[busInput.id];
   const connected = resizable && draft!.netlist.wires.some(({ from, to }) => from.component === resizable.id || to.component === resizable.id);
   const initialPart = !busInput && (part?.type === "INPUT" || part?.type === "DFF") ? part : undefined;
-  let wireValue: string | undefined;
-  if (wire) {
-    const index = draft!.netlist.components.findIndex(({ id }) => id === wire.from.component);
-    const source = draft!.netlist.components[index];
-    const width = pinsFor(source, definitionOf(source, definitions))
-      .find(({ id, direction }) => id === wire.from.pin && direction === "output")?.width;
-    wireValue = String(outputValue(levels, source, index, wire.from, width));
-  }
 
   return (
     <div id="selection-actions" role="toolbar" aria-label="Selection actions"
@@ -118,7 +110,7 @@ function OneSelected() {
       ) : (
         <strong className="flex items-center gap-1 px-1 font-mono text-xs">
           {pinKey(wire!.from)}<WorkspaceIcon name="next" size={12} />{wireKey(wire!)}
-          <code className="ml-1 rounded bg-accent px-1.5">{wireValue}</code>
+          <code className="ml-1 rounded bg-accent px-1.5">{wireValueText}</code>
         </strong>
       )}
       {resizable && (connected ? (
@@ -160,6 +152,12 @@ function OneSelected() {
         </label>
       )}
       {rule}
+      {wire && (
+        <Button variant="ghost" className={barButton} data-action="branch" title="Branch from this signal"
+          onClick={(event) => void model.branchFrom(wire, event.detail === 0 ? "keyboard" : "pointer")}>
+          <WorkspaceIcon name="branch" size={16} />Branch
+        </Button>
+      )}
       {companion && part?.type === "SUBCIRCUIT" && (
         <Button variant="ghost" className={barButton} data-action="open-saved-circuit"
           aria-keyshortcuts="O" title="Open saved circuit (O)" onClick={openSelectedSubcircuit}>

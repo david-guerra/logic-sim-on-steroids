@@ -1,13 +1,18 @@
-import { useLayoutEffect, useRef, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { componentCount, widthOf } from "../model/editor-model";
+import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
+import { attachTypes, componentCount, widthOf } from "../model/editor-model";
 import type { Point } from "../model/layout";
+import { pinsFor, type Definitions } from "../model/subcircuit-pins";
 import { dockMenus, parts, PartIcon, type DockMenu, type PartKind } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { bits, SelectionActions, widthChoices } from "./selection-actions";
+import { useSavedChoices } from "./use-saved-choices";
 import { WorkspaceIcon } from "./workspace-icon";
 
 const field = "touch-target h-[30px] rounded-md border border-input bg-background px-1.5 text-xs text-foreground";
+const choice = "flex min-h-9 items-center gap-1.5 rounded-[7px] px-2.5 text-xs font-medium outline-none hover:bg-accent "
+  + "focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11";
 
 function Dismiss({ label, onClick }: { label: string; onClick(): void }) {
   return (
@@ -39,7 +44,7 @@ function MenuChoices({ menu, onChoose, onClose }: {
         className="grid grid-cols-3 gap-0.5 sm:flex">
         {choices.map((part) => (
           <button key={part.kind} type="button" data-choice={part.kind} onClick={(event) => onChoose(part.kind, event)}
-            className="flex min-h-9 items-center gap-1.5 rounded-[7px] px-2.5 text-xs font-medium outline-none hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11">
+            className={choice}>
             <PartIcon part={part} size={18} />{part.label}
           </button>
         ))}
@@ -125,8 +130,66 @@ function PasteBar() {
 }
 
 /**
- * The bar above the dock: a dock menu's parts, the part or copies being placed, or the selection's settings and
- * actions. It shows one of them at a time and hides while it has nothing to show.
+ * The parts that can end a wire released on empty canvas, at the wire's width: an Output or Input, a Split or Join for
+ * a bus, and each saved circuit pin that fits. The chosen part arrives connected where the wire was released.
+ */
+function AttachBar() {
+  const { model, workspace: { companion } } = useEditorView();
+  const attaching = useEditor((state) => state.interaction.kind === "attaching" ? state.interaction : undefined);
+  const { circuits, rootId } = useSavedChoices(attaching?.at);
+  /** The saved circuits' definitions, for their pins, with the list they were resolved for. */
+  const [resolved, setResolved] = useState<{ circuits: SavedCircuitSummary[]; definitions: Definitions }>();
+  useEffect(() => {
+    if (!companion || circuits.length === 0) return;
+    let active = true;
+    companion.resolveSubcircuits(circuits.map(({ id }) => id), rootId).then(
+      (definitions) => { if (active) setResolved({ circuits, definitions }); },
+      () => undefined,
+    );
+    return () => { active = false; };
+  }, [companion, circuits, rootId]);
+  if (!attaching) return null;
+  const { direction, width } = attaching;
+  const definitions = resolved?.circuits === circuits ? resolved.definitions : {};
+  const savedPins = circuits.flatMap(({ id, name }) => {
+    if (!Object.hasOwn(definitions, id)) return [];
+    const side = pinsFor({ id: "", type: "SUBCIRCUIT", circuitId: id }, definitions[id]).filter((pin) => pin.direction !== direction);
+    // A circuit with one pin on that side needs only its name.
+    return side.filter((pin) => pin.width === width)
+      .map((pin) => ({ value: JSON.stringify([id, pin.id]), label: side.length > 1 ? `${name} · ${pin.id}` : name }));
+  });
+  return (
+    <>
+      <strong className="mx-1 text-xs font-semibold">Connect {bits(width)}</strong>
+      <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
+      <div role="group" aria-label="Parts that fit this wire" className="flex flex-wrap gap-0.5">
+        {attachTypes(attaching).map((type) => {
+          const part = parts.find(({ kind }) => kind === type)!;
+          return (
+            <button key={type} type="button" data-attach={type} className={choice} onClick={() => void model.attach({ type })}>
+              <PartIcon part={part} size={18} />{part.label}
+            </button>
+          );
+        })}
+      </div>
+      {savedPins.length > 0 && (
+        <select id="attach-saved" aria-label="Connect a saved circuit" className={field} value=""
+          onChange={(event) => {
+            const [circuitId, pin] = JSON.parse(event.currentTarget.value) as [string, string];
+            void model.attach({ type: "SUBCIRCUIT", circuitId, pin, definitions, rootId });
+          }}>
+          <option value="">Saved circuit…</option>
+          {savedPins.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      )}
+      <Dismiss label="Cancel wire" onClick={() => model.backOut()} />
+    </>
+  );
+}
+
+/**
+ * The bar above the dock: a dock menu's parts, the part or copies being placed, the parts that can end a released
+ * wire, or the selection's settings and actions. It shows one of them at a time and hides while it has nothing to show.
  */
 export function ContextBar({ menu, keyboardPlacement, onChoose, onCloseMenu }: {
   menu: DockMenu | undefined;
@@ -136,14 +199,16 @@ export function ContextBar({ menu, keyboardPlacement, onChoose, onCloseMenu }: {
 }) {
   const placing = useEditor((state) => state.interaction.kind === "placing");
   const pasting = useEditor((state) => state.interaction.kind === "pasting");
+  const attaching = useEditor((state) => state.interaction.kind === "attaching");
   const selected = useEditor((state) => state.interaction.kind === "idle" && state.selection !== undefined);
-  const content = menu ? "menu" : placing ? "placing" : pasting ? "pasting" : selected ? "selection" : undefined;
+  const content = menu ? "menu" : placing ? "placing" : pasting ? "pasting" : attaching ? "attaching" : selected ? "selection" : undefined;
   return (
     <div id="context-bar" hidden={!content} data-content={content}
       className="absolute bottom-[94px] left-1/2 z-20 flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-[13px] border bg-background px-[7px] py-1.5 shadow-float max-sm:bottom-[84px]">
       {content === "menu" && <MenuChoices menu={menu!} onChoose={onChoose} onClose={onCloseMenu} />}
       {content === "placing" && <PlacementBar keyboard={keyboardPlacement} />}
       {content === "pasting" && <PasteBar />}
+      {content === "attaching" && <AttachBar />}
       {content === "selection" && <SelectionActions />}
     </div>
   );

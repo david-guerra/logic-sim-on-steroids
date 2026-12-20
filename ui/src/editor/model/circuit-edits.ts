@@ -76,6 +76,12 @@ export function connect({ netlist, positions }: Draft, wire: AuthoringWire): Dra
   return { netlist: { ...netlist, wires: [...netlist.wires, wire] }, positions };
 }
 
+/** Moves an end of the wire that drives `old`'s input pin, keeping the wire's place among the others. */
+export function reconnect({ netlist, positions }: Draft, old: AuthoringWire, wire: AuthoringWire): Draft {
+  const key = wireKey(old);
+  return { netlist: { ...netlist, wires: netlist.wires.map((candidate) => (wireKey(candidate) === key ? wire : candidate)) }, positions };
+}
+
 export function disconnect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {
   const key = wireKey(wire);
   return { netlist: { ...netlist, wires: netlist.wires.filter((candidate) => wireKey(candidate) !== key) }, positions };
