@@ -4,6 +4,7 @@ import { svg } from "../../circuit-svg";
 import type { Levels } from "../engine/circuit-engine";
 import { pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
 import { bundleAnchor } from "../model/clipboard";
+import { explanationOf, type Explanation } from "../model/explain";
 import { componentCount, placementLabel, componentValue, outputValue, type EditorState, type FocusTarget, type Interaction } from "../model/editor-model";
 import { boxAround, HANDLE_TOP, placementOrigin, routeKey, routeLayout, wireRoutes, type Point, type WireRoutes } from "../model/layout";
 import { selectedComponents, type Selection } from "../model/selection";
@@ -99,6 +100,8 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   /** The junction dots of each net, by its source pin. */
   const junctions = new Map<string, { at: string; circles: SVGCircleElement[] }>();
   let last: EditorState | undefined;
+  /** The explanation last drawn, whose parts and wires stay while the rest of the drawing fades. */
+  let traced: Explanation | undefined;
   // Keep the focus targets in the SVG. The margin gives Firefox time to reveal symbols as the viewport moves.
   const visibility = new IntersectionObserver((entries) => {
     for (const entry of entries) entry.target.toggleAttribute("data-offscreen", !entry.isIntersecting);
@@ -348,6 +351,29 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     }
   }
 
+  /**
+   * Marks the parts, wires, junctions, and unconnected pins that settle an explained signal. The canvas fades the rest,
+   * and keeps showing live values.
+   */
+  function drawTrace(explanation: Explanation | undefined) {
+    const mark = (element: Element, cause: boolean) => {
+      if (element.hasAttribute("data-cause") !== cause) element.toggleAttribute("data-cause", cause);
+    };
+    traced = explanation;
+    root.toggleAttribute("data-tracing", explanation !== undefined);
+    for (const { part, group, pins } of parts) {
+      mark(group, explanation?.components.has(part.id) ?? false);
+      for (const { descriptor, dot } of pins) mark(dot, explanation?.openPins.has(pinKey({ component: part.id, pin: descriptor.id })) ?? false);
+    }
+    const nets = new Set<string>();
+    for (const { wire, group } of routes.values()) {
+      const cause = explanation?.wires.has(wireKey(wire)) ?? false;
+      mark(group, cause);
+      if (cause) nets.add(pinKey(wire.from));
+    }
+    for (const [net, { circles }] of junctions) for (const circle of circles) mark(circle, nets.has(net));
+  }
+
   /** Draws copied components and the wires between them around the preview's origin, which is their middle. */
   function drawBundle({ bundle, context }: Extract<Interaction, { kind: "pasting" }>) {
     const layouts = new Map(bundle.components.map((part) => {
@@ -508,6 +534,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
         drawInteraction(interaction, draft.positions);
       }
       if (structure || selection !== last?.selection || interaction !== last?.interaction) drawPressed(selection, interaction);
+      const explanation = explanationOf(state);
+      // Moves redraw junction dots, which then take the trace's marks again.
+      if ((explanation || traced) && (explanation !== traced || structure || draft.positions !== last?.draft.positions)) drawTrace(explanation);
       last = state;
     },
     toCanvas(clientX, clientY) {

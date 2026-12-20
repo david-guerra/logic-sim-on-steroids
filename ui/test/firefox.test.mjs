@@ -990,7 +990,7 @@ test("Firefox completes the half-adder walkthrough with touch at phone width", {
 });
 
 test("Firefox places a bus and runs a clock from the library sheet at phone width", { timeout: 60_000 }, async (t) => {
-  const { driver, find, findAll, tap } = await openPhoneEditor(t, { example: false });
+  const { driver, find, findAll, tap, resize } = await openPhoneEditor(t, { example: false });
   const library = await find('aside[aria-label="Library"]');
   const libraryButton = await find('#dock [data-dock="library"]');
   const canvas = await (await find("#canvas-scroll")).getRect();
@@ -1029,6 +1029,28 @@ test("Firefox places a bus and runs a clock from the library sheet at phone widt
   const before = await clock.getText();
   await tap(await find("#step-clock"));
   await driver.wait(async () => await clock.getText() !== before, 3000, "Step clock steps the clock");
+
+  // A narrow Signals sheet still has room for three choices per bit and playback controls.
+  await tap(await find('[data-component]:has([data-pin][data-width="4"]) .component-handle'));
+  await tap(await find("#signals-toggle"));
+  await resize(320, 680);
+  const inspector = await find("#signal-inspector");
+  const bit = async (index, level) => tap(await find(`#signal-inspector [aria-label$="bit ${index} to ${level}"]`));
+  await bit(3, "1");
+  await bit(1, "X");
+  await driver.wait(until.elementTextContains(inspector, "10X0"), 3000);
+  assert.match(await inspector.getText(), /Unknown bit 1/);
+  await bit(1, "1");
+  await driver.wait(until.elementTextContains(inspector, "Hex A · Decimal 10"), 3000);
+  await bit(3, "0");
+  await driver.wait(until.elementTextContains(inspector, "0010"), 3000);
+  assert.deepEqual(await smallTouchTargets(driver, "#signals button"), []);
+  await tap(await find("#signals-tab-history"));
+  await tap(await find('[aria-label="Previous reading"]'));
+  assert.equal(await (await find("#signal-history .wave text:last-child")).getText(), "0010");
+  assert.match(await (await find("#signal-history")).getText(), /Hex A · Decimal 10/);
+  assert.deepEqual(await smallTouchTargets(driver, "#signals :is(button, select)"), []);
+  assert.equal(await inViewport(driver, await find("#signals")), true);
   assert.equal(await fitsPhoneWidth(driver), true);
 });
 
@@ -4725,4 +4747,98 @@ test("Firefox fans a signal out when two wires are drawn from the same output in
   assert.equal((await findAll(wireElement("X", "in"))).length, 1, "the first wire stays");
   await click('[data-component="A"] .switch-track');
   await driver.wait(async () => await value("X") === "1" && await value("Y") === "1", 3000, "both outputs follow A");
+});
+
+test("Firefox explains a half-adder output and follows an unknown wire to its open pin", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll, click, type, value } = await openEditor(t, { example: true });
+  await click('[data-component="Carry"] .component-handle');
+  await showSignals(driver);
+  await click('#signal-inputs [aria-label="Toggle input A"]');
+  await driver.wait(async () => await value("Sum") === "1", 3000);
+  const why = '#signal-inspector [aria-controls="signal-explanation"]';
+  await click(why);
+  const trace = await find("#signal-explanation");
+  assert.match(await trace.getText(), /1 AND 0 = 0/);
+  const opacity = async (target, pin) => Number(await (await find(wireElement(target, pin))).getCssValue("opacity"));
+  assert.equal(await opacity("AND", "b"), 1);
+  assert.ok(await opacity("AND", "a") < 1, "the high input does not hold Carry low");
+  assert.ok(await opacity("Sum", "in") < 1, "the other output is unrelated");
+  await click('#signal-inputs [aria-label="Toggle input B"]');
+  await driver.wait(until.elementTextContains(trace, "1 AND 1 = 1"), 3000);
+  assert.equal(await opacity("AND", "a"), 1, "both inputs now matter");
+
+  await focusWire(driver, await find(wireElement("AND", "b")));
+  await type(Key.ENTER, Key.DELETE);
+  await driver.wait(async () => await value("Carry") === "X", 3000);
+  await focusWire(driver, await find(wireElement("Carry", "in")));
+  await type(Key.ENTER);
+  await click(why);
+  assert.match(await (await find("#signal-explanation")).getText(), /AND\.b/);
+  assert.equal((await findAll('[data-component="AND"] .pin-dot[data-cause]')).length, 1);
+  await click("#signals-tab-history");
+  await driver.wait(async () => await opacity("Sum", "in") === 1, 2000, "leaving Live clears the trace");
+});
+
+test("Firefox watches a register, reviews a settled reading and plays from the live clock", { timeout: 60_000 }, async (t) => {
+  const { driver, find, findAll, click, place, drawWire, value } = await openEditor(t);
+  await place("INPUT", "data", 140, 150);
+  await place("CLOCK", "pulse", 140, 300);
+  await place("DFF", "held", 410, 200);
+  await drawWire("data", "held", "d");
+  await drawWire("pulse", "held", "clk");
+  await click('[data-component="held"] .component-handle');
+  await showSignals(driver);
+  await click('#signal-inspector [aria-label="Pin held"]');
+  await click('#signal-inputs [aria-label="Toggle input data"]');
+  await click("#step-clock");
+  await click('#signal-inputs [aria-label="Toggle input data"]');
+  await driver.wait(until.elementTextContains(await find("#flip-flop-sample"), "sampled D = 1"), 3000);
+  assert.equal(await value("data"), "0");
+  assert.equal(await (await find("#signal-pinned .signal-value")).getText(), "1");
+  await click('[data-component="pulse"] .component-handle');
+  await click("#signals-tab-history");
+  const title = await find("#history-reading");
+  assert.match(await title.getText(), /data = 0/);
+  assert.equal((await findAll("#signal-history .wave")).length, 2, "one clock and the pinned register");
+  const previous = '[aria-label="Previous reading"]';
+  await click(previous);
+  assert.equal(await title.getText(), "Step 1 ↑");
+  await click(previous);
+  assert.match(await title.getText(), /data = 1/);
+  assert.equal(await (await find("#signal-history > div:last-child .signal-value")).getText(), "X");
+  assert.equal(await value("held"), "1", "review leaves the live register on the canvas");
+  assert.equal(await value("pulse"), "1");
+  const controls = '[aria-label="Clock playback"]';
+  await click(controls + ' [aria-label="Clock speed"] option[value="250"]');
+  await click(controls + " button");
+  await driver.wait(until.elementTextContains(await find(controls), "Pause"), 3000);
+  await driver.wait(async () => /^Step [2-9]/.test(await title.getText()), 3000, "play continues from the latest reading");
+  await click(controls + " button");
+  assert.deepEqual(await simulationControls(findAll), ["Play", "Step clock", "Reset simulation"]);
+  await click("#reset-simulation");
+  await driver.wait(until.elementTextContains(title, "Reset"), 3000);
+  assert.equal(await (await find(previous)).isEnabled(), false);
+  await click('#signal-history [aria-label="Pin held"]');
+  assert.equal((await findAll("#signal-history .wave")).length, 1);
+  await click("#signals-tab-live");
+  assert.equal((await findAll("#signal-pinned")).length, 0);
+});
+
+test("Firefox keeps the chosen splitter lane when switching Signals tabs", { timeout: 45_000 }, async (t) => {
+  const { driver, find, click, place, drawWire } = await openEditor(t);
+  await place("BUS_INPUT", "data", 140, 180);
+  await place("SPLIT", "lanes", 410, 180);
+  await drawWire("data", "lanes", "in");
+  await click('[data-component="data"] .component-handle');
+  await showSignals(driver);
+  await click('[aria-label="Set data bit 3 to 1"]');
+  await click('[data-component="lanes"] .component-handle');
+  await click('#signal-inspector [aria-label="Outputs"] button:last-child');
+  await click("#signals-tab-history");
+  const history = await find("#signal-history");
+  assert.match(await history.getText(), /lanes\.bit3/);
+  assert.doesNotMatch(await history.getText(), /lanes\.bit0/);
+  assert.equal(await (await find("#signal-history .signal-value")).getText(), "1");
+  await click("#signals-tab-live");
+  assert.equal(await (await find('#signal-inspector [aria-label="Pin lanes.bit3"]')).getAttribute("aria-pressed"), "false");
 });

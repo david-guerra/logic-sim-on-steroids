@@ -29,6 +29,8 @@ const paths = {
   spaceEvenly: "M3 4v16M21 4v16M8 7v10M16 7v10M3 12h18",
   duplicate: "M9 8h11v12H9zM5 16H3V3h12v2",
   branch: "M2 17h20M10 17V7h10M17 4l3 3-3 3",
+  pin: "M9 3h6M10 3v6l-3 4v2h10v-2l-3-4V3M12 15v6",
+  back: "m15 6-6 6 6 6",
 };
 
 export function WorkspaceIcon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {

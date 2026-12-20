@@ -68,3 +68,7 @@ One simulation action that toggles every CLOCK component once and settles the ci
 **Clock playback**
 
 Automatic repetition of clock steps that can be paused and resumed from the current simulation state.
+
+**Signal history**
+
+The settled readings of the current simulation run in the browser editor, one for each clock step or input change. Reset and every new run start a new history. It is not saved.
