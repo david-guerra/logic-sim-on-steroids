@@ -1,7 +1,7 @@
 import {
   useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type AriaAttributes, type KeyboardEvent, type RefObject,
 } from "react";
-import type { ResolvedSavedCircuit, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
+import type { LeftOutFile, ResolvedSavedCircuit, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -143,8 +143,10 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
  * it here as a linked subcircuit, which the companion allows only for circuits without a clock or flip-flop that do
  * not contain this circuit.
  */
-function SavedTab({ hidden, search, onClose, onStarted }: {
+function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
   hidden: boolean;
+  /** The library is a sheet with little room, so the files left out start as one line. */
+  overlay: boolean;
   search: RefObject<HTMLInputElement | null>;
   onClose(): void;
   /** Placement or another circuit's draft has started, which closes a sheet over the canvas. */
@@ -155,7 +157,7 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
   const dirty = useSyncExternalStore(model.subscribe, workspace.isActiveDirty);
   const [query, setQuery] = useState("");
   const [chosen, setChosen] = useState<string>();
-  const [all, setAll] = useState<{ circuits?: SavedCircuitSummary[]; error?: string }>({});
+  const [all, setAll] = useState<{ circuits?: SavedCircuitSummary[]; leftOut?: LeftOutFile[]; error?: string }>({});
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -168,8 +170,8 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
   useEffect(() => {
     if (hidden || !companion) return;
     let current = true;
-    void companion.list().then(
-      (circuits) => { if (current) { setAll({ circuits }); setListedFor(listRequest); } },
+    void Promise.all([companion.list(), companion.listLeftOut()]).then(
+      ([circuits, leftOut]) => { if (current) { setAll({ circuits, leftOut }); setListedFor(listRequest); } },
       (error: Error) => { if (current) { setAll({ error: error.message }); setListedFor(listRequest); } },
     );
     return () => { current = false; };
@@ -262,6 +264,23 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
           {listing.error ?? (!listing.circuits ? "Loading saved circuits…" : circuits.length === 0 ? (term ? "No matching circuits" : "No saved circuits yet") : "")}
         </p>
       </div>
+      {listing.leftOut && listing.leftOut.length > 0 && (
+        <section aria-label="Files left out" className="max-h-32 shrink-0 overflow-y-auto border-t px-3.5 text-xs">
+          <details open={!overlay}>
+            <summary className="cursor-pointer py-2 font-semibold focus-visible:outline-2 focus-visible:outline-ring max-sm:py-3.5">
+              {listing.leftOut.length === 1 ? "1 file left out" : `${listing.leftOut.length} files left out`}
+            </summary>
+            <ul className="grid gap-1 pb-2">
+              {listing.leftOut.map(({ file, reason }) => (
+                <li key={file} className="[overflow-wrap:anywhere]">
+                  <span className="font-medium">{file}</span>
+                  <span className="block text-muted-foreground">{reason}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </section>
+      )}
       {selected && (
         <section aria-label="Saved circuit" className="grid max-h-[60%] shrink-0 gap-2 overflow-y-auto border-t px-3.5 py-3">
           <h3 className="text-[13px] font-semibold [overflow-wrap:anywhere]">{selected.name}</h3>
@@ -381,7 +400,7 @@ export function ComponentLibrary({ open, overlay, tab, focusRequest, onTab, onCl
       </div>
       <div className="h-2.5 shrink-0" />
       <ComponentsTab hidden={tab !== "components"} search={componentSearch} onPlace={onPlace} onClose={() => onClose(true)} />
-      <SavedTab hidden={tab !== "saved"} search={savedSearch} onClose={() => onClose(true)}
+      <SavedTab hidden={tab !== "saved"} overlay={overlay} search={savedSearch} onClose={() => onClose(true)}
         onStarted={() => { if (overlay) onClose(false); }} />
     </aside>
   </>);

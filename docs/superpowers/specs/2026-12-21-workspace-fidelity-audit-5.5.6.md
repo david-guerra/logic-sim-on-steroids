@@ -7,7 +7,7 @@ Compares the production editor (`ui/editor.html`) with the approved reference
 
 > The user asked for Sol 6.1 high. Codex hit its usage limit, so the audit that finished ran on
 > Claude Opus 5.5 (thread "Pre-5.5.6 full workspace fidelity audit"). Screenshots are in
-> `/Users/davidguerra/.t3/userdata/browser-artifacts/`. Outside the repo, so they may be cleaned up.
+> `browser-artifacts`. Outside the repo, so they may be cleaned up.
 
 Method note: over http the reference renders in an 866px frame that clips the dock. Add its
 `full` class (its file:// mode) to compare at real viewport sizes.

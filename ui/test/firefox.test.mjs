@@ -419,6 +419,18 @@ test("Firefox fits the half adder and zooms around the pointer", async (t) => {
   await expectIdentity(find, "Half adder", "Unsaved draft");
 });
 
+/** What a press reaches in the middle of the area the picker shares with the named controls. */
+const pickerOver = (driver, controls) => driver.executeScript(`
+  const picker = document.getElementById("component-picker");
+  const [a, b] = [picker, document.querySelector('[role="group"][aria-label="' + arguments[0] + '"]')]
+    .map((element) => element.getBoundingClientRect());
+  const [left, right] = [Math.max(a.left, b.left), Math.min(a.right, b.right)];
+  const [top, bottom] = [Math.max(a.top, b.top), Math.min(a.bottom, b.bottom)];
+  if (left >= right || top >= bottom) return "no overlap";
+  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+  return picker.contains(hit) ? "picker" : hit.closest("button")?.getAttribute("aria-label") ?? hit.outerHTML;
+`, controls);
+
 test("Firefox keeps the picker and its placement in view near the sheet origin", async (t) => {
   const { driver, find, click, type, centerOf, distance } = await openEditor(t);
   await driver.manage().window().setRect({ width: 1024, height: 500 });
@@ -1092,6 +1104,17 @@ test("Firefox places a bus and runs a clock from the library sheet at phone widt
   assert.deepEqual(await smallTouchTargets(driver, '[aria-label="Simulation"] button, [aria-label="Canvas navigation"] button, #dock button'), []);
   for (const group of ['[role="group"][aria-label="Canvas navigation"]', '[role="group"][aria-label="Simulation"]', "#dock"]) {
     assert.equal(await inViewport(driver, await find(group)), true, `${group} stays in view`);
+  }
+  // The quick picker opens on top of the controls floating in either corner.
+  for (const [across, controls] of [[0.1, "Canvas navigation"], [0.9, "Simulation"]]) {
+    await driver.executeScript(`
+      const { left, top, width } = arguments[0].getBoundingClientRect();
+      arguments[1].dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: left + width * arguments[2], clientY: top + 70 }));
+    `, await find("#canvas-scroll"), await find("#circuit"), across);
+    await driver.wait(until.elementIsVisible(await find("#component-picker")), 2000);
+    assert.equal(await pickerOver(driver, controls), "picker", `the picker opens on top of ${controls}`);
+    await driver.actions().sendKeys(Key.ESCAPE).perform();
+    await driver.wait(until.elementIsNotVisible(await find("#component-picker")), 2000);
   }
   const clock = await find('[data-component="CLOCK1"] .node-value');
   const before = await clock.getText();
@@ -1857,6 +1880,83 @@ test("the library scrolls to long saved names and keeps built-ins available afte
   await click("#library-tab-components");
   await click("#choice-AND");
   assert.ok(await (await find('[aria-label="AND preview"]')).isDisplayed());
+});
+
+test("the library names files it left out, keeps the other circuits usable and clears the notice on Reload", { timeout: 90_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-left-out-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const contents = (...ids) => JSON.stringify({
+    version: 1, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: ids.map((id) => ({ id, type: "INPUT", initial: 0 })), wires: [] },
+    positions: Object.fromEntries(ids.map((id, index) => [id, { x: 120, y: 120 + index * 60 }])),
+  });
+  const torn = "WideCombinationalSignalSelectorWithNamedPorts";
+  const good = ["Good", "Good 2", "Good 3", "Good 4"];
+  // The first circuit is selected, and its pins fill a few lines below the list, as a real circuit's do.
+  await writeFile(join(workspace, "Good.json"), contents("Kept", ...Array.from({ length: 8 }, (_, index) => `data${index}`)));
+  for (const name of good.slice(1)) await writeFile(join(workspace, `${name}.json`), contents("Other"));
+  await writeFile(join(workspace, "Twin.json"), contents("Twin"));
+  await cp(join(workspace, "Twin.json"), join(workspace, "Twin copy.json"));
+  await writeFile(join(workspace, `${torn}.json`), "{");
+  const code = await startCompanion(t, workspace);
+  const { driver, find, findAll, resize } = await openPhoneEditor(t, { example: false });
+  const click = async (selector) => (await find(selector)).click();
+  await resize(1240, 900);
+  await showWorkspace(driver);
+  await (await find("#pairing-code")).sendKeys(code);
+  await click("#workspace-connect");
+  await driver.wait(until.elementLocated(By.css("#workspace-dialog [data-circuit-id]")), 5000, "the other circuits are offered");
+  await click("#workspace-close");
+  await openSavedLibrary(driver);
+  const notice = await driver.wait(until.elementLocated(By.css('#library-saved section[aria-label="Files left out"]')), 5000);
+  const listed = async () => Promise.all((await findAll("[data-saved-circuit]")).map((row) => row.getText()));
+  assert.deepEqual(await listed(), good);
+  assert.ok(await notice.isDisplayed());
+  const text = await notice.getText();
+  assert.match(text, /^3 files left out/, "beside a wide canvas the names and reasons show under the count");
+  assert.match(text, new RegExp(`${torn}\\.json[\\s\\S]*damaged`, "i"));
+  assert.match(text, /Twin\.json[\s\S]*same circuit as[\s\S]*Twin copy\.json/i);
+  assert.match(text, /Twin copy\.json[\s\S]*same circuit as[\s\S]*Twin\.json/i);
+  assert.ok(await driver.executeScript("return arguments[0].scrollWidth <= arguments[0].clientWidth", notice), "long file names wrap");
+
+  // On a phone the library is a sheet. The notice is one line there, which leaves room for the circuits themselves.
+  await resize(390, 800);
+  await driver.wait(until.elementIsNotVisible(notice), 2000, "narrowing puts the library away");
+  await openSavedLibrary(driver);
+  await driver.wait(until.elementIsVisible(await find('[aria-label="Saved circuit pins"]')), 5000);
+  await driver.wait(async () => await notice.getText() === "3 files left out", 2000, "a phone shows only the count");
+  const summary = await find('section[aria-label="Files left out"] summary');
+  assert.equal(await inViewport(driver, summary), true);
+  assert.ok((await summary.getRect()).height >= 40, "the count is easy to tap");
+  const room = await driver.executeScript(`
+    const sheet = document.querySelector('aside[aria-label="Library"]').getBoundingClientRect();
+    const list = document.querySelector('#library-saved [role="list"]').getBoundingClientRect();
+    const reload = [...document.querySelectorAll('#library-saved button')].find((button) => button.textContent.trim() === 'Reload')
+      .getBoundingClientRect();
+    return { list: Math.min(list.bottom, sheet.bottom) - Math.max(list.top, sheet.top),
+      reload: reload.height > 0 && reload.top >= sheet.top && reload.bottom <= Math.min(sheet.bottom, innerHeight) };
+  `);
+  assert.ok(room.list >= 80, `two saved circuits fit above the notice, not ${room.list} px`);
+  assert.equal(room.reload, true, "Reload stays inside the sheet");
+  await summary.click();
+  await driver.wait(async () => await notice.getText() === text, 2000, "a tap shows the same names and reasons");
+  await resize(1240, 900);
+  const library = await find('aside[aria-label="Library"]');
+  await driver.wait(async () => (await library.getRect()).width === 246, 2000, "widening docks the library");
+
+  await click('[data-action="open-saved"]');
+  await driver.wait(until.elementLocated(By.css('[data-component="Kept"]')), 5000, "a circuit beside them still opens");
+
+  const reload = () => driver.findElement(By.xpath('//div[@id="library-saved"]//button[normalize-space(.)="Reload"]')).click();
+  await rm(join(workspace, "Twin copy.json"));
+  await reload();
+  await driver.wait(async () => (await listed()).length === 5, 5000, "the circuit with one file left is listed again");
+  assert.match(await (await find('section[aria-label="Files left out"]')).getText(), /^1 file left out/);
+  await writeFile(join(workspace, `${torn}.json`), contents("Mended"));
+  await reload();
+  await driver.wait(async () => (await listed()).length === 6, 5000, "the mended file is listed again");
+  assert.deepEqual(await listed(), [...good, "Twin", torn]);
+  await driver.wait(async () => (await findAll('section[aria-label="Files left out"]')).length === 0, 5000, "the notice goes away");
 });
 
 test("Firefox places a saved full adder and simulates its named pins", { timeout: 90_000 }, async (t) => {
@@ -3366,7 +3466,7 @@ test("the bundled MCP viewer toggles inputs and steps the clock in Firefox", { t
   }, viewer.text, circuit, result);
 
   await driver.switchTo().frame(await driver.findElement(By.css("iframe")));
-  const view = await driver.findElement(By.id("view"));
+  const view = await driver.wait(until.elementLocated(By.id("view")), 5_000, "the viewer loads in its frame");
   await driver.wait(until.elementIsVisible(view), 5_000);
   const input = await driver.findElement(By.css("#inputs button"));
   const step = await driver.findElement(By.id("step"));
@@ -5268,6 +5368,18 @@ test("New protects active and inactive untitled drafts and discards only the cho
   await circuitAction(driver, "New circuit");
   const guard = await find("#new-circuit-dialog");
   assert.ok(await guard.isDisplayed(), "active untitled draft requires an explicit choice");
+  assert.deepEqual(await driver.executeScript(`${contrastScript}
+    // Paints each button over the dialog, so a transparent or translucent one reads as the surface it shows.
+    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const painted = (...layers) => {
+      for (const layer of layers) { context.fillStyle = layer; context.fillRect(0, 0, 1, 1); }
+      return "rgb(" + [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ") + ")";
+    };
+    const surface = getComputedStyle(arguments[0]).backgroundColor;
+    return [...arguments[0].querySelectorAll("button")]
+      .filter((button) => contrast(painted(surface, getComputedStyle(button).backgroundColor), painted(surface)) >= 3)
+      .map((button) => button.textContent.trim());
+  `, guard), ["Save untitled draft"], "keeping the work is the choice that stands out");
   await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Keep draft"]')).click();
   assert.ok(await (await find('[data-component="KeepMe"]')).isDisplayed());
   await reopen(saved.id);
@@ -5439,6 +5551,8 @@ test("saved details resolve only the selection, discard stale replies and explai
       const json = (data,status=200) => new Response(JSON.stringify(data),{status,headers:{'Content-Type':'application/json'}});
       if (path === '/workspace') return json({workspaceId:'disposable-test',placementCounts:true});
       if (path === '/circuits') return json(entries);
+      // A companion from before files left out were reported.
+      if (path === '/circuits/left-out') return json({error:'The companion route was not found.'},404);
       if (path === '/subcircuits') return json(entries.filter(e=>e.id===ids.bus));
       const selected = entries.find(e=>path==='/circuits/'+e.id+'/resolved');
       if (selected) {
@@ -5486,6 +5600,10 @@ test("saved details resolve only the selection, discard stale replies and explai
   assert.match(await details.getText(), /Data[\s\S]*4 bits/);
   assert.match(await details.getText(), /Result[\s\S]*4 bits/);
   await driver.wait(until.elementIsEnabled(await find('[data-action="place-saved"]')), 3000);
+  assert.equal((await driver.findElements(By.css('[data-saved-circuit]'))).length, 39, 'an older companion still lists every circuit');
+  assert.deepEqual(await driver.executeScript(`return [...document.querySelectorAll(
+    '#library-saved :is([aria-label="Files left out"], [role="alert"], [role="status"])')].map((part) => part.textContent.trim()).filter(Boolean)`),
+  [], 'without a notice or an error');
   await driver.executeScript('window.holdBus = true');
   await driver.findElement(By.xpath('//div[@id="library-saved"]//button[normalize-space(.)="Reload"]')).click();
   await driver.wait(()=>driver.executeScript('return window.heldReplies.length === 1'), 3000);
@@ -6437,8 +6555,10 @@ test("Firefox names and draws a part the same in the quick picker, the dock and 
   `);
   for (const [label, icon] of Object.entries(docked)) assert.equal(icon, library[label], `the dock's ${label}`);
 
-  await driver.actions().move(await point(300, 200)).doubleClick().perform();
+  // Opened near the top left, the picker shares its first rows with the zoom controls.
+  await driver.actions().move(await point(40, 120)).doubleClick().perform();
   await driver.wait(until.elementIsVisible(await find("#component-picker")), 2000);
+  assert.equal(await pickerOver(driver, "Canvas navigation"), "picker", "the picker opens on top of the zoom controls");
   const picked = await driver.executeScript(`${drawing}
     return [...document.querySelectorAll("#component-picker [data-place]")].map((item) => {
       const key = item.getAttribute("aria-keyshortcuts");

@@ -6,7 +6,7 @@ import { canRunClock, hasClock } from "../model/editor-model";
 import type { Reading } from "../model/signal-history";
 import { signalName, signalsOf, signalValue, signalWidth, type SignalRef } from "../model/signals";
 import { useEditor, useEditorView } from "./editor-context";
-import { Bits, BusNumbers, PinButton } from "./signal-strip";
+import { Bits, BusNumbers, PinButton } from "./signal-values";
 import { WorkspaceIcon } from "./workspace-icon";
 
 /** The playback paces on offer, as milliseconds between clock steps. */

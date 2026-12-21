@@ -6,7 +6,7 @@ import { signalName, signalValue } from "../model/signals";
 import { useEditor, useEditorView } from "./editor-context";
 import { HistoryTab } from "./signal-history";
 import { SignalInspector, useSignalSelection } from "./signal-inspector";
-import { Bits, BusNumbers, LiveInput, PinButton } from "./signal-strip";
+import { Bits, BusNumbers, LiveInput, PinButton } from "./signal-values";
 import { WorkspaceIcon } from "./workspace-icon";
 
 type SignalsTab = "live" | "history";

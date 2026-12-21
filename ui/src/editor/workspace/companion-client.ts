@@ -1,6 +1,6 @@
 import {
-  COMPANION_URL, type CircuitContents, type CircuitDefinition, type ResolvedSavedCircuit, type SavedCircuitEntry,
-  type SavedCircuitSummary, WORKSPACE_HEADER, type WorkspaceIdentity, type WorkspaceInfo,
+  COMPANION_URL, type CircuitContents, type CircuitDefinition, LEFT_OUT_PATH, type LeftOutFile, type ResolvedSavedCircuit,
+  type SavedCircuitEntry, type SavedCircuitSummary, WORKSPACE_HEADER, type WorkspaceIdentity, type WorkspaceInfo,
 } from "../../../../server/src/companion-protocol";
 
 export class SaveConflict extends Error {}
@@ -32,6 +32,7 @@ export async function connectCompanion(code: string) {
       }
       throw new Error("Could not reach the companion. Check that it’s running and Firefox allows device access for this site, then try again.");
     }
+    if (path === LEFT_OUT_PATH && response.status === 404) return [] as T; // An older companion can't report these.
     if (!response.ok) {
       if (path === "/workspace" && response.status === 404) throw new Error(updateInstructions);
       const { error, currentRevision } = await response.json() as { error: string; currentRevision?: string };
@@ -55,6 +56,7 @@ export async function connectCompanion(code: string) {
     resolveSubcircuits: (circuitIds: string[], rootId?: string) =>
       request<Record<string, CircuitDefinition>>("/subcircuits/resolve", "POST", { circuitIds, rootId }),
     list: () => request<SavedCircuitSummary[]>("/circuits"),
+    listLeftOut: () => request<LeftOutFile[]>(LEFT_OUT_PATH),
     openResolved: (id: string) => request<ResolvedSavedCircuit>(`${pathFor(id)}/resolved`),
     create: (name: string, contents: CircuitContents) =>
       request<SavedCircuitEntry>("/circuits", "POST", { name, ...contents }, workspaceId),

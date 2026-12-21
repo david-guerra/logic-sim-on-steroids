@@ -111,11 +111,12 @@ export function createServer(loadViewHtml: () => Promise<string>, pairingCode?: 
     const workspace = createWorkspaceClient(pairingCode);
     server.registerTool("list_circuits", {
       title: "List saved circuits",
-      description: "List circuits in the paired circuit workspace with their names, stable IDs, and current saved revisions.",
+      description: "List circuits in the paired circuit workspace with their names, stable IDs, and current saved revisions. If any circuit files in the folder could not be used, left_out_files names each one with the reason.",
       annotations: READ_ONLY,
     }, async () => {
       try {
-        return jsonResult({ circuits: await workspace.list() });
+        const [circuits, leftOut] = await Promise.all([workspace.list(), workspace.listLeftOut()]);
+        return jsonResult({ circuits, ...(leftOut.length > 0 && { left_out_files: leftOut }) });
       } catch (error) {
         return toolError(error);
       }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -115,7 +115,7 @@ test("the companion saves and finds a half adder by ID after a file rename", { t
   assert.deepEqual(await readdir(workspace), ["half-adder.json"]);
   const file = JSON.parse(await readFile(join(workspace, "half-adder.json"), "utf8"));
   assert.deepEqual(file, { version: 1, id: circuit.id, revision: circuit.revision, netlist: halfAdder, positions });
-  await rename(join(workspace, "half-adder.json"), join(workspace, "renamed"));
+  await rename(join(workspace, "half-adder.json"), join(workspace, "renamed.json"));
   assert.deepEqual(await (await request("/circuits")).json(), [
     { name: "renamed", id: circuit.id, revision: circuit.revision },
   ]);
@@ -440,4 +440,204 @@ test("a child width change cannot break a saved bus connection", { timeout: 15_0
   for (const saved of [child, parent, wrapper]) {
     assert.deepEqual((await (await request(`/circuits/${saved.id}`)).json()).circuit, saved);
   }
+});
+
+const listCircuits = async (request) => {
+  const response = await request("/circuits");
+  assert.equal(response.status, 200, await response.clone().text());
+  return response.json();
+};
+
+/** Checks which files are reported, in order, and that each reason carries its meaning. */
+async function expectLeftOut(request, expected) {
+  const response = await request("/circuits/left-out");
+  assert.equal(response.status, 200, await response.clone().text());
+  const files = await response.json();
+  assert.deepEqual(files, expected.map(([file], index) => ({ file, reason: files[index]?.reason })));
+  for (const [index, [file, ...meanings]] of expected.entries()) {
+    for (const meaning of meanings) assert.match(files[index].reason, meaning, file);
+  }
+}
+
+async function expectNotFound(response, ...meanings) {
+  assert.equal(response.status, 404, await response.clone().text());
+  const { error } = await response.json();
+  for (const meaning of meanings) assert.match(error, meaning);
+}
+
+const inputFile = (id = randomUUID()) => ({ version: 1, id, revision: randomUUID(), ...circuitContents([{ id: "A", type: "INPUT" }]) });
+
+test("files the companion cannot use are reported by name and reason, and never overwritten", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const good = await saveCircuit(request, "good", [{ id: "A", type: "INPUT" }]);
+  await expectLeftOut(request, []);
+  assert.equal((await fetch(`${url}/circuits/left-out`)).status, 401);
+  assert.equal((await request("/circuits/left-out", "GET", undefined, "https://example.com")).status, 403);
+
+  const limit = 256 * 1024;
+  const atLimit = inputFile();
+  const rejected = { ...inputFile(), netlist: { components: [{ id: "A", type: "INPUT" }], wires: [wire("A", "missing", "A", "in")] } };
+  const newer = { ...inputFile(), version: 4 };
+  const text = {
+    "atlimit.json": JSON.stringify(atLimit).padEnd(limit),
+    "big.json": JSON.stringify(inputFile()).padEnd(limit + 1),
+    "empty.json": "",
+    "list.json": "[]",
+    "newer.json": JSON.stringify(newer),
+    "newshape.json": JSON.stringify({ version: 12, id: randomUUID(), sheets: [] }),
+    "rejected.json": JSON.stringify(rejected),
+    "torn.json": JSON.stringify(inputFile()).slice(0, -20),
+    "unplaced.json": JSON.stringify({ ...inputFile(), positions: {} }),
+  };
+  for (const [file, contents] of Object.entries(text)) await writeFile(join(workspace, file), contents);
+
+  assert.deepEqual(await listCircuits(request), [
+    { name: "atlimit", id: atLimit.id, revision: atLimit.revision }, { name: "good", id: good.id, revision: good.revision },
+  ]);
+  assert.deepEqual((await (await request(`/circuits/${good.id}`)).json()).circuit, good);
+  await expectNotFound(await request(`/circuits/${rejected.id}`), /rejected\.json/, /damaged/i);
+  await expectNotFound(await request(`/circuits/${newer.id}`));
+  await expectLeftOut(request, [
+    ["big.json", /too large/i], ["empty.json", /damaged/i], ["list.json", /damaged/i],
+    ["newer.json", /newer version/i], ["newshape.json", /newer version/i],
+    ["rejected.json", /damaged/i], ["torn.json", /damaged/i], ["unplaced.json", /damaged/i],
+  ]);
+
+  for (const [file, contents] of Object.entries(text)) {
+    const taken = await request("/circuits", "POST", { name: file.replace(".json", ""), ...circuitContents([{ id: "B", type: "INPUT" }]) });
+    assert.equal(taken.status, 409, file);
+    assert.match((await taken.json()).error, /already in use/);
+    assert.equal(await readFile(join(workspace, file), "utf8"), contents, `${file} keeps its contents`);
+  }
+});
+
+test("only .json files count as circuits", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const good = await saveCircuit(request, "half-adder", halfAdder.components, halfAdder.wires);
+  for (const copy of ["half-adder.json.bak", "half-adder", "half-adder.txt"]) {
+    await copyFile(join(workspace, "half-adder.json"), join(workspace, copy));
+  }
+  await writeFile(join(workspace, "notes.md"), "Remember the carry.");
+  const shouted = inputFile();
+  await writeFile(join(workspace, "SHOUTED.JSON"), JSON.stringify(shouted));
+  await writeFile(join(workspace, "TORN.JSON"), "{");
+  assert.deepEqual(await listCircuits(request), [
+    { name: "half-adder", id: good.id, revision: good.revision }, { name: "SHOUTED", id: shouted.id, revision: shouted.revision },
+  ]);
+  await expectLeftOut(request, [["TORN.JSON", /damaged/i]]);
+});
+
+test("a copied circuit file takes out only the circuit it copies until one copy is removed", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const twin = await saveCircuit(request, "twin", halfAdder.components, halfAdder.wires);
+  const other = await saveCircuit(request, "other", [{ id: "A", type: "INPUT" }]);
+  // Placing both ties an edit of the other circuit to a parent whose copied part is missing.
+  const parent = await saveCircuit(request, "parent", [placement("adder", twin.id), placement("other", other.id)]);
+  await copyFile(join(workspace, "twin.json"), join(workspace, "twin copy.json"));
+  const bytes = await readFile(join(workspace, "twin.json"), "utf8");
+
+  const otherPath = `/circuits/${other.id}`;
+  const opened = await request(otherPath);
+  assert.equal(opened.status, 200, await opened.clone().text());
+  assert.deepEqual(await opened.json(), { name: "other", circuit: other });
+  assert.equal((await request(`${otherPath}/resolved`)).status, 200);
+  const edit = { baseRevision: other.revision, ...circuitContents([{ id: "A", type: "INPUT" }, { id: "B", type: "INPUT" }]) };
+  const saved = await request(otherPath, "PUT", edit);
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const { circuit: edited } = await saved.json();
+  const stale = await request(otherPath, "PUT", edit);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).currentRevision, edited.revision);
+  const added = await saveCircuit(request, "added", [placement("other", other.id)]);
+
+  const summary = (name, { id, revision }) => ({ name, id, revision });
+  const others = [summary("added", added), summary("other", edited), summary("parent", parent)];
+  assert.deepEqual(await listCircuits(request), others);
+  assert.deepEqual(await (await request("/subcircuits")).json(), others);
+  const linked = await request(`/circuits/${parent.id}/resolved`);
+  assert.equal(linked.status, 200, "a circuit that places the copied one still opens");
+  assert.deepEqual(await linked.json(), {
+    name: "parent", circuit: parent, placements: [],
+    definitions: { [other.id]: { name: "other", revision: edited.revision, netlist: edited.netlist } },
+  });
+  const refreshed = await request("/subcircuits/resolve", "POST", { circuitIds: [other.id, twin.id] });
+  assert.equal(refreshed.status, 200);
+  assert.deepEqual(Object.keys(await refreshed.json()), [other.id], "neither copy is picked as the definition");
+
+  const twinPath = `/circuits/${twin.id}`;
+  const update = { baseRevision: twin.revision, netlist: twin.netlist, positions: twin.positions };
+  for (const attempt of [request(twinPath), request(`${twinPath}/resolved`), request(twinPath, "PUT", update)]) {
+    await expectNotFound(await attempt, /twin( copy)?\.json/, /same circuit as/i);
+  }
+  await expectLeftOut(request, [
+    ["twin copy.json", /same circuit as .*twin\.json/i], ["twin.json", /same circuit as .*twin copy\.json/i],
+  ]);
+  for (const file of ["twin.json", "twin copy.json"]) assert.equal(await readFile(join(workspace, file), "utf8"), bytes);
+
+  await rm(join(workspace, "twin copy.json"));
+  assert.deepEqual(await listCircuits(request), [...others, summary("twin", twin)]);
+  assert.deepEqual(await (await request(twinPath)).json(), { name: "twin", circuit: twin });
+  await expectLeftOut(request, []);
+});
+
+test("three files with one circuit ID name each other, and the last one left is available again", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const first = inputFile();
+  // Copies that were edited since still claim the same circuit.
+  const files = { "first.json": first, "second.json": inputFile(first.id), "third.json": inputFile(first.id) };
+  for (const [file, circuit] of Object.entries(files)) await writeFile(join(workspace, file), JSON.stringify(circuit));
+  assert.deepEqual(await listCircuits(request), []);
+  await expectLeftOut(request, [
+    ["first.json", /same circuit as/i, /second\.json/, /third\.json/],
+    ["second.json", /same circuit as/i, /first\.json/, /third\.json/],
+    ["third.json", /same circuit as/i, /first\.json/, /second\.json/],
+  ]);
+  await rm(join(workspace, "second.json"));
+  assert.deepEqual(await listCircuits(request), []);
+  await expectLeftOut(request, [
+    ["first.json", /same circuit as (?!.*second).*third\.json/i], ["third.json", /same circuit as (?!.*second).*first\.json/i],
+  ]);
+  await rm(join(workspace, "third.json"));
+  assert.deepEqual(await listCircuits(request), [{ name: "first", id: first.id, revision: first.revision }]);
+  await expectLeftOut(request, []);
+});
+
+test("a valid file wins over a damaged one with the same circuit ID, whichever comes first", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  for (const [damagedName, validName] of [["a", "b"], ["d", "c"]]) {
+    const valid = inputFile();
+    const damaged = JSON.stringify({ ...valid, netlist: { ...valid.netlist, wires: [wire("A", "missing", "A", "in")] } });
+    await writeFile(join(workspace, `${damagedName}.json`), damaged);
+    await writeFile(join(workspace, `${validName}.json`), JSON.stringify(valid));
+    const path = `/circuits/${valid.id}`;
+    assert.deepEqual(await (await request(path)).json(), { name: validName, circuit: valid });
+    const moved = await request(path, "PUT", { baseRevision: valid.revision, netlist: valid.netlist, positions: { A: { x: 8, y: 12 } } });
+    assert.equal(moved.status, 200, await moved.clone().text());
+    assert.equal((await moved.json()).name, validName);
+    assert.equal(await readFile(join(workspace, `${damagedName}.json`), "utf8"), damaged);
+  }
+  assert.deepEqual((await listCircuits(request)).map(({ name }) => name), ["b", "c"]);
+  await expectLeftOut(request, [["a.json", /damaged/i], ["d.json", /damaged/i]]);
+
+  await copyFile(join(workspace, "b.json"), join(workspace, "e.json"));
+  assert.deepEqual((await listCircuits(request)).map(({ name }) => name), ["c"], "a damaged file never stands in for two valid copies");
+  await expectLeftOut(request, [
+    ["a.json", /damaged/i], ["b.json", /same circuit as .*e\.json/i], ["d.json", /damaged/i], ["e.json", /same circuit as .*b\.json/i],
+  ]);
+});
+
+test("a circuit file that cannot be opened does not affect the others", {
+  timeout: 15_000, skip: process.getuid?.() === 0 && "root can open every file",
+}, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const good = await saveCircuit(request, "good", [{ id: "A", type: "INPUT" }]);
+  const locked = await saveCircuit(request, "locked", [{ id: "A", type: "INPUT" }]);
+  await chmod(join(workspace, "locked.json"), 0o000);
+  assert.deepEqual(await listCircuits(request), [{ name: "good", id: good.id, revision: good.revision }]);
+  assert.deepEqual((await (await request(`/circuits/${good.id}`)).json()).circuit, good);
+  await expectNotFound(await request(`/circuits/${locked.id}`));
+  await expectLeftOut(request, [["locked.json", /can.t be opened/i]]);
+  await chmod(join(workspace, "locked.json"), 0o600);
+  assert.deepEqual((await (await request(`/circuits/${locked.id}`)).json()).circuit, locked);
+  await expectLeftOut(request, []);
 });

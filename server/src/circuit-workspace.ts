@@ -4,7 +4,7 @@ import { link, mkdtemp, open, readdir, rename, rm, writeFile } from "node:fs/pro
 import { join } from "node:path";
 import { z } from "zod";
 import { usesBusFormat, type AuthoringCircuit, type Circuit, type ResolvedCircuit } from "../../engine/types";
-import type { CircuitDefinition, ResolvedSavedCircuit, SavedCircuit, SavedCircuitEntry } from "./companion-protocol";
+import type { CircuitDefinition, LeftOutFile, ResolvedSavedCircuit, SavedCircuit, SavedCircuitEntry } from "./companion-protocol";
 
 export const MAX_CIRCUIT_BYTES = 256 * 1024;
 const uuid = z.uuid();
@@ -35,6 +35,7 @@ const savedCircuit = z.discriminatedUnion("version", [
     hasNetlistShape(value) && !usesBusFormat(value as AuthoringCircuit)) }),
   savedContents.extend({ version: z.literal(3) }),
 ]);
+const newerFormat = z.object({ version: z.number().gt(3) });
 const newCircuit = circuitContents.extend({
   name: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,79}$/, "Use 1–80 letters, numbers, spaces, hyphens or underscores for the name."),
 });
@@ -51,7 +52,10 @@ function isFileError(error: unknown, ...codes: string[]) {
   return error instanceof Error && "code" in error && codes.some((code) => code === error.code);
 }
 
-type WorkspaceIndex = Map<string, SavedCircuitEntry & { filename: string; invalidFlat?: boolean }>;
+type IndexedCircuit = SavedCircuitEntry & { filename: string; invalidFlat?: boolean };
+type WorkspaceIndex = Map<string, IndexedCircuit>;
+
+const DAMAGED = "Damaged, or not a saved circuit.";
 
 function referencedIds(netlist: AuthoringCircuit) {
   return netlist.components.flatMap((part) => part.type === "SUBCIRCUIT" ? [part.circuitId] : []);
@@ -128,7 +132,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
     const dependents = idsWithDependents(circuits, [changedId]);
     dependents.delete(changedId);
     for (const id of dependents) {
-      const { name, circuit } = find(circuits, id);
+      const { name, circuit } = circuits.get(id)!;
       const [problem] = circuitProblems(circuit, committed);
       if (problem === undefined) continue;
       if (circuitProblems(circuit, circuits).length === 0) {
@@ -140,47 +144,78 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
     }
   }
 
-  async function readCircuit(path: string) {
-    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  /** The circuit in a file, or why the file is left out. Nothing if the file is gone or is not a regular file. */
+  async function readCircuit(path: string): Promise<SavedCircuit | string | undefined> {
+    let text: string;
     try {
-      const stat = await file.stat();
-      if (!stat.isFile() || stat.size > MAX_CIRCUIT_BYTES) return;
-      const parsed = savedCircuit.safeParse(JSON.parse(await file.readFile("utf8")));
-      if (!parsed.success) return;
-      validatePositions(parsed.data);
-      return parsed.data;
-    } finally {
-      await file.close();
+      const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile()) return;
+        if (stat.size > MAX_CIRCUIT_BYTES) return `Too large. A circuit file can be up to ${MAX_CIRCUIT_BYTES / 1024} KiB.`;
+        text = await file.readFile("utf8");
+      } finally {
+        await file.close();
+      }
+    } catch (error) {
+      return isFileError(error, "ENOENT", "ELOOP") ? undefined : "Can’t be opened. Check the file’s permissions.";
+    }
+    try {
+      const contents: unknown = JSON.parse(text);
+      if (newerFormat.safeParse(contents).success) return "Made by a newer version. Update the companion to use it.";
+      const circuit = savedCircuit.parse(contents);
+      validatePositions(circuit);
+      return circuit;
+    } catch {
+      return DAMAGED;
     }
   }
 
+  /** Index the usable circuits by ID, and collect the files left out. One bad file never affects the others. */
   async function scan() {
     await checkDirectory();
     const circuits: WorkspaceIndex = new Map();
+    const leftOut: (LeftOutFile & { id?: string })[] = [];
+    const usable = new Map<string, IndexedCircuit[]>();
     for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (!entry.isFile()) continue;
-      let circuit;
-      try {
-        circuit = await readCircuit(join(directory, entry.name));
-      } catch (error) {
-        if (error instanceof SyntaxError || error instanceof WorkspaceError || isFileError(error, "ENOENT", "ELOOP")) continue;
-        throw error;
+      if (!entry.isFile() || !/\.json$/i.test(entry.name)) continue;
+      const circuit = await readCircuit(join(directory, entry.name));
+      if (circuit === undefined) continue;
+      if (typeof circuit === "string") {
+        leftOut.push({ file: entry.name, reason: circuit });
+        continue;
       }
-      if (!circuit) continue;
-      // Retain a readable invalid definition for hierarchy diagnostics. A valid file takes precedence.
-      const invalidFlat = circuit.version === 1 && circuitProblems(circuit, circuits).length > 0;
-      const existing = circuits.get(circuit.id);
-      if (existing && invalidFlat) continue;
-      if (existing && !existing.invalidFlat) throw new WorkspaceError(409, `More than one file has circuit ID ${circuit.id}.`);
-      circuits.set(circuit.id, { filename: entry.name, name: entry.name.replace(/\.json$/i, ""), circuit, invalidFlat });
+      const { id } = circuit;
+      const saved = { filename: entry.name, name: entry.name.replace(/\.json$/i, ""), circuit };
+      if (circuit.version === 1 && circuitProblems(circuit, circuits).length > 0) {
+        leftOut.push({ file: entry.name, reason: DAMAGED, id });
+        // Retain a readable invalid definition for hierarchy diagnostics. A valid file takes precedence below.
+        if (!circuits.has(id)) circuits.set(id, { ...saved, invalidFlat: true });
+      } else {
+        usable.set(id, [...usable.get(id) ?? [], saved]);
+      }
     }
-    return circuits;
+    for (const [id, files] of usable) {
+      if (files.length === 1) {
+        circuits.set(id, files[0]);
+        continue;
+      }
+      // Nothing says which of these files the author means, so none of them is used.
+      circuits.delete(id);
+      const names = files.map(({ filename }) => filename).sort();
+      for (const file of names) {
+        const others = names.filter((name) => name !== file).join(", ");
+        leftOut.push({ file, reason: `The same circuit as ${others}. Keep only one of them in this folder.`, id });
+      }
+    }
+    return { circuits, leftOut };
   }
 
-  function find(circuits: WorkspaceIndex, id: string) {
+  function find({ circuits, leftOut }: Awaited<ReturnType<typeof scan>>, id: string) {
     const saved = circuits.get(id);
-    if (!saved || saved.invalidFlat) throw new WorkspaceError(404, "The saved circuit was not found.");
-    return saved;
+    if (saved && !saved.invalidFlat) return saved;
+    const skipped = leftOut.find((file) => file.id === id);
+    throw new WorkspaceError(404, skipped ? `${skipped.file} was left out. ${skipped.reason}` : "The saved circuit was not found.");
   }
 
   async function replaceFile(filename: string, circuit: SavedCircuit, creating: boolean) {
@@ -203,7 +238,8 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
 
   /** Keep validation, the revision check and publication in one turn of the save queue. */
   async function commit(body: unknown, id?: string) {
-    const circuits = await scan();
+    const index = await scan();
+    const { circuits } = index;
     let filename: string;
     let name: string;
     let contents: z.infer<typeof circuitContents>;
@@ -212,7 +248,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
       filename = `${name}.json`;
     } else {
       const { baseRevision, ...proposed } = circuitUpdate.parse(body);
-      const current = find(circuits, id);
+      const current = find(index, id);
       if (current.circuit.revision !== baseRevision) {
         return { conflict: current.circuit.revision };
       }
@@ -238,7 +274,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
   }
 
   async function summaries(rootId?: string, combinationalOnly = false) {
-    const circuits = await scan();
+    const { circuits } = await scan();
     const excluded = combinationalOnly ? idsWithDependents(circuits, [
       ...(rootId === undefined ? [] : [rootId]),
       ...[...circuits.values()].filter(({ circuit }) => hasStatefulParts(circuit.netlist)).map(({ circuit }) => circuit.id),
@@ -251,14 +287,19 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
 
   return {
     list: () => summaries(),
+    async listLeftOut(): Promise<LeftOutFile[]> {
+      const { leftOut } = await scan();
+      return leftOut.map(({ file, reason }) => ({ file, reason })).sort((a, b) => a.file.localeCompare(b.file));
+    },
     listSubcircuits: (rootId?: string) => summaries(rootId, true),
     async read(id: string) {
       const { name, circuit } = find(await scan(), id);
       return { name, circuit };
     },
     async readResolved(id: string): Promise<ResolvedSavedCircuit> {
-      const circuits = await scan();
-      const { name, circuit } = find(circuits, id);
+      const index = await scan();
+      const { circuits } = index;
+      const { name, circuit } = find(index, id);
       const placements = [...circuits.values()].flatMap(({ name: parentName, circuit: parent }) => {
         const count = parent.netlist.components.filter((part) => part.type === "SUBCIRCUIT" && part.circuitId === id).length;
         return count ? [{ parentId: parent.id, parentName, count }] : [];
@@ -267,7 +308,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
     },
     async resolveSubcircuits(body: unknown) {
       const { circuitIds, rootId } = definitionRequest.parse(body);
-      return resolveDefinitions(circuitIds, await scan(), rootId);
+      return resolveDefinitions(circuitIds, (await scan()).circuits, rootId);
     },
     save(body: unknown, id?: string) {
       const saved = pendingSave.then(() => commit(body, id));

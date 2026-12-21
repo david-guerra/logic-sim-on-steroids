@@ -230,7 +230,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
         <p className="my-3">There is already an untitled draft with unsaved changes. New circuit replaces only that draft.</p>
         <div className="flex flex-wrap gap-2 [&_button]:min-h-11">
           <Button autoFocus variant="outline" onClick={() => newDialog.current?.close()}>Keep draft</Button>
-          <Button variant="outline" onClick={() => {
+          <Button onClick={() => {
             newDialog.current?.close();
             void perform(async () => {
               if (active.circuitId || active.conflict) await workspace.openFromCircuits(companion, { key: undefined });
@@ -238,7 +238,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
               if (companion) setCircuits(await companion.list());
             }, "Opening untitled draft…");
           }}>Save untitled draft</Button>
-          <Button onClick={() => {
+          <Button variant="outline" onClick={() => {
             newDialog.current?.close();
             void perform(async () => { await workspace.startNewDraft(true); }, "Opening new circuit…");
           }}>Discard untitled and create new</Button>

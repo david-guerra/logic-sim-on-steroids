@@ -1,5 +1,6 @@
 import {
-  COMPANION_URL, type CircuitContents, type ResolvedSavedCircuit, type SavedCircuitEntry, type SavedCircuitSummary,
+  COMPANION_URL, type CircuitContents, LEFT_OUT_PATH, type LeftOutFile, type ResolvedSavedCircuit, type SavedCircuitEntry,
+  type SavedCircuitSummary,
 } from "./companion-protocol";
 
 export class SaveConflict extends Error {
@@ -31,6 +32,7 @@ export function createWorkspaceClient(code: string) {
     if (response.status === 401) {
       throw new Error("Set LOGIC_SIM_PAIRING_CODE to the current companion pairing code and restart the MCP server.");
     }
+    if (path === LEFT_OUT_PATH && response.status === 404) return [] as T; // An older companion can't report these.
     if (!response.ok) {
       const { error, currentRevision } = await response.json() as { error: string; currentRevision?: string };
       if (response.status === 409 && typeof currentRevision === "string") throw new SaveConflict(currentRevision);
@@ -41,6 +43,7 @@ export function createWorkspaceClient(code: string) {
 
   return {
     list: () => request<SavedCircuitSummary[]>("/circuits"),
+    listLeftOut: () => request<LeftOutFile[]>(LEFT_OUT_PATH),
     open: (id: string) => request<SavedCircuitEntry>(circuitPath(id)),
     openResolved: (id: string) => request<ResolvedSavedCircuit>(`${circuitPath(id)}/resolved`),
     update: (id: string, update: CircuitUpdate) => request<SavedCircuitEntry>(circuitPath(id), update),

@@ -8,7 +8,7 @@ import { wireValue, type EditorState, type Selection } from "../model/editor-mod
 import { sameSignal, signalName, signalsOf, signalValue, type SignalRef } from "../model/signals";
 import { definitionOf, type Definitions } from "../model/subcircuit-pins";
 import { useEditor, useEditorView } from "./editor-context";
-import { Bits, BusNumbers, PinButton } from "./signal-strip";
+import { Bits, BusNumbers, PinButton } from "./signal-values";
 import { WorkspaceIcon } from "./workspace-icon";
 
 const kinds: Partial<Record<AuthoringComponent["type"], string>> = {
