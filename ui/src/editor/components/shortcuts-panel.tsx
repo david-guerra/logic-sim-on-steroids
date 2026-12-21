@@ -40,6 +40,9 @@ const shortcuts: [string, ReactNode][] = [
   ["Show these shortcuts", keys("?")],
 ];
 
+/** How the canvas draws each signal level: heavy for 1, thin for 0, dashed for X. */
+const levels = [["1", "1 High"], ["0", "0 Low"], ["X", "X Unknown"]] as const;
+
 function ShortcutList() {
   return (
     <dl className="m-0 grid gap-1.5">
@@ -90,6 +93,15 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose(): v
           </Button>
         </div>
         <ShortcutList />
+        <h3 className="mt-4 mb-2 text-xs font-semibold">Signal levels</h3>
+        <div className="legend flex flex-wrap gap-3.5 text-[11px] leading-none font-medium" aria-label="Signal legend">
+          {levels.map(([level, label]) => (
+            <span key={level} data-level={level} className="inline-flex items-center gap-1.5 text-foreground">
+              <svg viewBox="0 0 24 8" className="h-2 w-6" aria-hidden="true"><path d="M1 4H23" /></svg>
+              {label}
+            </span>
+          ))}
+        </div>
       </div>
     </dialog>
   );

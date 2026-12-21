@@ -90,6 +90,7 @@ function drawTerminal(type: "INPUT" | "OUTPUT" | "CLOCK", width = 1): DrawnSymbo
   const value = svg("text", { class: bus ? "node-value bus-value" : "node-value", x: CENTER, y: 5, "text-anchor": "middle" });
   const box = svg("rect", { class: output ? "body io-box io-pill" : "body io-box", x: left, y: -15, width: size, height: 30, rx: output ? 15 : 8 });
   const terminal = face(box, value);
+  if (type === "INPUT") terminal.classList.add("io-input");
   if (type === "CLOCK") {
     value.setAttribute("x", "64");
     terminal.insertBefore(svg("path", { class: "clock-wave", d: "M 35,5 H 39 V -5 H 45 V 5 H 49" }), value);

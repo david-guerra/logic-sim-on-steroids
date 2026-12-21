@@ -15,6 +15,9 @@ const DRAG_THRESHOLD = 4;
 /** A finger is broad, so a touch this many pixels from a pin still reaches it: a 44 px target. */
 const TOUCH_REACH = 22;
 
+/** How far, in screen pixels, a press beside a pin or on the end of its wire still reaches the nearest pin at any zoom. */
+const PIN_REACH = 10;
+
 /** How long a finger rests on empty canvas before it draws a selection box instead of panning. */
 const HOLD_MS = 430;
 
@@ -110,15 +113,19 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
 
   const at = (event: MouseEvent) => renderer.toCanvas(event.clientX, event.clientY);
   /**
-   * What a pointer is aimed at, from its position, which stays right while the canvas captures the pointer. A finger
-   * on empty canvas or a label beside a pin reaches that pin. One on a wire, a body or a switch hits that.
+   * What a pointer is aimed at, from its position, which stays right while the canvas captures the pointer. A press on
+   * empty canvas or a label within a few screen pixels of pins reaches the nearest one, so pins stay easy to hit when
+   * zoomed out. A finger reaches further, and also through the end of a wire. A mouse on a wire, or any press on a body
+   * or a switch, hits that.
    */
   function aimedAt(event: PointerEvent): CanvasHit {
     const hit = renderer.hitAtPoint(event.clientX, event.clientY);
-    const beside = hit.kind === "canvas" || (hit.kind === "component" && hit.area === "other");
-    if (event.pointerType !== "touch" || !beside) return hit;
+    const touch = event.pointerType === "touch";
+    const beside = hit.kind === "canvas" || (hit.kind === "wire" && touch) || (hit.kind === "component" && hit.area === "other");
+    if (!beside) return hit;
+    const reach = touch && hit.kind !== "wire" ? TOUCH_REACH : PIN_REACH;
     const { draft, definitions } = model.getState();
-    const pin = pinNear(draft, definitions, at(event), TOUCH_REACH / camera.zoomLevel());
+    const pin = pinNear(draft, definitions, at(event), reach / camera.zoomLevel());
     return pin ? { kind: "pin", pin } : hit;
   }
   const wiring = () => {
@@ -279,7 +286,7 @@ export function attachCanvasController(model: EditorModel, renderer: CircuitRend
     pointerdown(event) {
       if (event.isPrimary) clickHandled = false;
       stopInspecting();
-      const hit = event.pointerType === "touch" ? aimedAt(event) : renderer.hitAt(event);
+      const hit = aimedAt(event);
       if (event.pointerType === "touch" && viewTakesTouch(event, hit)) return;
       if (!event.isPrimary || pan) return;
       if (event.button === 1 || (camera.pans() && event.button === 0)) {

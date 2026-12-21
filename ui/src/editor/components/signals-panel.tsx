@@ -121,9 +121,8 @@ export function SignalsPanel({ open, overlay, onClose, tab, onTab: setTab }: { o
   const tabButton = (id: SignalsTab, label: string) => (
     <button type="button" role="tab" id={`signals-tab-${id}`} aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
       aria-controls={`signals-${id}`} onClick={() => setTab(id)}
-      className="relative h-9 px-1 text-[13px] font-medium whitespace-nowrap text-muted-foreground outline-none aria-selected:text-foreground
-        aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:-bottom-px aria-selected:after:h-0.5
-        aria-selected:after:bg-action focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11 max-sm:min-w-11">
+      className="h-7 rounded-md px-2.5 text-xs font-medium whitespace-nowrap text-muted-foreground outline-none aria-selected:bg-background
+        aria-selected:text-foreground aria-selected:shadow-xs focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11 max-sm:min-w-11">
       {label}
     </button>
   );
@@ -139,10 +138,10 @@ export function SignalsPanel({ open, overlay, onClose, tab, onTab: setTab }: { o
       }}
       className={overlay
         ? "absolute inset-x-2 bottom-2 z-40 flex max-h-[72%] flex-col overflow-y-auto rounded-xl border bg-background shadow-float outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        : "flex w-[280px] shrink-0 flex-col overflow-y-auto border-l bg-background outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"}>
-      <div className="sticky top-0 z-10 flex shrink-0 items-center gap-4 border-b bg-background px-3.5 pt-1.5">
+        : "flex w-[246px] shrink-0 flex-col overflow-y-auto border-l bg-background outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"}>
+      <div className="sticky top-0 z-10 flex shrink-0 items-center gap-2 border-b bg-background py-1.5 pr-1.5 pl-3.5">
         <h2 id="signals-title" className="text-[15px] font-semibold tracking-tight">Signals</h2>
-        <div ref={tabs} role="tablist" aria-label="Signals view" className="flex flex-1 gap-3" onKeyDown={moveTab}>
+        <div ref={tabs} role="tablist" aria-label="Signals view" className="mr-auto flex gap-0.5 rounded-lg bg-accent p-0.5" onKeyDown={moveTab}>
           {tabButton("live", "Live")}
           {tabButton("history", "History")}
         </div>

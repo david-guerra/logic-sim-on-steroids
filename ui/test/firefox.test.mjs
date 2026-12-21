@@ -66,7 +66,7 @@ async function servePages(t, { editorScript } = {}) {
   return `http://127.0.0.1:${server.address().port}${prefix}`;
 }
 
-async function openEditor(t, { theme, fromSetupPage = false, browserZoom = false, example = false, largeSheet = false } = {}) {
+async function openEditor(t, { theme, fromSetupPage = false, browserZoom = false, example = false, largeSheet = false, library = false } = {}) {
   const url = await servePages(t);
   const driver = await openFirefox(t, { theme, browserZoom, largeSheet });
   if (fromSetupPage) {
@@ -79,6 +79,7 @@ async function openEditor(t, { theme, fromSetupPage = false, browserZoom = false
   const findAll = (selector) => driver.findElements(By.css(selector));
   const click = async (selector) => (await find(selector)).click();
   const board = await driver.wait(until.elementLocated(By.id("circuit")), 5000);
+  if (library) await openLibraryBeside(driver);
   // Converts canvas coordinates to viewport coordinates for pointer actions.
   const point = async (x, y) => driver.executeScript(`
     const svg = arguments[0];
@@ -111,9 +112,32 @@ async function openEditor(t, { theme, fromSetupPage = false, browserZoom = false
   return { driver, find, findAll, click, board, point, centerOf, distance, type, chord, place, pinCenter, drawWire, value };
 }
 
+/**
+ * Opens the library, which starts closed, beside the canvas. A view the author has not moved refits the narrower
+ * canvas, so a blank sheet shows its origin again, as when the editor opened, without pressing Fit.
+ */
+async function openLibraryBeside(driver) {
+  const canvas = await driver.findElement(By.id("canvas-scroll"));
+  const wide = (await canvas.getRect()).width;
+  await driver.findElement(By.css('#dock [data-dock="library"]')).click();
+  await driver.wait(until.elementIsVisible(await driver.findElement(By.css('aside[aria-label="Library"]'))), 2000);
+  await driver.wait(async () => (await canvas.getRect()).width < wide, 2000, "the library takes room from the canvas");
+}
+
+/** Opens the library, which starts closed, on its Saved circuits tab. */
+async function openSavedLibrary(driver) {
+  const library = await driver.findElement(By.css('#dock [data-dock="library"]'));
+  if (await library.getAttribute("aria-expanded") !== "true") await library.click();
+  await driver.wait(until.elementIsVisible(await driver.findElement(By.id("library-tab-saved"))), 2000);
+  await driver.findElement(By.id("library-tab-saved")).click();
+}
+
+/** The circuit title, which names the circuit and opens the title menu. */
+const TITLE_MENU = 'header button[aria-controls="circuit-menu"]';
+
 /** Follow the title menu to workspace actions, regardless of viewport width. */
 async function openCircuitMenu(driver) {
-  const menu = await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  const menu = await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   if (await menu.getAttribute("aria-expanded") !== "true") await menu.click();
 }
 function workspaceButton(driver, label) {
@@ -125,9 +149,15 @@ async function showWorkspace(driver) {
   await driver.wait(until.elementIsVisible(await driver.findElement(By.id("workspace-dialog"))), 5000);
 }
 
+/**
+ * The circuit's identity as people meet it: the title button is named after the circuit, the page heading carries the
+ * same name, and the save status is announced, though only a conflict shows on screen.
+ */
 async function expectIdentity(find, name, status) {
-  assert.equal(await (await find("header h1")).getText(), name);
-  assert.equal(await (await find('header [role="status"]')).getText(), status);
+  // The button's own label: an open dialog makes the page behind it inert, which hides its accessible name.
+  assert.equal(await (await find(TITLE_MENU)).getAttribute("aria-label"), name);
+  assert.equal(await (await find("header h1")).getAttribute("textContent"), name);
+  assert.equal(await (await find('header [role="status"]')).getAttribute("textContent"), status);
 }
 
 const pin = (id, name) => `[data-component="${id}"] [data-pin="${name}"]`;
@@ -153,7 +183,7 @@ async function showSignals(driver) {
 }
 
 test("the offline component library filters by name and type and places one named part", async (t) => {
-  const { driver, find, findAll, click, type, chord } = await openEditor(t);
+  const { driver, find, findAll, click, type, chord } = await openEditor(t, { library: true });
   const search = await find('[aria-label="Find a component"]');
   const results = () => findAll('aside [role="option"]').then(items => Promise.all(items.map(item => item.getText())));
   await search.click();
@@ -184,7 +214,7 @@ test("the offline component library filters by name and type and places one name
 });
 
 test("a library preview follows the pointer and cancels without editing the blank draft", async (t) => {
-  const { driver, find, findAll, click, type, centerOf, distance } = await openEditor(t);
+  const { driver, find, findAll, click, type, centerOf, distance } = await openEditor(t, { library: true });
   await click("#choice-OUTPUT");
   const spot = { x: 690, y: 310 };
   await driver.actions().move(spot).perform();
@@ -198,7 +228,7 @@ test("a library preview follows the pointer and cancels without editing the blan
 });
 
 test("the library reveals a legal preview beyond the sheet origin and the Hand tool cancels it", async (t) => {
-  const { driver, find, findAll, click, centerOf } = await openEditor(t);
+  const { driver, find, findAll, click, centerOf } = await openEditor(t, { library: true });
   const area = await (await find("#canvas-scroll")).getRect();
   await click("#hand-tool");
   for (let i = 0; i < 2; i++) {
@@ -215,7 +245,7 @@ test("the library reveals a legal preview beyond the sheet origin and the Hand t
 });
 
 test("zoomed-out library placement keeps a rejected name and its explanation visible", async (t) => {
-  const { driver, find, click, type } = await openEditor(t);
+  const { driver, find, click, type } = await openEditor(t, { library: true });
   await click('[aria-label="Zoom out"]');
   await click('[aria-label="Zoom out"]');
   const area = await (await find("#canvas-scroll")).getRect();
@@ -237,7 +267,7 @@ test("zoomed-out library placement keeps a rejected name and its explanation vis
 });
 
 test("a library tap places once at 100% and keeps the name field on screen", async (t) => {
-  const { driver, find, findAll, centerOf, distance } = await openEditor(t);
+  const { driver, find, findAll, centerOf, distance } = await openEditor(t, { library: true });
   const finger = new Pointer("finger", Pointer.Type.TOUCH);
   const tap = ({ x, y }) => driver.actions().insert(finger,
     finger.move({ x: Math.round(x), y: Math.round(y) }), finger.press(), finger.release()).perform();
@@ -255,7 +285,7 @@ test("a library tap places once at 100% and keeps the name field on screen", asy
 
 test("library placement on a panned half adder keeps naming and wiring in separate undo steps", async (t) => {
   const { driver, find, findAll, click, type, chord, point, centerOf, distance, pinCenter, drawWire, value } =
-    await openEditor(t, { example: true });
+    await openEditor(t, { example: true, library: true });
   await click('[aria-label="Reset zoom to 100%"]');
   const xor = await pinCenter("XOR", "out");
   await driver.actions().scroll(Math.round(xor.x), Math.round(xor.y), 0, -120).perform();
@@ -296,7 +326,7 @@ test("library placement on a panned half adder keeps naming and wiring in separa
 });
 
 test("Enter on a library result places beside the selection and reveals it for naming", async (t) => {
-  const { driver, find, place, type, centerOf } = await openEditor(t);
+  const { driver, find, place, type, centerOf } = await openEditor(t, { library: true });
   await place("INPUT", "Source", 855, 170);
   await (await find('[aria-label="Find a component"]')).sendKeys("xor");
   await type(Key.ENTER);
@@ -316,6 +346,9 @@ for (const theme of ["light", "dark"]) {
     const search = await find('[aria-label="Find a component"]');
     const active = () => driver.switchTo().activeElement();
     const libraryButton = await find('#dock [data-dock="library"]');
+    assert.equal(await search.isDisplayed(), false, "the library starts closed, leaving the canvas the room");
+    assert.equal(await libraryButton.getAttribute("aria-expanded"), "false");
+    await libraryButton.click();
     for (const [width, height] of [[1440, 900], [1024, 768]]) {
       await driver.manage().window().setRect({ width, height });
       const library = await (await find('aside[aria-label="Library"]')).getRect();
@@ -480,7 +513,8 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
     return [...document.querySelectorAll('[data-component="' + arguments[0] + '"] text')]
       .filter(label => label.getBoundingClientRect().width > 0).map(label => label.textContent);
   `, id);
-  assert.deepEqual(await gateLabels("XOR"), ["XOR", "0"]);
+  // A gate shows its type only. Its value reads from the wire weight and the hover tip, not a digit beside it.
+  assert.deepEqual(await gateLabels("XOR"), ["XOR"]);
   const header = await (await find("header")).getRect();
   assert.ok(header.height >= 48 && header.height <= 60);
   const dock = await (await find("#dock")).getRect();
@@ -534,9 +568,9 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   await expectIdentity(find, "Half adder", "Unsaved draft");
   await driver.actions().doubleClick(await find('[data-component="XOR"] .component-handle')).perform();
   await type("Parity", Key.ENTER);
-  assert.deepEqual(await gateLabels("Parity"), ["XOR", "Parity", "1"]);
+  assert.deepEqual(await gateLabels("Parity"), ["XOR", "Parity"]);
   await click('button[title^="Undo"]');
-  assert.deepEqual(await gateLabels("XOR"), ["XOR", "1"]);
+  assert.deepEqual(await gateLabels("XOR"), ["XOR"]);
   await driver.navigate().refresh();
   await expectOutputs("0", "0");
 });
@@ -711,7 +745,7 @@ for (const theme of ["light", "dark"]) {
     await click("#workspace-save");
     await find("#workspace-status");
     await click("#workspace-close");
-    assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "Circuit menu");
+    assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-controls"), "circuit-menu");
     await expectIdentity(find, name, "Saved");
     await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
     await driver.actions().sendKeys(Key.ENTER, Key.ARROW_DOWN).perform();
@@ -722,17 +756,15 @@ for (const theme of ["light", "dark"]) {
       await expectIdentity(find, name, "Unsaved changes");
       const fit = await driver.executeScript(`
         const header = document.querySelector("header").getBoundingClientRect();
-        const title = document.querySelector("header h1");
-        const status = document.querySelector("header [role=status]");
+        // The title button shows the name, truncated if it must be, with the full name as its tooltip. The save status
+        // is announced only, so it takes no room.
+        const title = document.querySelector('header button[aria-controls="circuit-menu"]');
         const undo = document.querySelector('button[title^="Undo"]');
-        const circuits = document.querySelector('[aria-label="Circuit menu"]');
         return {
-          checks: [title.clientWidth > 0, title.title === arguments[0],
-            status.scrollWidth <= status.clientWidth, status.getBoundingClientRect().bottom <= header.bottom,
+          checks: [title.clientWidth > 0, title.title === arguments[0], title.getBoundingClientRect().bottom <= header.bottom,
             title.getBoundingClientRect().right <= undo.getBoundingClientRect().left || title.getBoundingClientRect().bottom <= undo.getBoundingClientRect().top,
-            circuits.getBoundingClientRect().right <= innerWidth, document.documentElement.scrollWidth === innerWidth],
+            title.getBoundingClientRect().right <= innerWidth, document.documentElement.scrollWidth === innerWidth],
           title: title.getBoundingClientRect().toJSON(), undo: undo.getBoundingClientRect().toJSON(),
-          statusWidth: [status.scrollWidth, status.clientWidth], menu: circuits.getBoundingClientRect().toJSON(),
           viewport: [innerWidth, document.documentElement.scrollWidth],
         };
       `, name);
@@ -744,7 +776,7 @@ for (const theme of ["light", "dark"]) {
         assert.equal(await (await driver.switchTo().activeElement()).getText(), "Setup");
         await driver.actions().sendKeys(Key.ESCAPE).perform();
         assert.equal((await driver.findElements(By.linkText("Setup"))).length, 0);
-        assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "Circuit menu");
+        assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-controls"), "circuit-menu");
       }
     }
   });
@@ -917,11 +949,12 @@ const inViewport = (driver, element) => driver.executeScript(`
 test("Firefox completes the half-adder walkthrough with touch at phone width", { timeout: 60_000 }, async (t) => {
   const { driver, find, findAll, centerOf, tap, swipe, handle, value, zoom } = await openPhoneEditor(t);
   const header = await (await find("header")).getRect();
-  assert.ok(header.height <= 100, "the phone header keeps title and controls in two compact rows");
-  const title = await (await find("header h1")).getRect();
+  assert.ok(header.height <= 60, "the phone header keeps the title and its controls in one row");
+  const title = await (await find(TITLE_MENU)).getRect();
   const headerUndo = await (await find('header button[aria-label="Undo"]')).getRect();
-  assert.ok(title.y + title.height <= headerUndo.y, "the title row stays clear of edit controls");
-  assert.deepEqual(await smallTouchTargets(driver, `header nav button, [aria-label="Canvas navigation"] button,
+  assert.ok(title.x + title.width <= headerUndo.x && Math.abs(title.y - headerUndo.y) < 2,
+    "the title sits beside the edit controls without overlapping them");
+  assert.deepEqual(await smallTouchTargets(driver, `header button, [aria-label="Canvas navigation"] button,
     [aria-label="Simulation"] button, #dock button`), []);
   assert.equal(await fitsPhoneWidth(driver), true);
   const dockInput = await find('#dock [data-dock="INPUT"]');
@@ -1105,6 +1138,10 @@ test("Firefox keeps the desktop library choice and the circuit through phone wid
   const status = await (await find('header [role="status"]')).getText();
   const xor = await (await find('[data-component="XOR"]')).getAttribute("transform");
 
+  // The desktop library starts closed. Opening and closing it is the author's choice, which narrowing keeps.
+  assert.equal(await search.isDisplayed(), false, "the library starts closed at desktop width");
+  await libraryButton.click();
+  await driver.wait(until.elementIsVisible(library), 2000, "Library opens the desktop sidebar");
   await (await find('[aria-label="Close library"]')).click();
   assert.equal(await search.isDisplayed(), false);
   await resize(390, 844);
@@ -1145,7 +1182,7 @@ test("Firefox keeps naming in view when an on-screen keyboard shortens a phone's
   // A phone keyboard covers about 300 px. Browsers that resize the page for it shorten the layout viewport.
   await resize(390, 544);
   await driver.wait(async () => await inViewport(driver, name), 2000, "the name field moves above the keyboard");
-  for (const control of ["header h1", "#dock", '[aria-label="Fit circuit"]']) {
+  for (const control of [TITLE_MENU, "#dock", '[aria-label="Fit circuit"]']) {
     assert.equal(await inViewport(driver, await find(control)), true, `${control} stays reachable`);
   }
   await driver.actions().sendKeys("Probe", Key.ENTER).perform();
@@ -1572,9 +1609,15 @@ test("the context bar edits the selection: toggle, width, rename, and remove", {
 
   const inputBody = await find('[data-component="A"] .component-handle');
   await driver.actions().move({ origin: inputBody, x: -30, y: -30 }).click().perform();
-  assert.deepEqual(await offered(), ["inspect", "duplicate", "toggle", "rename", "delete"]);
-  assert.match(await (await find("#width-locked")).getText(), /1 bit[\s\S]*Disconnect wires to change width/,
-    "a wired input shows its width and why it cannot change");
+  // Inspect, Toggle and Rename keep their words. Duplicate and Delete are icons named for what they do.
+  assert.deepEqual(await offered(), ["inspect", "toggle", "rename", "duplicate", "delete"]);
+  assert.equal(await (await find('#selection-actions [data-action="duplicate"]')).getAccessibleName(), "Duplicate");
+  assert.equal(await (await find('#selection-actions [data-action="delete"]')).getAccessibleName(), "Delete A");
+  assert.match(await (await find("#width-locked")).getText(), /1 bit/, "a wired input shows its width");
+  assert.equal(await (await find("#width-locked")).getAttribute("title"), "Disconnect wires to change width",
+    "and why it cannot change, as a tooltip");
+  assert.match(await (await find("#width-locked")).getAttribute("textContent"), /Disconnect wires to change width/,
+    "and to a screen reader");
   await click('#selection-actions [data-action="toggle"]');
   assert.deepEqual(await Promise.all([value("A"), value("Z")]), ["1", "1"]);
   await click('#selection-actions [data-action="rename"]');
@@ -1583,7 +1626,7 @@ test("the context bar edits the selection: toggle, width, rename, and remove", {
   await driver.actions().sendKeys(Key.ESCAPE).perform();
 
   await click('[data-component="Z"] .component-handle');
-  assert.deepEqual(await offered(), ["inspect", "duplicate", "rename", "delete"], "outputs offer Inspect and Duplicate without a toggle");
+  assert.deepEqual(await offered(), ["inspect", "rename", "duplicate", "delete"], "outputs offer Inspect and Duplicate without a toggle");
   await click('#selection-actions [data-action="delete"]');
   assert.equal((await findAll('[data-component="Z"]')).length, 0);
   assert.equal((await findAll("[data-wire-to]")).length, 0, "removing a component removes its wires");
@@ -1787,7 +1830,7 @@ test("the library scrolls to long saved names and keeps built-ins available afte
   await click("#workspace-connect");
   await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
   await click("#workspace-close");
-  await click("#library-tab-saved");
+  await openSavedLibrary(driver);
   const row = await driver.wait(until.elementLocated(By.css(`[data-saved-circuit="${id}"]`)), 5000);
   assert.equal((await row.getText()).replace(/\s/g, ""), name);
   assert.ok(await driver.executeScript(`
@@ -1904,7 +1947,7 @@ test("Firefox places a saved full adder and simulates its named pins", { timeout
   await showWorkspace(driver);
   await click(`[data-circuit-id="${fullAdder}"]`);
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
-  await click("#library-tab-saved");
+  await openSavedLibrary(driver);
   await click(`[data-saved-circuit="${fullAdder}"]`);
   await driver.wait(until.elementTextContains(await find("#library-saved"), "This is the circuit you are editing"), 5000);
   assert.equal(await (await find('[data-action="place-saved"]')).isEnabled(), false);
@@ -1991,13 +2034,15 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
   await driver.navigate().refresh();
   await connect();
   await click("#workspace-close");
+  // The adder is built from the library, so it is open beside the canvas before the first part goes down.
+  await openLibraryBeside(driver);
   for (const bit of [0, 1, 2, 3]) {
     const y = 110 + bit * 150;
     await place("INPUT", `a${bit}`, 100, y);
     await place("INPUT", `b${bit}`, 255, y);
     await place("OUTPUT", `s${bit}`, 820, y);
     if (bit === 0) {
-      await click("#library-tab-saved");
+      await openSavedLibrary(driver);
       await click('[aria-label="Find a circuit"]');
       await type("fULL ad");
       const choice = await driver.wait(until.elementLocated(By.css("[data-saved-circuit]")), 3000);
@@ -2248,7 +2293,7 @@ test("Firefox builds, refreshes, and reuses a linked 4-bit adder through MCP", {
   });
 
   await reopen(fullAdder.id);
-  await click("#library-tab-saved");
+  await openSavedLibrary(driver);
   for (const [id, reason] of [
     [fullAdder.id, "This is the circuit you are editing"], [saved.id, "contains this circuit"], [nested.id, "contains this circuit"],
   ]) {
@@ -2481,7 +2526,7 @@ for (const theme of ["light", "dark"]) {
     const { driver, find, place, value, type } = await openEditor(t, { theme });
     await place("CLOCK", "clock", 110, 150);
     const [playback, manualStep] = await Promise.all(["#clock-playback", "#step-clock"].map(find));
-    // A control's colors, border and opacity, and the contrast of its key hint against what lies behind it.
+    // A control's colors, border and opacity, and the contrast of its icon and label against what lies behind it.
     const look = (control) => driver.executeScript(`
       const channels = (color) => {
         const values = color.match(/[\\d.]+/g).map(Number);
@@ -2497,10 +2542,10 @@ for (const theme of ["light", "dark"]) {
       const opaque = (color) => !/^rgba\\(.*, 0\\)$/.test(color) && color !== "transparent";
       let behind = arguments[0];
       while (!opaque(getComputedStyle(behind).backgroundColor)) behind = behind.parentElement;
-      const [light, dark] = [getComputedStyle(arguments[0].querySelector("kbd")).color, getComputedStyle(behind).backgroundColor]
+      const [light, dark] = [getComputedStyle(arguments[0]).color, getComputedStyle(behind).backgroundColor]
         .map(luminance).sort((a, b) => b - a);
       const { backgroundColor, color, opacity, borderTopStyle } = getComputedStyle(arguments[0]);
-      return { backgroundColor, color, opacity, borderTopStyle, hintContrast: (light + 0.05) / (dark + 0.05) };
+      return { backgroundColor, color, opacity, borderTopStyle, contrast: (light + 0.05) / (dark + 0.05) };
     `, control);
     // Buttons animate between states, so wait for each look to settle.
     const expectLook = (control, matches, message) => driver.wait(async () => matches(await look(control)), 2000, message);
@@ -2508,7 +2553,11 @@ for (const theme of ["light", "dark"]) {
 
     const paused = await look(playback);
     assert.equal(paused.opacity, "1");
-    assert.ok(paused.hintContrast >= readable, `the P hint reads at ${paused.hintContrast.toFixed(1)}:1 while paused`);
+    assert.ok(paused.contrast >= readable, `Play reads at ${paused.contrast.toFixed(1)}:1 while paused`);
+    // The shortcut moved from a visible key badge to the tooltip and the accessible shortcut.
+    assert.equal(await playback.getAttribute("aria-keyshortcuts"), "P");
+    assert.match(await playback.getAttribute("title"), /\bP\b/);
+    assert.equal(await driver.executeScript("return arguments[0].querySelector('kbd')", playback), null);
     assert.notEqual((await look(manualStep)).borderTopStyle, "dashed");
 
     await type("p");
@@ -2516,7 +2565,7 @@ for (const theme of ["light", "dark"]) {
     await expectLook(playback, ({ backgroundColor, color }) => backgroundColor !== paused.backgroundColor
       && color !== paused.color, "playing fills the Pause control");
     const playing = await look(playback);
-    assert.ok(playing.hintContrast >= readable, `the P hint reads at ${playing.hintContrast.toFixed(1)}:1 while playing`);
+    assert.ok(playing.contrast >= readable, `Pause reads at ${playing.contrast.toFixed(1)}:1 while playing`);
     await expectLook(manualStep, ({ opacity, borderTopStyle }) => Number(opacity) < 1 && borderTopStyle === "dashed",
       "Step clock is dimmed and dashed while unavailable");
 
@@ -2907,7 +2956,7 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   await companion.stop();
   companion = await launchCompanion(t, copy);
   await driver.navigate().refresh();
-  await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   const otherDraft = await position() === draftPositions.first ? "second" : "first";
   await expectIdentity(find, otherDraft === "first" ? "second" : "first", "Save conflict");
   await showCircuits();
@@ -2933,7 +2982,7 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   assert.equal(await position(), savedPositions.second);
 
   await driver.navigate().refresh();
-  await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   await expectIdentity(find, "first", "Save conflict");
   assert.equal(await position(), draftPositions.first);
   await showCircuits();
@@ -2950,7 +2999,7 @@ test("Firefox recovers two MCP save conflicts independently in their original wo
   assert.deepEqual(recovered.netlist, circuits.first.netlist);
   for (const name of Object.keys(circuits)) assert.deepEqual(await readCircuit(workspace, name), winners[name]);
   await driver.navigate().refresh();
-  await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   assert.equal((await findAll('[data-component="A"]')).length, 0);
 });
 
@@ -2992,7 +3041,7 @@ test("Firefox reviews an older recovery draft and saves it only as a new circuit
   assert.deepEqual(saved.positions, legacy.positions);
   assert.deepEqual(JSON.parse(await readFile(join(workspace, "input.json"), "utf8")), original);
   await driver.navigate().refresh();
-  await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   assert.equal((await findAll('[data-component="A"]')).length, 0);
 });
 
@@ -3050,7 +3099,7 @@ test("Firefox and stdio MCP recover competing edits to a saved half adder", { ti
   assert.notDeepEqual(updated.positions.and, first.positions.and);
 
   await driver.navigate().refresh();
-  await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+  await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   await showWorkspace(driver);
   await (await find("#pairing-code")).sendKeys(code);
   await click("#workspace-connect");
@@ -3150,7 +3199,7 @@ test("Firefox and stdio MCP recover competing edits to a saved half adder", { ti
   };
   const refreshEditor = async () => {
     await driver.navigate().refresh();
-    await driver.wait(until.elementLocated(By.css('[aria-label="Circuit menu"]')), 5000);
+    await driver.wait(until.elementLocated(By.css(TITLE_MENU)), 5000);
   };
 
   const originalXor = await xorPosition();
@@ -3340,7 +3389,8 @@ async function openSharedEditor(t, sourceWorkspace, options) {
   t.after(() => rm(workspace, { recursive: true, force: true }));
   if (sourceWorkspace) await cp(sourceWorkspace, workspace, { recursive: true });
   const code = await startCompanion(t, workspace);
-  const editor = await openEditor(t, options);
+  // These workflows browse saved circuits beside the canvas, so they start with the library open.
+  const editor = await openEditor(t, { library: true, ...options });
   const { driver, find, click, type, point } = editor;
   const readCircuit = async (name) => JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
   const connect = async () => {
@@ -3733,7 +3783,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   assert.ok(savedScroll[0] > 0, "the parent viewport moved before opening Program");
   await type(Key.ENTER, "o");
   await driver.wait(until.elementLocated(By.id("subcircuit-back")), 5000);
-  assert.match(await (await find("#subcircuit-navigation")).getText(), /1 placement in 4-bit CPU/);
+  await expectPlacements(find, /^1 placement$/, /Used in 4-bit CPU \(1\)/);
   assert.deepEqual(await namedOutputs(driver), { Opcode: "XX", Operand: "XXXX" });
   await focus(handle("Zero"));
   await type(Key.ARROW_RIGHT);
@@ -3798,6 +3848,16 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
 });
 
 /** Moves between placements and drafts of the 4-bit CPU example and reads the view of each circuit. */
+/**
+ * The bar under an opened subcircuit's header counts the saved placements that use it, and its tooltip names their
+ * parent circuits.
+ */
+async function expectPlacements(find, count, parents) {
+  const placements = await find('#subcircuit-navigation [role="status"]');
+  assert.match(await placements.getText(), count);
+  assert.match(await placements.getAttribute("title"), parents);
+}
+
 function circuitNavigation({ driver, find, click, type, centerOf }) {
   const handle = (id) => find(`[data-component="${id}"] .component-handle`);
   const zoom = async () => (await find('[aria-label="Reset zoom to 100%"]')).getText();
@@ -3820,7 +3880,7 @@ function circuitNavigation({ driver, find, click, type, centerOf }) {
     await click('[data-action="open-saved-circuit"]');
     await driver.wait(async () => driver.executeScript(`
       return !document.querySelector("main").inert
-        && document.querySelector("#subcircuit-navigation strong")?.textContent === arguments[0];
+        && document.querySelector("header h1")?.textContent === arguments[0];
     `, name), 5000, `open ${name}`);
   };
   const openPlacement = async (id, name) => {
@@ -3864,7 +3924,7 @@ test("Firefox navigates nested placements and returns to each draft's own view",
   const untitledView = await viewOf("MyProgram");
   await openSelected("CPU Program");
   assert.equal(await (await find("#subcircuit-back")).getAttribute("aria-label"), "Back to Untitled circuit");
-  assert.match(await (await find("#subcircuit-navigation")).getText(), /1 placement in 4-bit CPU/);
+  await expectPlacements(find, /^1 placement$/, /Used in 4-bit CPU \(1\)/);
 
   // Pan the subcircuit away from its fitted view, then edit it.
   const fittedProgram = await viewOf("One");
@@ -3900,7 +3960,7 @@ test("Firefox navigates nested placements and returns to each draft's own view",
   const aluView = await viewOf("Adder");
   await openSelected("4-bit adder");
   await openPlacement("add0", "Full adder");
-  assert.match(await (await find("#subcircuit-navigation")).getText(), /4 placements in 4-bit adder.*dependent circuits/s);
+  await expectPlacements(find, /^4 placements$/, /Used in 4-bit adder \(4\).*dependent circuits/s);
   await backTo("add0");
   await backTo("Adder");
   await expectView("Adder", aluView, "Back restores the 4-bit ALU view");
@@ -3943,11 +4003,15 @@ test("Firefox keeps each draft's view and the selection within reach across a wi
     return shrink > 0 && Math.abs(await clearance(id) - Math.max(before - shrink / 2, Math.min(48, before))) < 2;
   }, 2000, message);
 
+  // A fitted view refits when the window changes size. Once the author pans, the view is theirs: a resize keeps its
+  // zoom and keeps the selection within reach.
   await reopen(cpu.id);
+  await pan(-20, 0);
   await select("ALU");
   const cpuZoom = await zoom();
   const aluClearance = await clearance("ALU");
   await openSelected("4-bit ALU");
+  await pan(-20, 0);
   await select("A");
   const aluZoom = await zoom();
   const inputClearance = await clearance("A");
@@ -4977,10 +5041,9 @@ test("a linked clocked CPU keeps its long name and workspace actions within inte
     await driver.manage().window().setRect({ width, height: 740 });
     await openCircuitMenu(driver);
     assert.equal(await driver.executeScript(`
-      const title = document.querySelector('header h1');
+      const title = document.querySelector('header button[aria-controls="circuit-menu"]');
       const controls = [...document.querySelectorAll('header button, header a')].filter(e => e.getClientRects().length);
-      const status = document.querySelector('header [role=status]');
-      return title.clientWidth > 0 && title.title === arguments[0] && status.scrollWidth <= status.clientWidth && controls.every(e => {
+      return title.clientWidth > 0 && title.title === arguments[0] && controls.every(e => {
         const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
       });
     `, name), true, `clocked linked header fits at ${width}px`);
@@ -4993,7 +5056,8 @@ test("a linked clocked CPU keeps its long name and workspace actions within inte
 
 async function circuitAction(driver, label) {
   await openCircuitMenu(driver);
-  await driver.findElement(By.xpath(`//header//button[normalize-space(.)="${label}"]`)).click();
+  // Menu items end in a key hint, such as "⌘ S", so match the label they start with.
+  await driver.findElement(By.xpath(`//div[@id="circuit-menu"]//*[self::button or self::a][starts-with(normalize-space(.), "${label}")]`)).click();
 }
 
 test("header Save pairs a disconnected draft, names its first save, and shortcuts update its revision", { timeout: 60_000 }, async (t) => {
@@ -5040,6 +5104,7 @@ test("Save a copy keeps the original and unsaved layout on cancel, rejects its n
   await driver.wait(until.elementIsVisible(await find("#workspace-error")), 3000);
   assert.match(await (await find("#workspace-error")).getText(), /distinct name/i);
   await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 3000, "Esc cancels the copy");
   await expectIdentity(find, "original", "Unsaved changes");
   assert.equal(await (await find('[data-component="DraftOutput"]')).getAttribute("transform"), position);
   assert.deepEqual(await readCircuit("original"), original);
@@ -5062,7 +5127,7 @@ test("Save a copy keeps the original and unsaved layout on cancel, rejects its n
   assert.equal(await (await find("#circuit-name")).getAttribute("value"), "copy", "failed copy retains its name");
   assert.deepEqual(await readCircuit("original"), original);
   await click("#workspace-save");
-  await driver.wait(async () => (await (await find("header h1")).getText()) === "copy", 5000);
+  await driver.wait(async () => (await (await find("header h1")).getAttribute("textContent")) === "copy", 5000);
   const copy = await readCircuit("copy");
   assert.notEqual(copy.id, original.id);
   assert.deepEqual(await readCircuit("original"), original, "copy never overwrites the original");
@@ -5110,16 +5175,16 @@ test("the phone title menu uses touch targets, dismisses outside and returns key
   const { driver, find, tap, resize } = await openPhoneEditor(t);
   for (const width of [320, 360, 390, 416]) {
     await resize(width, 740);
-    await tap(await find('[aria-label="Circuit menu"]'));
+    await tap(await find(TITLE_MENU));
     await driver.wait(until.elementIsVisible(await find("#workspace-toggle")), 2000);
     assert.deepEqual(await smallTouchTargets(driver, 'header button, header a'), [], `44px targets at ${width}px`);
     const setup = await driver.findElement(By.linkText("Setup"));
     assert.ok(await setup.isDisplayed());
     await driver.executeScript("arguments[0].focus()", setup);
     await driver.actions().sendKeys(Key.ESCAPE).perform();
-    assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "Circuit menu");
+    assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-controls"), "circuit-menu");
     assert.equal((await driver.findElements(By.linkText("Setup"))).length, 0);
-    await tap(await find('[aria-label="Circuit menu"]'));
+    await tap(await find(TITLE_MENU));
     await tap({ x: width - 10, y: 680 });
     assert.equal((await driver.findElements(By.linkText("Setup"))).length, 0, "outside touch dismisses menu");
   }
@@ -5149,7 +5214,7 @@ test("copying a linked child preserves references and its dirty parent draft", {
   await expectIdentity(find, "4-bit CPU", "Unsaved changes");
   await click('[data-component="ALU"] .component-handle');
   await driver.actions().sendKeys("o").perform();
-  await driver.wait(async () => await (await find("header h1")).getText() === "4-bit ALU", 5000);
+  await driver.wait(async () => await (await find("header h1")).getAttribute("textContent") === "4-bit ALU", 5000);
   await driver.executeScript("arguments[0].focus()", await find('[data-component="A"] .component-handle'));
   await driver.actions().sendKeys(Key.ENTER, Key.ARROW_DOWN).perform();
   const childPosition = await (await find('[data-component="A"]')).getAttribute("transform");
@@ -5157,7 +5222,7 @@ test("copying a linked child preserves references and its dirty parent draft", {
   await circuitAction(driver, "Save a copy");
   await (await find("#circuit-name")).sendKeys("Copied ALU");
   await click("#workspace-save");
-  await driver.wait(async () => await (await find("header h1")).getText() === "Copied ALU", 5000);
+  await driver.wait(async () => await (await find("header h1")).getAttribute("textContent") === "Copied ALU", 5000);
   const copied = await readCircuit("Copied ALU");
   assert.notEqual(copied.id, originalChild.id);
   assert.deepEqual(await readCircuit("4-bit ALU"), originalChild);
@@ -5187,18 +5252,22 @@ test("New settles an in-progress component name before guarding the untitled dra
 
 test("the title menu supports arrow navigation and opens editing shortcuts with focus return", { timeout: 45_000 }, async (t) => {
   const { driver, find } = await openEditor(t);
-  const menu = await find('[aria-label="Circuit menu"]');
+  const menu = await find(TITLE_MENU);
   await driver.executeScript("arguments[0].focus()", menu);
+  // Arrow Up reaches the last item. Editing shortcuts sits three above it, before Circuit workspace and Setup.
+  const focused = async () => (await driver.switchTo().activeElement()).getAccessibleName();
   await driver.actions().sendKeys(Key.ARROW_UP).perform();
-  await driver.wait(async () => await (await driver.switchTo().activeElement()).getText() === "Editing shortcuts", 2000);
+  await driver.wait(async () => await focused() === "Setup", 2000);
+  await driver.actions().sendKeys(Key.ARROW_UP, Key.ARROW_UP).perform();
+  await driver.wait(async () => await focused() === "Editing shortcuts", 2000);
   await driver.actions().sendKeys(Key.ENTER).perform();
   const shortcuts = await find("#shortcuts");
   await driver.wait(until.elementIsVisible(shortcuts), 2000);
   assert.match(await shortcuts.getText(), /Save circuit[\s\S]*S/);
   await driver.actions().sendKeys(Key.ESCAPE).perform();
-  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-label"), "Circuit menu");
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute("aria-controls"), "circuit-menu");
   await driver.actions().sendKeys(Key.ARROW_DOWN).perform();
-  await driver.wait(async () => await (await driver.switchTo().activeElement()).getText() === "New circuit", 2000);
+  await driver.wait(async () => await focused() === "New circuit", 2000);
   await driver.actions().sendKeys(Key.ESCAPE).perform();
   assert.equal(await menu.getAttribute("aria-expanded"), "false");
 });
@@ -5277,7 +5346,7 @@ test("saved details resolve only the selection, discard stale replies and explai
   await click('#workspace-connect');
   await driver.wait(until.elementLocated(By.id('circuit-name')), 5000);
   await click('#workspace-close');
-  await click('#library-tab-saved');
+  await openSavedLibrary(driver);
   await driver.wait(()=>driver.executeScript('return window.resolvedCalls.length === 1'), 3000);
   assert.deepEqual(await driver.executeScript('return window.resolvedCalls'), ['bus'], 'the rest of the library stays unresolved');
   await click(`[data-saved-circuit="${ids.clock}"]`);
@@ -5460,7 +5529,7 @@ for (const theme of ['light', 'dark']) test(`connected terminal leads preserve s
   }
   await driver.executeScript('arguments[0].focus({preventScroll:true})', await find('[data-component="A"] .component-handle'));
   await driver.actions().sendKeys(Key.ENTER).perform();
-  const initial = await driver.findElement(By.xpath('//label[contains(., "Initial signal")]/select'));
+  const initial = await driver.findElement(By.css('#selection-actions select[aria-label="Initial signal"]'));
   await initial.sendKeys('X', Key.ENTER);
   await click('#reset-simulation');
   await driver.wait(async () => await value('Result') === 'X', 2000);
@@ -5532,26 +5601,432 @@ test('title menu actions survive pointer activation without button focus and ret
   // WebKit on macOS need not focus buttons on pointer activation. Reproduce
   // the resulting null-relatedTarget blur before click without changing app code.
   await driver.executeScript(`
-    const action = [...document.querySelectorAll('#circuit-menu button')].find(button => button.textContent === 'Editing shortcuts');
+    const action = [...document.querySelectorAll('#circuit-menu button')].find(button => button.textContent.startsWith('Editing shortcuts'));
     action.addEventListener('mousedown', event => {
       event.preventDefault();
       document.activeElement.blur();
     }, { once: true });
   `);
-  const action = await driver.findElement(By.xpath('//div[@id="circuit-menu"]//button[normalize-space(.)="Editing shortcuts"]'));
+  const action = await driver.findElement(By.xpath('//div[@id="circuit-menu"]//button[starts-with(normalize-space(.), "Editing shortcuts")]'));
   await driver.actions().move({ origin: action }).press().perform();
   await driver.actions().release().perform();
   const shortcuts = await find('#shortcuts');
   await driver.wait(until.elementIsVisible(shortcuts), 2000, 'inside action must run even when pointer activation does not focus it');
   await driver.actions().sendKeys(Key.ESCAPE).perform();
-  assert.equal(await (await driver.switchTo().activeElement()).getAttribute('aria-label'), 'Circuit menu');
+  assert.equal(await (await driver.switchTo().activeElement()).getAttribute('aria-controls'), 'circuit-menu');
   await openCircuitMenu(driver);
   await driver.actions().sendKeys(Key.TAB).perform();
-  assert.equal(await (await driver.switchTo().activeElement()).getText(), 'New circuit');
+  assert.equal(await (await driver.switchTo().activeElement()).getAccessibleName(), 'New circuit');
+  // Arrow Up from the title wraps to the menu's last item, Setup, below the workspace actions.
   await driver.actions().keyDown(Key.SHIFT).sendKeys(Key.TAB).keyUp(Key.SHIFT).sendKeys(Key.ARROW_UP).perform();
-  await driver.wait(async () => await (await driver.switchTo().activeElement()).getText() === 'Editing shortcuts', 2000);
+  await driver.wait(async () => await (await driver.switchTo().activeElement()).getAccessibleName() === 'Setup', 2000);
   await driver.actions().sendKeys(Key.TAB).perform();
   assert.equal(await (await driver.switchTo().activeElement()).getAttribute('aria-label'), 'New circuit');
-  await driver.wait(async () => await (await find('[aria-label="Circuit menu"]')).getAttribute('aria-expanded') === 'false', 2000);
-  assert.equal(await (await find('[aria-label="Circuit menu"]')).getAttribute('aria-expanded'), 'false', 'Tab leaving the menu dismisses it');
+  await driver.wait(async () => await (await find(TITLE_MENU)).getAttribute('aria-expanded') === 'false', 2000);
+  assert.equal(await (await find(TITLE_MENU)).getAttribute('aria-expanded'), 'false', 'Tab leaving the menu dismisses it');
+});
+
+// Increment 5.5.6: a fitted view refits when the canvas changes size, pins keep a usable target at any zoom, and a
+// phone keeps one header row.
+
+/** The zoom label's percentage. */
+const zoomPercent = async (find) => parseInt(await (await find('[aria-label="Reset zoom to 100%"]')).getText(), 10);
+/** The parts drawn even partly outside the canvas viewport. */
+const partsOutsideCanvas = (driver) => driver.executeScript(`
+  const area = document.querySelector("#canvas-scroll").getBoundingClientRect();
+  return [...document.querySelectorAll("[data-component]")].filter((part) => {
+    const { left, right, top, bottom } = part.getBoundingClientRect();
+    return left < area.left || right > area.right || top < area.top || bottom > area.bottom;
+  }).map((part) => part.dataset.component);
+`);
+/** The zoom pressing Fit gives now. Fit leaves the view fitted, so the check changes nothing a refit would not. */
+async function fitZoom(find) {
+  await (await find('[aria-label="Fit circuit"]')).click();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  return zoomPercent(find);
+}
+/** Lets a resize settle, so a refit that should not happen would have happened. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 400));
+
+test("Firefox refits a fitted half adder when Signals narrows the canvas, and keeps a zoom the author chose", { timeout: 45_000 }, async (t) => {
+  // With the library open, Signals leaves the canvas too narrow for the half adder at its first fit.
+  const { driver, find, click } = await openEditor(t, { example: true, library: true });
+  await driver.wait(until.elementLocated(By.css('[data-component="Carry"]')), 5000);
+  const canvasWidth = async () => (await (await find("#canvas-scroll")).getRect()).width;
+  const wide = await canvasWidth();
+  const opened = await zoomPercent(find);
+
+  await showSignals(driver);
+  await driver.wait(async () => await canvasWidth() < wide, 2000, "Signals takes room from the canvas");
+  await driver.wait(async () => (await partsOutsideCanvas(driver)).length === 0, 2000,
+    "the fitted half adder refits so A, B, Sum and Carry stay in view");
+  const narrowed = await zoomPercent(find);
+  assert.ok(narrowed < opened, `the refit zooms out from ${opened}% (now ${narrowed}%)`);
+  assert.equal(narrowed, await fitZoom(find), "the refit shows what Fit shows");
+
+  // Once the author zooms, the zoom is theirs: closing Signals widens the canvas without a refit.
+  await click('[aria-label="Zoom in"]');
+  const chosen = await zoomPercent(find);
+  await (await find("#signals-toggle")).click();
+  await driver.wait(async () => await canvasWidth() >= wide - 1, 2000, "closing Signals gives the canvas its room back");
+  await settle();
+  assert.equal(await zoomPercent(find), chosen, "a resize after zooming keeps the chosen zoom");
+});
+
+test("Firefox refits a half adder fitted on a phone when the window widens, until the author pans", { timeout: 45_000 }, async (t) => {
+  const { driver, find, swipe, resize } = await openPhoneEditor(t);
+  const phone = await zoomPercent(find);
+
+  await resize(1280, 866);
+  await driver.wait(async () => await zoomPercent(find) > phone, 2000, `widening to a desktop refits from ${phone}%`);
+  assert.deepEqual(await partsOutsideCanvas(driver), []);
+  const desktop = await zoomPercent(find);
+  assert.equal(desktop, await fitZoom(find), "the refit shows what Fit shows");
+
+  // The view is still fitted, so turning back to the phone refits again.
+  await resize(390, 844);
+  await driver.wait(async () => await zoomPercent(find) === phone, 2000, "narrowing back refits to the phone's Fit");
+
+  // One finger on empty canvas pans the view. After that a resize leaves the zoom alone.
+  const canvas = await (await find("#canvas-scroll")).getRect();
+  const dock = await (await find("#dock")).getRect();
+  const empty = { x: canvas.x + canvas.width / 2, y: dock.y - 60 };
+  await swipe(empty, { x: empty.x - 40, y: empty.y - 30 });
+  await settle();
+  await resize(1280, 866);
+  await settle();
+  assert.equal(await zoomPercent(find), phone, "a resize after a pan keeps the zoom");
+});
+
+/**
+ * Where a pin is drawn on screen, from its dot, and which pin a press started from: the anchor of a new wire, or for
+ * an input pin that already has a wire, the input whose wire the press picked up.
+ */
+function pinTargets(driver) {
+  // The pin's focusable circle is centred on the drawn pin. A connected pin's dot may not be drawn at all.
+  const dotCenter = (id, name) => driver.executeScript(`
+    const { left, top, width, height } = document.querySelector(arguments[0]).getBoundingClientRect();
+    return { x: left + width / 2, y: top + height / 2 };
+  `, `[data-component="${id}"] [data-pin="${name}"]`);
+  const pressedPin = () => driver.executeScript(`
+    if (!document.querySelector("#circuit").hasAttribute("data-wiring")) return null;
+    const replaced = document.querySelector("[data-wire-to][data-replaced]");
+    if (replaced) return replaced.dataset.wireTo;
+    const anchor = document.querySelector(".editor-pin[data-anchor]");
+    return anchor && anchor.closest("[data-component]").dataset.component + "." + anchor.dataset.pin;
+  `);
+  const at = ({ x, y }) => ({ x: Math.round(x), y: Math.round(y) });
+  /** A mouse press and release, which leaves a wire started on a pin waiting for its other end. */
+  const click = (point) => driver.actions().move(at(point)).press().release().perform();
+  const cancel = async () => {
+    await driver.actions().sendKeys(Key.ESCAPE).perform();
+    await driver.wait(async () => await pressedPin() === null, 2000, "Escape puts the pending wire away");
+  };
+  return { dotCenter, pressedPin, click, cancel };
+}
+
+/**
+ * A pointer this many CSS px from a pin's centre still reaches it: well inside a 20 px target, near the reference's
+ * 21 px. (Probing at exactly half the target would depend on rounding.)
+ */
+const PIN_TARGET_REACH = 9;
+
+test("Firefox gives each pin a target that does not shrink when a phone zooms out", { timeout: 45_000 }, async (t) => {
+  const { driver, find } = await openPhoneEditor(t);
+  const { dotCenter, pressedPin, click, cancel } = pinTargets(driver);
+  const reachesAbove = async (id, name) => {
+    const dot = await dotCenter(id, name);
+    // Above an input's output pin is empty canvas: no wire, lead or body.
+    await click({ x: dot.x, y: dot.y - PIN_TARGET_REACH });
+    const pressed = await pressedPin();
+    if (pressed) await cancel();
+    return pressed;
+  };
+  assert.ok(await zoomPercent(find) < 80, "Fit on a 390 px phone shows the half adder below 80%");
+  assert.equal(await reachesAbove("A", "out"), "A.out", `a press ${PIN_TARGET_REACH} px above A's output pin at Fit starts a wire from it`);
+
+  await (await find('[aria-label="Zoom out"]')).click();
+  await (await find('[aria-label="Zoom out"]')).click();
+  assert.ok(await zoomPercent(find) < 50);
+  assert.equal(await reachesAbove("A", "out"), "A.out", "zoomed out, the same press still reaches the pin");
+});
+
+test("Firefox resolves a press between two close pins to the nearer one at any zoom", { timeout: 45_000 }, async (t) => {
+  const { driver, find } = await openPhoneEditor(t);
+  const { dotCenter, pressedPin, click, cancel } = pinTargets(driver);
+  async function pressBetween(fraction) {
+    const a = await dotCenter("XOR", "a");
+    const b = await dotCenter("XOR", "b");
+    await click({ x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction });
+    const pressed = await pressedPin();
+    if (pressed) await cancel();
+    return pressed;
+  }
+  for (const zoomOuts of [0, 2]) {
+    for (let step = 0; step < zoomOuts; step++) await (await find('[aria-label="Zoom out"]')).click();
+    const zoom = await zoomPercent(find);
+    // Both XOR inputs carry a wire, so a press on either picks that wire's end up.
+    assert.equal(await pressBetween(0.35), "XOR.a", `at ${zoom}%, a press nearer XOR.a picks up its wire`);
+    assert.equal(await pressBetween(0.65), "XOR.b", `at ${zoom}%, a press nearer XOR.b picks up its wire`);
+  }
+});
+
+test("Firefox lets a finger reach an input pin through the end of the wire that meets it", { timeout: 45_000 }, async (t) => {
+  const { driver, tap } = await openPhoneEditor(t);
+  const { dotCenter, pressedPin } = pinTargets(driver);
+  const a = await dotCenter("XOR", "a");
+  // The wire from A meets XOR.a from the left. This point is on that wire, inside the pin's target.
+  await tap({ x: a.x - 8, y: a.y });
+  await driver.wait(async () => await pressedPin() === "XOR.a", 2000, "the tap picks up the wire's end at XOR.a instead of selecting the wire");
+});
+
+test("Firefox draws the half adder's pins and leads where they were before pin targets grew", { timeout: 45_000 }, async (t) => {
+  const { driver } = await openPhoneEditor(t);
+  const drawn = await driver.executeScript(`
+    return [...document.querySelectorAll("[data-component]")].map((part) => ({
+      id: part.dataset.component,
+      at: part.getAttribute("transform"),
+      pins: [...part.querySelectorAll(".pin-dot")].map((dot) => [dot.getAttribute("cx"), dot.getAttribute("cy")]),
+      leads: [...part.querySelectorAll(".fixed-lead")].map((lead) => [lead.dataset.lead, lead.getAttribute("d")]),
+    }));
+  `);
+  const expected = JSON.parse(await readFile(new URL("fixtures/half-adder-drawn-pins.json", import.meta.url), "utf8"));
+  assert.deepEqual(drawn, expected);
+});
+
+for (const [width, height] of [[390, 844], [360, 780]]) {
+  test(`Firefox keeps a ${width} px phone's header to one row and gives the canvas the room`, { timeout: 45_000 }, async (t) => {
+    const { driver, find, resize } = await openPhoneEditor(t);
+    if (width !== 390) await resize(width, height);
+    const header = await (await find("header")).getRect();
+    assert.ok(header.height <= 60, `one header row, like the reference's 50 px (now ${Math.round(header.height)} px)`);
+    const canvas = await (await find("#canvas-scroll")).getRect();
+    assert.ok(canvas.height >= height - 90, `the canvas keeps the height the header and legend gave up (now ${Math.round(canvas.height)} px)`);
+    assert.equal(await driver.executeScript(`
+      const legend = document.querySelector('[aria-label="Signal legend"]');
+      return !!legend && legend.getClientRects().length > 0 && getComputedStyle(legend).visibility !== "hidden";
+    `), false, "no legend in the phone footer");
+    assert.equal(await fitsPhoneWidth(driver), true);
+    for (const control of await driver.findElements(By.css("header button"))) {
+      if (await control.isDisplayed()) assert.equal(await inViewport(driver, control), true, `${await control.getAccessibleName()} stays on screen`);
+    }
+    assert.deepEqual(await smallTouchTargets(driver, "header button"), []);
+  });
+}
+
+/** The contrast between two computed colors, as WCAG defines it. */
+const contrastScript = `
+  const channels = (color) => color.match(/[\\d.]+/g).map(Number).slice(0, 3);
+  const luminance = (color) => {
+    const [r, g, b] = channels(color).map((value) => {
+      const channel = value / 255;
+      return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const contrast = (a, b) => {
+    const [light, dark] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+    return (light + 0.05) / (dark + 0.05);
+  };
+`;
+/** Whether an element takes no visible room, as text kept for screen readers does. */
+const offScreen = (driver, element) => driver.executeScript(`
+  const { width, height } = arguments[0].getBoundingClientRect();
+  return width <= 1 && height <= 1;
+`, element);
+
+test("Firefox titles the circuit by name, marks unsaved changes with a dot and lists the title menu like the reference", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll, type } = await openEditor(t, { example: true });
+  const title = await find(TITLE_MENU);
+  assert.equal(await title.getAccessibleName(), "Half adder", "the title button is named after the circuit");
+  assert.equal(await title.getText(), "Half adder");
+  const status = await find('header [role="status"]');
+  assert.equal(await status.getAttribute("textContent"), "Unsaved draft", "the save state is still announced");
+  assert.equal(await offScreen(driver, status), true, "without a conflict, the save state takes no room in the header");
+  assert.equal((await findAll('header button[aria-label="Save circuit"]')).length, 0);
+
+  // The toolbar: an icon for New, and Reset without a key badge. The shortcuts stay in tooltips.
+  const newCircuit = await find('header button[aria-label="New circuit"]');
+  assert.equal(await newCircuit.getText(), "", "New is an icon");
+  const reset = await find("#reset-simulation");
+  assert.equal(await reset.getAccessibleName(), "Reset simulation");
+  assert.ok((await reset.getRect()).width <= 44, "Reset is an icon");
+  assert.equal(await reset.getAttribute("aria-keyshortcuts"), "R");
+  assert.match(await reset.getAttribute("title"), /\(R\)/);
+  assert.equal((await findAll("header kbd")).length, 0);
+
+  // An edit adds the dot after the name, and the Save button appears. The name the button reads out stays the same.
+  await driver.executeScript("arguments[0].focus()", await find('[data-component="XOR"] .component-handle'));
+  await type(Key.ARROW_RIGHT);
+  await driver.wait(async () => await title.getText() === "Half adder •", 2000, "the dot marks unsaved changes");
+  assert.equal(await title.getAccessibleName(), "Half adder");
+  assert.equal(await status.getAttribute("textContent"), "Unsaved changes");
+  assert.equal(await (await find('header button[aria-label="Save circuit"]')).isDisplayed(), true, "Save shows while there are changes");
+
+  // The menu: the reference's order and hints, then the workspace actions below a divider.
+  await openCircuitMenu(driver);
+  const items = await findAll("#circuit-menu :is(button, a)");
+  assert.deepEqual(await Promise.all(items.map((item) => item.getAccessibleName())),
+    ["New circuit", "Save circuit", "Save a copy", "Open saved circuit", "Editing shortcuts", "Circuit workspace", "Setup"]);
+  const texts = await Promise.all(items.map((item) => item.getText()));
+  assert.match(texts[1], /Save circuit\s*(⌘|Ctrl) S$/);
+  assert.match(texts[3], /Open saved circuit\s*\/$/);
+  assert.match(texts[4], /Editing shortcuts\s*\?$/);
+  assert.deepEqual(await driver.executeScript(`
+    return [...document.querySelectorAll("#circuit-menu :is(button, a)")].map((item) => item.querySelector("svg")?.getAttribute("width"));
+  `), ["16", "16", "16", "16", "16", "16", "16"], "each item has a 16 px icon");
+  assert.equal((await findAll("#circuit-menu .border-t, #circuit-menu [role=separator]")).length >= 1, true);
+
+  // The signal legend moved from the status line into the shortcuts dialog.
+  assert.equal((await findAll('footer [aria-label="Signal legend"]')).length, 0);
+  await items[4].click();
+  const shortcuts = await find("#shortcuts");
+  await driver.wait(until.elementIsVisible(shortcuts), 2000);
+  assert.match(await shortcuts.getText(), /Signal levels[\s\S]*1 High[\s\S]*0 Low[\s\S]*X Unknown/);
+  await type(Key.ESCAPE);
+
+  // Signals is the reference's narrower panel with a segmented Live and History control.
+  await showSignals(driver);
+  assert.equal((await (await find("#signals")).getRect()).width, 246);
+  assert.deepEqual(await Promise.all((await findAll('#signals [role="tab"]')).map((tab) => tab.getText())), ["Live", "History"]);
+});
+
+test("Firefox keeps the status line for screen readers until a simulation fails, then shows the failure", { timeout: 45_000 }, async (t) => {
+  // The engine refuses to set inputs, as a crashed worker would.
+  const url = await servePages(t, { editorScript: `
+    const postMessageToWorker = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function(request, ...args) {
+      if (request.method !== 'setInputs') return postMessageToWorker.call(this, request, ...args);
+      queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', {
+        data: { id: request.id, error: 'the engine stopped' }
+      })));
+    };
+  ` });
+  const driver = await openFirefox(t);
+  await driver.get(`${url}editor.html?example=half-adder`);
+  const footer = await driver.wait(until.elementLocated(By.css("footer")), 5000);
+  await driver.wait(until.elementLocated(By.css('[data-component="Carry"]')), 5000);
+  const status = await driver.findElement(By.css('#status [aria-live="polite"]'));
+  assert.match(await status.getAttribute("textContent"), /\S/, "the status is announced");
+  assert.equal(await offScreen(driver, footer), true, "no status line takes room under the canvas");
+
+  const toggle = await (await driver.findElement(By.css('[data-component="A"] .input-switch'))).getRect();
+  await driver.actions().move({ x: Math.round(toggle.x + toggle.width / 2), y: Math.round(toggle.y + toggle.height / 2) }).click().perform();
+  const alert = await driver.findElement(By.css('#status [role="alert"]'));
+  await driver.wait(async () => /Could not toggle A: the engine stopped/.test(await alert.getText()), 3000,
+    "a failed toggle shows its reason on screen");
+  assert.equal(await offScreen(driver, footer), false);
+  assert.ok((await footer.getRect()).height >= 16, "the failure gets a visible line");
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`Firefox draws ${theme} inputs in the accent, quiet gates and dots only where wires join`, { timeout: 45_000 }, async (t) => {
+    const { driver, find } = await openEditor(t, { theme, example: true });
+    const look = () => driver.executeScript(`${contrastScript}
+      const style = (selector) => getComputedStyle(document.querySelector(selector));
+      const box = (id) => style('[data-component="' + id + '"] .io-box');
+      const digit = (id) => style('[data-component="' + id + '"] .node-value');
+      return {
+        inputStroke: box("A").stroke, outputStroke: box("Sum").stroke,
+        inputDigit: contrast(digit("A").fill, box("A").fill), outputDigit: contrast(digit("Sum").fill, box("Sum").fill),
+        connectedDots: [...document.querySelectorAll(".pin-dot[data-connected]")].filter((dot) => dot.getBoundingClientRect().width > 0).length,
+        junctions: [...document.querySelectorAll(".editor-junctions circle")].filter((dot) => dot.getBoundingClientRect().width > 0).length,
+        gateDigits: [...document.querySelectorAll(".symbol-gate .value-tag")].filter((tag) => tag.getBoundingClientRect().width > 0).length,
+      };
+    `);
+    const off = await look();
+    assert.notEqual(off.inputStroke, off.outputStroke, "an input is drawn apart from an output");
+    assert.ok(off.inputDigit >= 4.5, `an input's 0 reads at ${off.inputDigit.toFixed(1)}:1`);
+    assert.equal(off.connectedDots, 0, "a pin with a wire carries no dot");
+    assert.ok(off.junctions >= 2, "the two junctions where A and B fan out keep their dots");
+    assert.equal(off.gateDigits, 0, "gates show no value digit");
+    const toggle = await (await find('[data-component="A"] .input-switch')).getRect();
+    await driver.actions().move({ x: Math.round(toggle.x + toggle.width / 2), y: Math.round(toggle.y + toggle.height / 2) }).click().perform();
+    await driver.wait(async () => (await find('[data-component="A"] .node-value')).getText().then((text) => text === "1"), 2000);
+    const on = await look();
+    assert.ok(on.inputDigit >= 4.5, `an input's 1 reads at ${on.inputDigit.toFixed(1)}:1`);
+  });
+}
+
+test("Firefox opens a blank editor without the library and offers the half adder as a link", { timeout: 45_000 }, async (t) => {
+  const { driver, find } = await openEditor(t);
+  assert.equal(await (await find('aside[aria-label="Library"]')).isDisplayed(), false, "the canvas has the room until the author opens the library");
+  assert.equal(await (await find('#dock [data-dock="library"]')).getAttribute("aria-expanded"), "false");
+  const example = await find("#try-half-adder");
+  assert.equal(await example.getAccessibleName(), "Explore the half adder");
+  assert.equal(await driver.executeScript(`
+    return getComputedStyle(arguments[0]).color === getComputedStyle(document.querySelector("#dock [data-dock='library'][aria-expanded]")).color;
+  `, example), false, "the link takes the accent, not the text color");
+});
+
+test("Firefox keeps the selection bar short for an input and for a wire", { timeout: 45_000 }, async (t) => {
+  const { driver, find, type } = await openEditor(t, { example: true });
+  await driver.executeScript("arguments[0].focus({ preventScroll: true })", await find('[data-component="A"] .component-handle'));
+  await type(Key.ENTER);
+  const bar = await find("#selection-actions");
+  await driver.wait(until.elementIsVisible(bar), 2000);
+  assert.ok((await bar.getRect()).width <= 560, `an input's bar fits in about half the old width (now ${(await bar.getRect()).width}px)`);
+  await focusWire(driver, await find(wireElement("Sum", "in")));
+  await type(Key.ENTER);
+  await driver.wait(async () => /XOR\.out[\s\S]*Sum\.in/.test(await (await find("#selection-actions")).getText()), 2000);
+  assert.ok((await (await find("#selection-actions")).getRect()).width <= 420, "a wire's bar is shorter still");
+});
+
+test("Firefox keeps a part placed near a new circuit's origin in view at 100% when the library opens", { timeout: 45_000 }, async (t) => {
+  const { driver, find, place } = await openEditor(t);
+  await driver.manage().window().setRect({ width: 1280, height: 900 });
+  await driver.wait(() => driver.executeScript("return innerWidth === 1280"), 2000, "the window is 1280 px wide");
+  assert.equal(await zoomPercent(find), 100, "a blank circuit opens at 100%");
+  await place("AND", "Gate", 100, 160);
+  assert.deepEqual(await partsOutsideCanvas(driver), [], "the new part shows whole before the library opens");
+  await openLibraryBeside(driver);
+  await settle();
+  assert.deepEqual(await partsOutsideCanvas(driver), [], "the part stays whole in the narrower canvas without Fit");
+  assert.equal(await zoomPercent(find), 100, "opening the library leaves the part at 100%");
+});
+
+test("Firefox keeps a blank sheet at 100% when its first part is placed and a panel opens or closes", { timeout: 45_000 }, async (t) => {
+  const { driver, find, place } = await openEditor(t);
+  assert.equal(await zoomPercent(find), 100, "a blank circuit opens at 100%");
+  await place("AND", "Gate", 300, 200);
+  const canvasWidth = async () => (await (await find("#canvas-scroll")).getRect()).width;
+  const wide = await canvasWidth();
+  await showSignals(driver);
+  await driver.wait(async () => await canvasWidth() < wide, 2000, "Signals takes room from the canvas");
+  await settle();
+  assert.equal(await zoomPercent(find), 100, "opening Signals leaves the new part at 100%");
+  await (await find("#signals-toggle")).click();
+  await driver.wait(async () => await canvasWidth() >= wide - 1, 2000);
+  await settle();
+  assert.equal(await zoomPercent(find), 100, "closing Signals leaves it at 100%");
+  await (await find('#dock [data-dock="library"]')).click();
+  await driver.wait(async () => await canvasWidth() < wide, 2000, "the library takes room from the canvas");
+  await settle();
+  assert.equal(await zoomPercent(find), 100, "opening the library leaves it at 100%");
+});
+
+test("Firefox selects a wire clicked beside a pin, and still starts a wire from empty canvas beside one", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll } = await openEditor(t, { example: true });
+  for (let step = 0; step < 4; step++) await (await find('[aria-label="Zoom out"]')).click();
+  assert.equal(await zoomPercent(find), 82);
+  const { dotCenter, pressedPin, click, cancel } = pinTargets(driver);
+
+  // The wire from B meets XOR.b from the left. A click on it 9 px from the pin is a click on the wire.
+  const b = await dotCenter("XOR", "b");
+  const onWire = { x: Math.round(b.x - PIN_TARGET_REACH), y: Math.round(b.y) };
+  assert.equal(await driver.executeScript(`
+    return document.elementFromPoint(arguments[0], arguments[1])?.closest("[data-wire-to]")?.dataset.wireTo;
+  `, onWire.x, onWire.y), "XOR.b", "the point is on the wire's own hit area");
+  await click(onWire);
+  assert.equal(await pressedPin(), null, "no wire starts from the pin");
+  await driver.wait(async () => /B\.out[\s\S]*XOR\.b/.test(await (await find("#selection-actions")).getText()), 2000,
+    "the wire is selected");
+  assert.equal((await findAll(".editor-pin[data-anchor]")).length, 0);
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+
+  // Above A's output is empty canvas, so a press there 9 px from the pin still starts a wire from it.
+  const a = await dotCenter("A", "out");
+  await click({ x: a.x, y: a.y - PIN_TARGET_REACH });
+  assert.equal(await pressedPin(), "A.out");
+  await cancel();
 });

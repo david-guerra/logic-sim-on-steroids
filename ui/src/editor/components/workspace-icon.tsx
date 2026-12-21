@@ -32,6 +32,7 @@ const paths = {
   branch: "M2 17h20M10 17V7h10M17 4l3 3-3 3",
   pin: "M9 3h6M10 3v6l-3 4v2h10v-2l-3-4V3M12 15v6",
   back: "m15 6-6 6 6 6",
+  trash: "M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6",
 };
 
 export function WorkspaceIcon({ name, size = 18 }: { name: keyof typeof paths; size?: number }) {

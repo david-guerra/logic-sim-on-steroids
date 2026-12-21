@@ -21,9 +21,9 @@ export function EmptyBoard() {
         <span className="hidden pointer-coarse:inline max-sm:inline">Choose a part below, then tap the canvas to place it.</span>
       </p>
       {canTryExample && (
-        <Button id="try-half-adder" type="button" variant="ghost" size="sm" className="pointer-events-auto touch-target"
+        <Button id="try-half-adder" type="button" variant="ghost" size="sm" className="pointer-events-auto touch-target text-action hover:text-action"
           onClick={view.workspace.openHalfAdder}>
-          Try a half adder <WorkspaceIcon name="next" size={14} />
+          Explore the half adder <WorkspaceIcon name="next" size={14} />
         </Button>
       )}
     </div>

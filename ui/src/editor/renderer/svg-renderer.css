@@ -28,7 +28,9 @@
 #circuit .node-value[data-level="1"] { font-weight: 800; }
 #circuit .node-value[data-level="X"] { fill: var(--unknown-text); font-style: italic; }
 #circuit .bus-value { font-size: 12.5px; font-weight: 600; }
-/* A gate's value sits over its output lead, small, so the drawing stays quiet. */
+/* A flip-flop's value sits over its output lead, small, so the drawing stays quiet. Gates show theirs through wire
+   weight and the hover tip instead, so a dense sheet carries no digit per gate. */
+#circuit .symbol-gate .value-tag { display: none; }
 #circuit .value-tag { font-size: 9.5px; font-weight: 600; fill: var(--muted); }
 #circuit .value-tag[data-level="1"] { fill: var(--ink); font-weight: 800; }
 #circuit .value-tag[data-level="X"] { fill: var(--unknown-text); }
@@ -38,6 +40,11 @@
 #circuit .io-pill { stroke: var(--low); }
 #circuit .io[data-level="1"] .io-box { fill: var(--ink); stroke: var(--ink); }
 #circuit .io[data-level="1"] .node-value { fill: var(--surface); }
+/* Inputs are the controls the author sets, so they take the accent: tinted at 0, solid at 1. */
+#circuit .io-input .io-box { fill: var(--action-tint); stroke: var(--action); }
+#circuit .io-input .node-value:not([data-level*="X"]) { fill: var(--action); }
+#circuit .io-input[data-level="1"] .io-box { fill: var(--action); stroke: var(--action); }
+#circuit .io-input[data-level="1"] .node-value { fill: var(--surface); }
 #circuit .io[data-level="X"] .io-box { stroke: var(--unknown); stroke-dasharray: 3.5 2.5; }
 #circuit .clock-wave { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 #circuit .io[data-level="1"] .clock-wave { stroke: var(--surface); }
@@ -61,13 +68,13 @@
 .component-handle:focus-visible + .component-outline { stroke: var(--action); stroke-width: 2.5; }
 
 /*
- * Pins: an invisible hit circle, and a dot drawn after it. An open pin shows a ring, which a connection replaces with
- * a small dot in its wire's tone. Blue appears on hover, focus, and while wiring.
+ * Pins: an invisible hit circle, and a dot drawn after it. An open pin shows a ring, which a connection hides, so only
+ * junctions carry dots. Blue appears on hover, focus, and while wiring.
  */
 /* The hit circle stays painted, though transparent, so WebDriver and assistive tools treat the pin as visible. */
 .editor-pin { fill: transparent; stroke: transparent; stroke-width: 4; cursor: crosshair; }
 .pin-dot { r: 3.5px; fill: var(--surface); stroke: var(--faint); stroke-width: 1.4; pointer-events: none; }
-.pin-dot[data-connected] { r: 2.4px; fill: var(--signal, var(--ink)); stroke: none; }
+.pin-dot[data-connected] { r: 0; fill: var(--signal, var(--ink)); stroke: none; }
 .editor-pin:hover + .pin-dot, .editor-pin:focus-visible + .pin-dot { r: 5.5px; fill: var(--action-tint); stroke: var(--action); stroke-width: 1.75; }
 .editor-pin[aria-pressed="true"] + .pin-dot { r: 5.5px; fill: var(--action); stroke: var(--action); }
 .editor-pin:focus { outline: none; }

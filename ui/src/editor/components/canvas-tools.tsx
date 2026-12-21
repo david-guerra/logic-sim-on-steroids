@@ -1,6 +1,5 @@
 import { useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
-import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
 import { canResetSimulation, canRunClock, hasClock } from "../model/editor-model";
 import { sheetOpenerOf, type SheetOpener } from "./component-library";
@@ -48,7 +47,7 @@ export function CanvasTools({ libraryOpen, onAdd, onCloseLibrary }: {
 }
 
 /**
- * A simulation button with a visible shortcut hint. While `unavailableReason` is set, the button stays focusable,
+ * A simulation button whose shortcut shows in its tooltip. While `unavailableReason` is set, the button stays focusable,
  * ignores presses, reads as dimmed and dashed, and shows the reason as its tooltip.
  */
 function SimulationButton({ shortcut, unavailableReason, title, onClick, className, children, ...props }:
@@ -61,9 +60,6 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
         + "aria-disabled:border-current aria-disabled:opacity-50 aria-disabled:hover:bg-transparent", className)}
       {...props}>
       {children}
-      <Kbd aria-hidden="true" className="max-xl:hidden [[data-variant=default]_&]:border-primary-foreground/50 [[data-variant=default]_&]:text-primary-foreground">
-        {shortcut}
-      </Kbd>
     </Button>
   );
 }

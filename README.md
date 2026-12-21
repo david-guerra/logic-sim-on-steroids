@@ -61,7 +61,7 @@ For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial sig
 
 ### Save and reopen a circuit
 
-The circuit title opens the menu for saving, the circuit workspace, Setup and editing shortcuts. **+ New** opens a blank draft. If an untitled draft already has edits, you can keep it, save it, or explicitly discard only that draft before creating another. Other dirty drafts remain available in the circuit workspace.
+The circuit title opens the menu for saving, the circuit workspace, Setup and editing shortcuts. A dot after the title marks unsaved changes. **New circuit** (+) opens a blank draft. If an untitled draft already has edits, you can keep it, save it, or explicitly discard only that draft before creating another. Other dirty drafts remain available in the circuit workspace.
 
 1. Download the npm package from [Save circuits to a folder](https://david-guerra.github.io/logic-sim-on-steroids/#save-circuits) or build it with `npm run build:site`. Choose an existing folder for the circuit workspace and start the companion.
 
@@ -90,7 +90,7 @@ A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type":
 
 Select **Refresh subcircuits** in the title menu to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
-Select a subcircuit placement and choose **Open saved circuit** or press **O**. The editor shows how many direct placements use that circuit and names their saved parent circuits. Opening it pauses the parent. Select **Back** to return one level with the parent’s draft, canvas position, selection, and undo history. The child’s unsaved draft stays available in **Circuit workspace** in the title menu, and the parent simulates the child’s latest saved revision. If the compiled logic is unchanged, the parent stays paused at the same clock step.
+Select a subcircuit placement and choose **Open saved circuit** or press **O**. The bar under the header shows how many direct placements use that circuit, and its tooltip names their saved parent circuits. Opening it pauses the parent. Select the parent's name before the title (the back arrow on a phone) to return one level with the parent’s draft, canvas position, selection, and undo history. The child’s unsaved draft stays available in **Circuit workspace** in the title menu, and the parent simulates the child’s latest saved revision. If the compiled logic is unchanged, the parent stays paused at the same clock step.
 
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
 
@@ -118,7 +118,7 @@ To use the editor from the same build, run `python3 -m http.server 8000 --bind 1
 
 Even clock steps are falling edges and hold all three outputs. In **CPU Program**, each instruction word has a 4-bit operand on lanes 0–3 and a 2-bit opcode on lanes 4–5. The opcodes are `00` for LOAD, `01` for ADD, `10` for AND, and `11` for HALT.
 
-To change the ADD operand, select the CPU’s **Program** placement and choose **Open saved circuit**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Save** in the header, wait for the Saved status, and select **Back**. Step through the updated program. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
+To change the ADD operand, select the CPU’s **Program** placement and choose **Open saved circuit**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Save** in the header, wait for the dot after the title to clear, and select the parent's name to go back. Step through the updated program. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
 
 From a [paired MCP client](#use-the-browsers-circuit-workspace-from-mcp), call `list_circuits` to find the CPU's ID and call `test_circuit` with nine empty input maps and the expected outputs for clock steps 1–9. The trace starts at index 0. After the program edit, the CPU revision stays the same and `dependency_revisions` reports the new program revision.
 

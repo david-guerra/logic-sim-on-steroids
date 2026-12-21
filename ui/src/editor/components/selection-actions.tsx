@@ -42,9 +42,9 @@ function SeveralSelected({ ids }: { ids: readonly string[] }) {
       className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
       <strong id="selection-count" className="px-1 text-xs font-semibold">{count} selected</strong>
       {rule}
-      <Button variant="ghost" className={barButton} data-action="duplicate" aria-keyshortcuts="Control+D Meta+D"
-        title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>
-        <WorkspaceIcon name="duplicate" size={16} />Duplicate
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="duplicate" aria-label="Duplicate"
+        aria-keyshortcuts="Control+D Meta+D" title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>
+        <WorkspaceIcon name="duplicate" size={16} />
       </Button>
       <Button variant="ghost" size="icon-sm" className={iconButton} data-action="align-row" aria-label="Align in a row"
         title="Align in a row" onClick={() => model.arrangeSelection("row")}>
@@ -64,9 +64,9 @@ function SeveralSelected({ ids }: { ids: readonly string[] }) {
         aria-keyshortcuts="Shift+F" title="Fit selection (Shift F)" onClick={() => camera.fit(ids)}>
         <WorkspaceIcon name="fit" size={16} />
       </Button>
-      <Button variant="ghost" className={barButton} data-action="delete" aria-keyshortcuts="Delete" title="Delete (Delete)"
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="delete" aria-keyshortcuts="Delete" title="Delete (Delete)"
         aria-label={`Delete ${count} components`} onClick={() => void model.removeSelection()}>
-        Delete
+        <WorkspaceIcon name="trash" size={16} />
       </Button>
       <ClearSelection />
     </div>
@@ -115,11 +115,10 @@ function OneSelected() {
         </strong>
       )}
       {resizable && (connected ? (
-        <span className="flex max-w-full flex-wrap items-center justify-center gap-1.5 text-xs text-muted-foreground" id="width-locked">
-          <span className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 font-medium text-foreground">
-            {bits(widthOf(resizable))}<WorkspaceIcon name="link" size={13} />
-          </span>
-          Disconnect wires to change width
+        <span className="flex items-center gap-1 rounded-md bg-accent px-2 py-1 text-xs font-medium" id="width-locked"
+          title="Disconnect wires to change width">
+          {bits(widthOf(resizable))}<WorkspaceIcon name="link" size={13} />
+          <span className="sr-only">. Disconnect wires to change width</span>
         </span>
       ) : (
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -140,8 +139,8 @@ function OneSelected() {
       )}
       {initialPart && (
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          Initial signal
-          <select className={field} value={initialPart.initial ?? "X"}
+          Initial
+          <select aria-label="Initial signal" className={field} value={initialPart.initial ?? "X"}
             onChange={(event) => {
               const { value } = event.currentTarget;
               void model.setInitial(initialPart.id, value === "X" ? "X" : value === "1" ? 1 : 0);
@@ -153,17 +152,9 @@ function OneSelected() {
         </label>
       )}
       {rule}
-      <Button variant="ghost" className={barButton} data-action="inspect" onClick={() => showSignals?.("live")}>Inspect</Button>
-      {part && <Button variant="ghost" className={barButton} data-action="duplicate" aria-keyshortcuts="Control+D Meta+D"
-        title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>
-        <WorkspaceIcon name="duplicate" size={16} />Duplicate
-      </Button>}
-      {wire && (
-        <Button variant="ghost" className={barButton} data-action="branch" title="Branch from this signal"
-          onClick={(event) => void model.branchFrom(wire, event.detail === 0 ? "keyboard" : "pointer")}>
-          <WorkspaceIcon name="branch" size={16} />Branch
-        </Button>
-      )}
+      <Button variant="ghost" className={barButton} data-action="inspect" onClick={() => showSignals?.("live")}>
+        <WorkspaceIcon name="signals" size={16} />Inspect
+      </Button>
       {companion && part?.type === "SUBCIRCUIT" && (
         <Button variant="ghost" className={barButton} data-action="open-saved-circuit"
           aria-keyshortcuts="O" title="Open saved circuit (O)" onClick={openSelectedSubcircuit}>
@@ -182,10 +173,20 @@ function OneSelected() {
           Rename
         </Button>
       )}
-      <Button variant="ghost" className={barButton} data-action="delete" aria-keyshortcuts="Delete" title={part ? "Delete (Delete)" : "Disconnect wire (Delete)"}
+      {part && <Button variant="ghost" size="icon-sm" className={iconButton} data-action="duplicate" aria-label="Duplicate"
+        aria-keyshortcuts="Control+D Meta+D" title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>
+        <WorkspaceIcon name="duplicate" size={16} />
+      </Button>}
+      {wire && (
+        <Button variant="ghost" size="icon-sm" className={iconButton} data-action="branch" aria-label="Branch" title="Branch from this signal"
+          onClick={(event) => void model.branchFrom(wire, event.detail === 0 ? "keyboard" : "pointer")}>
+          <WorkspaceIcon name="branch" size={16} />
+        </Button>
+      )}
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="delete" aria-keyshortcuts="Delete" title={part ? "Delete (Delete)" : "Disconnect wire (Delete)"}
         aria-label={part ? `Delete ${part.id}` : `Disconnect wire ${pinKey(wire!.from)} → ${wireKey(wire!)}`}
         onClick={() => void model.removeSelection()}>
-        {part ? "Delete" : "Disconnect"}
+        <WorkspaceIcon name="trash" size={16} />
       </Button>
       <ClearSelection />
     </div>

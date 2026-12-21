@@ -170,7 +170,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const stackedControls = compact && narrowControls && clocked;
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** Whether the library sidebar stays open beside the canvas, the author's choice on a larger screen. */
-  const [libraryKept, setLibraryKept] = useState(true);
+  const [libraryKept, setLibraryKept] = useState(false);
   /** Whether the library is open over the canvas on a phone. */
   const [librarySheet, setLibrarySheet] = useState(false);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("components");
