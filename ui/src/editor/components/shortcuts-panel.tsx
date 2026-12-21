@@ -1,7 +1,6 @@
 import { Fragment, useEffect, useRef, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { cn } from "@/lib/utils";
 import { MOD_KEY } from "./keys";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -53,18 +52,6 @@ function ShortcutList() {
         </div>
       ))}
     </dl>
-  );
-}
-
-/** The editing shortcuts as a panel over the canvas. */
-export function ShortcutsPanel({ open, className }: { open: boolean; className?: string }) {
-  return (
-    <section
-      id="shortcuts" aria-label="Editing shortcuts" hidden={!open}
-      className={cn("absolute top-[58px] right-4 z-30 max-h-[calc(100dvh-70px)] w-[min(400px,calc(100%-32px))] overflow-auto rounded-lg border border-border-strong bg-popover px-3.5 py-2.5 shadow-float", className)}
-    >
-      <ShortcutList />
-    </section>
   );
 }
 

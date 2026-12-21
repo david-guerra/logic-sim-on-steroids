@@ -1,10 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { pristineBlankDraft } from "../workspace/use-workspace-navigation";
-import { parts, PartIcon } from "./component-choices";
+import { partOf, PartIcon } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { WorkspaceIcon } from "./workspace-icon";
 
-const and = parts.find(({ kind }) => kind === "AND")!;
+const and = partOf("AND");
 
 /** What a blank draft says: start from a part in the dock, or try the half adder. */
 export function EmptyBoard() {

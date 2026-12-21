@@ -4,7 +4,7 @@ import type { SavedCircuitSummary } from "../../../../server/src/companion-proto
 import { attachTypes, componentCount, widthOf } from "../model/editor-model";
 import type { Point } from "../model/layout";
 import { pinsFor, type Definitions } from "../model/subcircuit-pins";
-import { dockMenus, parts, PartIcon, type DockMenu, type PartKind } from "./component-choices";
+import { dockMenus, partOf, parts, PartIcon, type DockMenu, type PartKind } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { bits, SelectionActions, widthChoices } from "./selection-actions";
 import { useSavedChoices } from "./use-saved-choices";
@@ -164,7 +164,7 @@ function AttachBar() {
       <span aria-hidden="true" className="mx-0.5 h-5 w-px bg-border" />
       <div role="group" aria-label="Parts that fit this wire" className="flex flex-wrap gap-0.5">
         {attachTypes(attaching).map((type) => {
-          const part = parts.find(({ kind }) => kind === type)!;
+          const part = partOf(type);
           return (
             <button key={type} type="button" data-attach={type} className={choice} onClick={() => void model.attach({ type })}>
               <PartIcon part={part} size={18} />{part.label}

@@ -18,17 +18,25 @@ export function widthChoices(type: string) {
 export const bits = (width: number) => `${width} bit${width === 1 ? "" : "s"}`;
 
 const iconButton = "touch-target size-[31px]";
+const toolbar = "flex max-w-full flex-wrap items-center justify-center gap-1.5 max-sm:gap-1";
 
-function ClearSelection() {
+/** Delete and Clear selection, which every bar ends with. They wrap together, so × never has a row to itself. */
+function EndActions({ label, title }: { label: string; title: string }) {
   const { model } = useEditorView();
   return (
-    <Button variant="ghost" size="icon-sm" className={iconButton} aria-label="Clear selection"
-      title="Clear selection (Esc)" onClick={() => {
-        model.select(undefined);
-        model.focusCanvas();
-      }}>
-      <WorkspaceIcon name="close" size={16} />
-    </Button>
+    <span className="flex shrink-0 gap-1.5 max-sm:gap-1">
+      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="delete" aria-keyshortcuts="Delete" title={title}
+        aria-label={label} onClick={() => void model.removeSelection()}>
+        <WorkspaceIcon name="trash" size={16} />
+      </Button>
+      <Button variant="ghost" size="icon-sm" className={iconButton} aria-label="Clear selection"
+        title="Clear selection (Esc)" onClick={() => {
+          model.select(undefined);
+          model.focusCanvas();
+        }}>
+        <WorkspaceIcon name="close" size={16} />
+      </Button>
+    </span>
   );
 }
 
@@ -38,8 +46,7 @@ function SeveralSelected({ ids }: { ids: readonly string[] }) {
   const { model, workspace: { camera } } = view;
   const count = ids.length;
   return (
-    <div id="selection-actions" role="toolbar" aria-label="Selection actions"
-      className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
+    <div id="selection-actions" role="toolbar" aria-label="Selection actions" className={toolbar}>
       <strong id="selection-count" className="px-1 text-xs font-semibold">{count} selected</strong>
       {rule}
       <Button variant="ghost" size="icon-sm" className={iconButton} data-action="duplicate" aria-label="Duplicate"
@@ -64,11 +71,7 @@ function SeveralSelected({ ids }: { ids: readonly string[] }) {
         aria-keyshortcuts="Shift+F" title="Fit selection (Shift F)" onClick={() => camera.fit(ids)}>
         <WorkspaceIcon name="fit" size={16} />
       </Button>
-      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="delete" aria-keyshortcuts="Delete" title="Delete (Delete)"
-        aria-label={`Delete ${count} components`} onClick={() => void model.removeSelection()}>
-        <WorkspaceIcon name="trash" size={16} />
-      </Button>
-      <ClearSelection />
+      <EndActions label={`Delete ${count} components`} title="Delete (Delete)" />
     </div>
   );
 }
@@ -104,10 +107,9 @@ function OneSelected() {
   const initialPart = !busInput && (part?.type === "INPUT" || part?.type === "DFF") ? part : undefined;
 
   return (
-    <div id="selection-actions" role="toolbar" aria-label="Selection actions"
-      className="flex max-w-full flex-wrap items-center justify-center gap-1.5">
+    <div id="selection-actions" role="toolbar" aria-label="Selection actions" className={toolbar}>
       {part ? (
-        <strong className="max-w-40 truncate px-1 font-mono text-xs" title={part.id}>{part.id}</strong>
+        <strong className="max-w-40 truncate px-1 font-mono text-xs max-sm:max-w-max max-sm:min-w-9 max-sm:flex-1" title={part.id}>{part.id}</strong>
       ) : (
         <strong className="flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1 px-1 font-mono text-xs [overflow-wrap:anywhere]">
           {pinKey(wire!.from)}<WorkspaceIcon name="next" size={12} />{wireKey(wire!)}
@@ -152,8 +154,8 @@ function OneSelected() {
         </label>
       )}
       {rule}
-      <Button variant="ghost" className={barButton} data-action="inspect" onClick={() => showSignals?.("live")}>
-        <WorkspaceIcon name="signals" size={16} />Inspect
+      <Button variant="ghost" className={barButton} data-action="inspect" title="Inspect" onClick={() => showSignals("live")}>
+        <WorkspaceIcon name="signals" size={16} /><span className="max-sm:sr-only">Inspect</span>
       </Button>
       {companion && part?.type === "SUBCIRCUIT" && (
         <Button variant="ghost" className={barButton} data-action="open-saved-circuit"
@@ -183,12 +185,8 @@ function OneSelected() {
           <WorkspaceIcon name="branch" size={16} />
         </Button>
       )}
-      <Button variant="ghost" size="icon-sm" className={iconButton} data-action="delete" aria-keyshortcuts="Delete" title={part ? "Delete (Delete)" : "Disconnect wire (Delete)"}
-        aria-label={part ? `Delete ${part.id}` : `Disconnect wire ${pinKey(wire!.from)} → ${wireKey(wire!)}`}
-        onClick={() => void model.removeSelection()}>
-        <WorkspaceIcon name="trash" size={16} />
-      </Button>
-      <ClearSelection />
+      <EndActions label={part ? `Delete ${part.id}` : `Disconnect wire ${pinKey(wire!.from)} → ${wireKey(wire!)}`}
+        title={part ? "Delete (Delete)" : "Disconnect wire (Delete)"} />
     </div>
   );
 }

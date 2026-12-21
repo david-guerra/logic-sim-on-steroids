@@ -8,7 +8,7 @@ import type { useWorkspaceNavigation } from "../workspace/use-workspace-navigati
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
-  showSignals?(tab: "live" | "history"): void;
+  showSignals(tab: "live" | "history"): void;
   workspace: ReturnType<typeof useWorkspaceNavigation>;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;
@@ -37,12 +37,6 @@ export function useEditor<T>(select: (state: EditorState) => T): T {
     return cache.current.value;
   };
   return useSyncExternalStore(model.subscribe, snapshot);
-}
-
-/** Opens the component picker without a double-click: at the pointer, beside the selection, or mid-view. */
-export function openPickerHere({ model, workspace: { camera }, pointer }: EditorView) {
-  camera.setHand(false);
-  model.openPickerNear({ pointer: pointer.current(), viewCenter: camera.capture().center });
 }
 
 /**

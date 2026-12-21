@@ -4,7 +4,7 @@ import { Kbd } from "@/components/ui/kbd";
 import type { Point } from "../model/layout";
 import { BUS_WIDTHS, DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
 import { useSavedChoices } from "./use-saved-choices";
-import { busChoices, choices } from "./component-choices";
+import { PartIcon, partOf, quickParts } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
@@ -12,7 +12,16 @@ const itemClass = "w-full justify-start gap-2.5 rounded-[5px] pr-1.5 pl-2 text-[
   + "focus-visible:bg-accent focus-visible:shadow-[inset_2px_0_0_var(--ink-strong)] focus-visible:ring-0 "
   + "focus-visible:outline-none";
 
-const byLetter = new Map(choices.map((choice) => [choice.key.toLowerCase(), choice.kind]));
+const byLetter = new Map(quickParts.map(([kind, key]) => [key.toLowerCase(), kind]));
+
+/** The parts placed at the chosen bus width, and Zero. A bus input or output is an Input or Output with that width. */
+const busParts: { place: string; kind: "INPUT" | "OUTPUT" | "SPLIT" | "JOIN" | "LOW"; label?: string }[] = [
+  { place: "BUS_INPUT", kind: "INPUT", label: "Multi-bit input" },
+  { place: "BUS_OUTPUT", kind: "OUTPUT", label: "Multi-bit output" },
+  { place: "SPLIT", kind: "SPLIT" },
+  { place: "JOIN", kind: "JOIN" },
+  { place: "LOW", kind: "LOW" },
+];
 
 /** The menu of components, opened at the pointer. A choice lands where the menu opened. */
 export function ComponentPicker() {
@@ -62,16 +71,13 @@ export function ComponentPicker() {
       ref={menu} id="component-picker" role="menu" aria-label="Add component" hidden={!at} onKeyDown={onKeyDown}
       className="absolute z-10 grid max-h-[min(360px,calc(100cqh-8px))] w-[172px] overflow-y-auto rounded-lg border border-border-strong bg-popover p-1 shadow-float"
     >
-      {choices.map(({ kind, label, key, icon }) => (
+      {quickParts.map(([kind, key]) => (
         <Button
           key={kind} variant="ghost" role="menuitem" data-place={kind} aria-keyshortcuts={key}
           onClick={() => void model.place(kind)}
           className={itemClass + " h-[30px] py-0 touch-target"}
         >
-          <svg viewBox="0 0 20 14" aria-hidden="true" className="h-3.5 w-5 fill-none stroke-foreground stroke-[1.3]">
-            {icon}
-          </svg>
-          {label}
+          <PartIcon part={partOf(kind)} />{partOf(kind).label}
           <Kbd className="ms-auto">{key}</Kbd>
         </Button>
       ))}
@@ -83,11 +89,11 @@ export function ComponentPicker() {
             {BUS_WIDTHS.map((width) => <option key={width} value={width}>{width} bits</option>)}
           </select>
         </label>
-        {busChoices.map(({ kind, type, label }) => (
-          <Button key={kind} variant="ghost" role="menuitem" data-place={kind}
-            onClick={() => void (type === "LOW" ? model.place(type) : model.placeBus(type, busWidth))}
+        {busParts.map(({ place, kind, label = partOf(kind).label }) => (
+          <Button key={place} variant="ghost" role="menuitem" data-place={place}
+            onClick={() => void (kind === "LOW" ? model.place(kind) : model.placeBus(kind, busWidth))}
             className={itemClass + " h-[30px] py-0 touch-target"}>
-            {label}
+            <PartIcon part={partOf(kind)} />{label}
           </Button>
         ))}
       </div>

@@ -2,49 +2,8 @@ import { useSyncExternalStore, type ComponentProps } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { canResetSimulation, canRunClock, hasClock } from "../model/editor-model";
-import { sheetOpenerOf, type SheetOpener } from "./component-library";
 import { useEditor, useEditorView } from "./editor-context";
-import { useWideLayout } from "./use-wide-layout";
 import { WorkspaceIcon } from "./workspace-icon";
-
-/**
- * Select, Pan and Add. Beside the open library, Add opens the quick picker. On a narrower screen it opens the library
- * as a sheet, and A and a double-click still open the quick picker.
- */
-export function CanvasTools({ libraryOpen, onAdd, onCloseLibrary }: {
-  libraryOpen: boolean;
-  onAdd(opener: SheetOpener): void;
-  onCloseLibrary(): void;
-}) {
-  const view = useEditorView();
-  const wide = useWideLayout();
-  const { camera } = view.workspace;
-  const hand = useSyncExternalStore(camera.subscribe, camera.isHand);
-  const picking = useEditor((state) => state.interaction.kind === "picking");
-  const placing = useEditor((state) => state.interaction.kind === "placing");
-  const select = !hand && !placing && !picking;
-  function switchTool(pan: boolean) {
-    if (placing || view.model.getState().interaction.kind === "wiring") view.model.backOut();
-    camera.setHand(pan);
-    view.model.focusCanvas();
-  }
-  return (
-    <div role="group" aria-label="Canvas tools"
-      className="mx-3 flex flex-col self-center rounded-xl border bg-chrome p-1 shadow-xs max-sm:row-start-2 max-sm:mb-3 max-sm:flex-row max-sm:self-end">
-      <Button variant={select ? "default" : "ghost"} size="icon-sm" className="touch-target" title="Select" aria-label="Select"
-        aria-pressed={select} onClick={() => switchTool(false)}><WorkspaceIcon name="select" /></Button>
-      <Button variant={hand ? "default" : "ghost"} size="icon-sm" className="touch-target" title="Pan" aria-label="Pan"
-        aria-pressed={hand} onClick={() => switchTool(true)}><WorkspaceIcon name="hand" /></Button>
-      <Button variant={placing || picking || libraryOpen ? "default" : "ghost"} size="icon-sm" className="touch-target"
-        id="add-component" aria-label="Add component" title="Add component (A)" aria-keyshortcuts="A"
-        aria-haspopup={wide ? "menu" : undefined} aria-expanded={wide ? picking : libraryOpen}
-        aria-controls={wide ? "component-picker" : "component-library"}
-        onClick={(event) => libraryOpen ? onCloseLibrary() : onAdd(sheetOpenerOf(event))}>
-        <WorkspaceIcon name="add" />
-      </Button>
-    </div>
-  );
-}
 
 /**
  * A simulation button whose shortcut shows in its tooltip. While `unavailableReason` is set, the button stays focusable,
@@ -68,7 +27,7 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
  * Clock controls for a circuit with a CLOCK, and Reset while the circuit has an input or clock to restore. A circuit
  * without a clock runs live, which the group says in words beside Reset.
  */
-export function SimulationControls({ className }: { className?: string }) {
+export function SimulationControls({ className }: { className: string }) {
   const { model, showSignals } = useEditorView();
   const clocked = useEditor(hasClock);
   const canClock = useEditor(canRunClock);
@@ -99,7 +58,7 @@ export function SimulationControls({ className }: { className?: string }) {
           <i aria-hidden="true" className="size-1.5 rounded-full bg-[var(--highlight)]" />Live
         </span>
       )}
-      {clocked && <button type="button" className="touch-target rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent" title="Open signal history" aria-label={`${steps} clock steps · Open History`} onClick={() => showSignals?.("history")}>{steps} <span className="max-xl:sr-only">steps</span></button>}
+      {clocked && <button type="button" className="touch-target rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent" title="Open signal history" aria-label={`${steps} clock steps · Open History`} onClick={() => showSignals("history")}>{steps} <span className="max-xl:sr-only">steps</span></button>}
       {canReset && (
         <SimulationButton id="reset-simulation" shortcut="R" title="Reset simulation (R)"
           onClick={() => void model.resetSimulation()}>
@@ -118,7 +77,7 @@ const zoomButton = "inline-flex h-[27px] min-w-[27px] items-center justify-cente
  * Canvas navigation: the Hand tool beside zoom and fit. The Hand tool pans on a press anywhere, even over a
  * component, without moving or toggling it. H turns it on or off, and Esc or V turns it off.
  */
-export function ZoomControls({ className }: { className?: string }) {
+export function ZoomControls({ className }: { className: string }) {
   const { model, workspace: { camera } } = useEditorView();
   const scale = useSyncExternalStore(camera.subscribe, camera.zoomLevel);
   const hand = useSyncExternalStore(camera.subscribe, camera.isHand);

@@ -13,12 +13,6 @@ import { useEditor, useEditorView } from "./editor-context";
 import { useSavedChoices } from "./use-saved-choices";
 import { WorkspaceIcon } from "./workspace-icon";
 
-/** How the library sheet was opened. From the keyboard, the search field takes focus. */
-export type SheetOpener = "keyboard" | "pointer";
-
-/** How a click on a button opens a panel. A click from the keyboard counts no presses. */
-export const sheetOpenerOf = (event: { detail: number }): SheetOpener => event.detail === 0 ? "keyboard" : "pointer";
-
 export type LibraryTab = "components" | "saved";
 
 const choiceId = (kind: string) => `choice-${kind}`;
@@ -139,10 +133,7 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
           </div>
         ))}
       </div>
-      <p className="border-t px-3.5 py-2.5 text-xs text-muted-foreground">
-        <span className="pointer-coarse:hidden max-sm:hidden">Choose a component to place.</span>
-        <span className="hidden pointer-coarse:inline max-sm:inline">Choose a component to place.</span>
-      </p>
+      <p className="border-t px-3.5 py-2.5 text-xs text-muted-foreground">Choose a component to place.</p>
     </div>
   );
 }

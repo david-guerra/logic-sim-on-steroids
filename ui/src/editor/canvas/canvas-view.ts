@@ -25,19 +25,21 @@ export class CanvasView {
   private scale = 1;
   /** The framing last shown or scrolled to. Undefined until the first fit. */
   private framing?: Framing;
-  /**
-   * Whether the view still shows the last fit, with no pan or zoom since. A fit of the circuit refits on a resize. A
-   * blank sheet's first view refits too once parts are placed, but never zooms in, so a first part stays at its size.
-   */
-  private fitted?: "content" | "blank";
   /** The scroll offsets the view last set, so its own scrolling is not taken for a pan. */
   private scrolledTo = { left: 0, top: 0 };
   /** Where the selection sits, which a resize keeps within reach. */
   private selection: () => Point | undefined = () => undefined;
-  /** The parts of the view that floating controls cover, which a fit keeps the circuit clear of. */
+  /** The parts of the view that floating controls or an open sheet cover, which a fit keeps the circuit clear of. */
   private covered: Covered = { top: 0, bottom: 0 };
+  /**
+   * Refits a fitted view when a sheet opens or closes over its bottom. Controls that appear at the top, such as the
+   * clock's, wait for the next fit, so what the author just placed stays where it was.
+   */
   cover(covered: Covered) {
+    const refit = covered.bottom !== this.covered.bottom;
     this.covered = covered;
+    const { framing } = this;
+    if (refit && framing?.fitted) this.restore({ ...framing, uncoveredScale: framing.uncoveredScale ?? framing.scale });
   }
   /** The Hand tool, which stays on until it is turned off. */
   private hand = false;
@@ -110,7 +112,6 @@ export class CanvasView {
     const scroll = () => {
       if (this.scrollMatchesFraming(viewport)) {
         this.framing = this.framingFromScroll();
-        if (viewport.scrollLeft !== this.scrolledTo.left || viewport.scrollTop !== this.scrolledTo.top) this.fitted = undefined;
       }
       this.notify();
     };
@@ -134,7 +135,10 @@ export class CanvasView {
 
   private framingFromScroll(): Framing {
     const { width, height } = this.box;
-    return { center: this.toCircuit({ x: width / 2, y: height / 2 }), scale: this.scale, viewport: this.box };
+    const { scrollLeft = 0, scrollTop = 0 } = this.viewport ?? {};
+    const shown = { center: this.toCircuit({ x: width / 2, y: height / 2 }), scale: this.scale, viewport: this.box };
+    const panned = scrollLeft !== this.scrolledTo.left || scrollTop !== this.scrolledTo.top;
+    return panned ? shown : { ...this.framing, ...shown };
   }
 
   toCircuit({ x, y }: Point): Point {
@@ -170,22 +174,25 @@ export class CanvasView {
   }
 
   /**
-   * Shows a framing, or fits the circuit without one. A framing taken in a viewport of another size, such as a parent
-   * circuit's view after the window shrank, adapts as a resize would. A fit stays fitted until the author pans or zooms.
+   * Shows a framing, or fits the circuit without one. A framing that was still fitted fits again at the current size.
+   * Any other taken in a viewport of another size, such as a parent circuit's view after the window shrank, adapts as a
+   * resize would. A fit stays fitted until the author pans or zooms.
    */
   restore(framing?: Framing) {
     const viewport = this.viewport;
     if (!viewport) return;
     this.box = measure(viewport);
-    // An empty sheet shows its origin rather than a fit, so a first placement there does not refit on a resize.
-    const content = framing ? undefined : this.renderer!.contentBounds();
-    this.fitted = !content ? undefined : content.width && content.height ? "content" : "blank";
-    if (!framing) framing = fitFraming(content!, this.box, this.covered);
-    else if (framing.viewport && !sameBox(framing.viewport, this.box)) {
+    if (!framing || framing.fitted) {
+      const content = this.renderer!.contentBounds();
+      const fit = fitFraming(content, this.box, this.covered);
+      if (framing?.fitted === "blank") {
+        framing = { ...framing, center: fit.center, scale: Math.min(fit.scale, framing.uncoveredScale ?? framing.scale) };
+      } else framing = { ...fit, fitted: content.width && content.height ? "content" : "blank" };
+    } else if (framing.viewport && !sameBox(framing.viewport, this.box)) {
       framing = resizedFraming(framing, framing.viewport, this.box, this.selection());
     }
     const { width, height } = this.box;
-    this.framing = { center: framing.center, scale: framing.scale, viewport: this.box };
+    this.framing = { ...framing, viewport: this.box };
     this.scale = framing.scale;
     this.draw();
     const at = this.toSurface(framing.center);
@@ -196,11 +203,7 @@ export class CanvasView {
 
   /** Shows the view again at a new size: refitted while it is still fitted, else at the framing it had. */
   private resized() {
-    if (this.fitted === "content") return this.restore();
-    if (this.fitted !== "blank" || !this.viewport || !this.renderer) return this.restore(this.framing);
-    const fit = fitFraming(this.renderer.contentBounds(), measure(this.viewport), this.covered);
-    this.restore({ center: fit.center, scale: Math.min(fit.scale, this.scale) });
-    this.fitted = "blank";
+    this.restore(this.framing && { ...this.framing, uncoveredScale: undefined });
   }
 
   /** Fits the listed components, or the whole circuit, between the controls floating over the view. */

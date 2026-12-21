@@ -123,12 +123,12 @@ function onScreen(view: CanvasView, viewport: FakeViewport, bounds: typeof halfA
 }
 
 /** The bounds show whole in the clear space between the controls floating over the view. */
-function expectInClearView(view: CanvasView, viewport: FakeViewport, bounds: typeof halfAdder) {
+function expectInClearView(view: CanvasView, viewport: FakeViewport, bounds: typeof halfAdder, covered = floatingControls) {
   const shown = onScreen(view, viewport, bounds);
   expect(shown.left).toBeGreaterThanOrEqual(0);
   expect(shown.right).toBeLessThanOrEqual(viewport.clientWidth);
-  expect(shown.top).toBeGreaterThanOrEqual(floatingControls.top);
-  expect(shown.bottom).toBeLessThanOrEqual(viewport.clientHeight - floatingControls.bottom);
+  expect(shown.top).toBeGreaterThanOrEqual(covered.top);
+  expect(shown.bottom).toBeLessThanOrEqual(viewport.clientHeight - covered.bottom);
 }
 
 /** Two framings show the same view when the zoom matches and the middle differs by under a screen pixel. */
@@ -325,5 +325,151 @@ describe("refitting when the canvas changes size", () => {
     fitNow();
     resize(754);
     expectSameView(view.capture(), fitNow());
+  });
+});
+
+describe("returning to a circuit", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** The drawn bounds of another, much taller circuit, visited in between. */
+  const register = { x: 0, y: 0, width: 500, height: 1800 };
+
+  /** Leaves the shown circuit for the register, and gives a way back to it, as reopening it or Back does. */
+  function visitRegister({ view, viewport }: ReturnType<typeof attachedView>, drawn: { bounds: typeof halfAdder }) {
+    const left = { bounds: drawn.bounds, framing: view.capture() };
+    drawn.bounds = register;
+    view.restore();
+    viewport.deliverScroll();
+    return () => {
+      drawn.bounds = left.bounds;
+      view.restore(left.framing);
+      viewport.deliverScroll();
+    };
+  }
+
+  test("a half adder left fitted comes back fitted after the window shrank, and keeps refitting", () => {
+    const drawn = { bounds: halfAdder };
+    const editor = attachedView(1280, 866, drawn);
+    const { view, viewport, resize, fitNow } = editor;
+    const comeBack = visitRegister(editor, drawn);
+    resize(390, 700);
+    comeBack();
+    expectInClearView(view, viewport, halfAdder);
+    expectSameView(view.capture(), fitFraming(halfAdder, { width: 390, height: 700 }, floatingControls));
+    resize(800);
+    expectSameView(view.capture(), fitNow());
+  });
+
+  test("a half adder left fitted keeps refitting when it comes back at the same size", () => {
+    const drawn = { bounds: halfAdder };
+    const editor = attachedView(1000, 700, drawn);
+    const { view, resize, fitNow } = editor;
+    visitRegister(editor, drawn)();
+    resize(600);
+    expectSameView(view.capture(), fitNow());
+  });
+
+  test.each([
+    ["panned", (view: CanvasView) => view.panBy(120, 40)],
+    ["zoomed", (view: CanvasView) => view.zoom(1.2)],
+  ])("a half adder the author %s comes back as they left it and does not refit", (_, move) => {
+    const drawn = { bounds: halfAdder };
+    const editor = attachedView(1000, 700, drawn);
+    const { view, viewport, resize } = editor;
+    move(view);
+    viewport.deliverScroll();
+    const left = view.capture();
+    const comeBack = visitRegister(editor, drawn);
+    comeBack();
+    expectSameView(view.capture(), left);
+    resize(754);
+    expectSameView(view.capture(), left);
+  });
+
+  test("a new circuit comes back with its parts in view, and never zooms in on a resize", () => {
+    const drawn = { bounds: emptySheet };
+    const editor = attachedView(1000, 700, drawn);
+    const { view, viewport, resize } = editor;
+    const nearOrigin = { x: 20, y: 40, width: 100, height: 60 };
+    drawn.bounds = nearOrigin;
+    const comeBack = visitRegister(editor, drawn);
+    resize(754);
+    comeBack();
+    expect(view.capture().scale).toBe(1);
+    expectInClearView(view, viewport, nearOrigin);
+    resize(1280, 866);
+    expect(view.capture().scale).toBe(1);
+
+    // It still refits: parts that outgrow a narrower canvas zoom out to stay in view.
+    const wide = { x: 0, y: 0, width: 1600, height: 900 };
+    drawn.bounds = wide;
+    resize(600);
+    expectInClearView(view, viewport, wide);
+  });
+});
+
+describe("a sheet opening over the bottom of the canvas", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Signals open over a phone's canvas. */
+  const signalsSheet = { top: 52, bottom: 420 };
+  const cover = ({ view, viewport }: ReturnType<typeof attachedView>, covered: typeof floatingControls) => {
+    view.cover(covered);
+    viewport.deliverScroll();
+  };
+
+  test("a fitted half adder moves into the space above the sheet, and back when it closes", () => {
+    const editor = attachedView(390, 792);
+    const { view, viewport, resize } = editor;
+    const opened = view.capture();
+    cover(editor, signalsSheet);
+    expectInClearView(view, viewport, halfAdder, signalsSheet);
+    expectSameView(view.capture(), fitFraming(halfAdder, { width: 390, height: 792 }, signalsSheet));
+    // The refit is not a pan: turning to a shorter phone with the sheet open refits above it again.
+    resize(360, 688);
+    expectInClearView(view, viewport, halfAdder, signalsSheet);
+    resize(390, 792);
+    cover(editor, floatingControls);
+    expectSameView(view.capture(), opened);
+  });
+
+  test("a view the author moved stays exactly where it was", () => {
+    const editor = attachedView(390, 792);
+    const { view, viewport } = editor;
+    view.panBy(30, -40);
+    viewport.deliverScroll();
+    const shown = () => ({ scale: view.zoomLevel(), left: viewport.scrollLeft, top: viewport.scrollTop });
+    const moved = shown();
+    cover(editor, signalsSheet);
+    expect(shown()).toEqual(moved);
+    cover(editor, floatingControls);
+    expect(shown()).toEqual(moved);
+  });
+
+  test("a new circuit shrinks to clear the sheet and returns to 100% when it closes", () => {
+    const drawn = { bounds: emptySheet };
+    const editor = attachedView(390, 792, drawn);
+    const { view, viewport } = editor;
+    const column = { x: 0, y: 0, width: 200, height: 500 };
+    drawn.bounds = column;
+    cover(editor, signalsSheet);
+    expect(view.capture().scale).toBeLessThan(1);
+    expectInClearView(view, viewport, column, signalsSheet);
+    cover(editor, floatingControls);
+    expect(view.capture().scale).toBe(1);
+    expectInClearView(view, viewport, column);
+  });
+
+  test("a new circuit that already fits above the sheet stays at 100%", () => {
+    const drawn = { bounds: emptySheet };
+    const editor = attachedView(390, 792, drawn);
+    const { view, viewport } = editor;
+    const part = { x: 100, y: 400, width: 100, height: 60 };
+    drawn.bounds = part;
+    cover(editor, signalsSheet);
+    expect(view.capture().scale).toBe(1);
+    expectInClearView(view, viewport, part, signalsSheet);
+    cover(editor, floatingControls);
+    expect(view.capture().scale).toBe(1);
   });
 });

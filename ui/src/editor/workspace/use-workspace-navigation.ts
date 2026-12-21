@@ -32,6 +32,8 @@ interface PendingView {
   framing?: Framing;
   focused?: HTMLElement | SVGElement;
   focusInput?: string;
+  /** The same drawing stays on screen, so its view stays as it is. */
+  keepView?: boolean;
 }
 
 export interface DraftTarget {
@@ -126,7 +128,7 @@ export function useWorkspaceNavigation(
     if (canvasView.focusInput) model.focusInput(canvasView.focusInput);
     else if (canvasView.focused?.isConnected) canvasView.focused.focus({ preventScroll: true });
     else model.focusSelection();
-    camera.restore(canvasView.framing);
+    if (!canvasView.keepView) camera.restore(canvasView.framing);
     setCanvasView(undefined);
   }, [canvasView, model, pending, camera]);
 
@@ -231,7 +233,7 @@ export function useWorkspaceNavigation(
       saved: { ...summary(entry), workspaceId: client.workspaceId } }, previous);
     setParents([]);
     setNavigationError(undefined);
-    setCanvasView({ framing: camera.capture() });
+    setCanvasView({ keepView: true });
   }
 
   /** Runs a navigation that resolves to the view to show, or none to fit. A failure returns to the current view. */

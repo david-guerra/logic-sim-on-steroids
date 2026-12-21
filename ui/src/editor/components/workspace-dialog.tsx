@@ -18,6 +18,9 @@ export function WorkspaceDialog({ children }: { children(actions: {
   const hasUnsavedChanges = activeIsDirty || inactiveDrafts.size > 0;
   const dialog = useRef<HTMLDialogElement>(null);
   const newDialog = useRef<HTMLDialogElement>(null);
+  const nameField = useRef<HTMLInputElement>(null);
+  /** Whether Save opened the dialog, so it asks for the name at once and closes when the save succeeds. */
+  const [openedToSave, setOpenedToSave] = useState(false);
   const [copying, setCopying] = useState(false);
   const [copyName, setCopyName] = useState("");
   const [pairingCode, setPairingCode] = useState("");
@@ -82,7 +85,13 @@ export function WorkspaceDialog({ children }: { children(actions: {
     }
   }
 
-  function show(copy = false, load = true) {
+  // Saving from the New circuit prompt opens the untitled draft first, and an unpaired Save connects first.
+  useLayoutEffect(() => {
+    if (openedToSave && !workspace.pending) nameField.current?.focus();
+  }, [openedToSave, workspace.pending, companion]);
+
+  function show({ toSave = false, copy = false, load = true } = {}) {
+    setOpenedToSave(toSave);
     setCopying(copy);
     setCopyName("");
     setFeedback(undefined);
@@ -131,7 +140,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
   function requestSave() {
     if (busy) return;
     if (companion && saved && !conflict) save(false, true);
-    else show();
+    else show({ toSave: true });
   }
 
   function requestNew() {
@@ -178,6 +187,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
         setActive({ ...active, conflict: target, name: "", recoveryStored });
         setOpeningLatest(false);
         setCopying(false);
+        if (closeAfter) setOpenedToSave(true);
         dialog.current?.showModal();
         setCircuits(await companion.list());
         return;
@@ -196,7 +206,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
       setCircuits((list) => [...list.filter(({ id }) => id !== current.id), current]
         .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)));
       setFeedback({ kind: "success", message: `Saved ${current.name}.` });
-      if (closeAfter || copy) dialog.current?.close();
+      if (closeAfter || openedToSave) dialog.current?.close();
       workspace.savedCircuitsChanged();
     }, closeAfter ? "Saving circuit…" : undefined);
   }
@@ -213,7 +223,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
 
   return (
     <>
-      {children({ show: () => show(), save: requestSave, copy: () => show(true), newCircuit: requestNew, busy })}
+      {children({ show: () => show(), save: requestSave, copy: () => show({ toSave: true, copy: true }), newCircuit: requestNew, busy })}
       <dialog ref={newDialog} id="new-circuit-dialog" aria-labelledby="new-circuit-title"
         className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border bg-background p-5 text-foreground shadow-float backdrop:bg-black/40">
         <h2 id="new-circuit-title" className="font-semibold">Keep your untitled draft?</h2>
@@ -224,7 +234,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
             newDialog.current?.close();
             void perform(async () => {
               if (active.circuitId || active.conflict) await workspace.openFromCircuits(companion, { key: undefined });
-              show(false, false);
+              show({ toSave: true, load: false });
               if (companion) setCircuits(await companion.list());
             }, "Opening untitled draft…");
           }}>Save untitled draft</Button>
@@ -243,6 +253,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
         id="workspace-dialog" ref={dialog} aria-labelledby="workspace-title"
         onClick={(event) => { if (event.target === event.currentTarget && !busy) event.currentTarget.close(); }}
         onCancel={(event) => { if (busy) event.preventDefault(); }}
+        onClose={() => setOpenedToSave(false)}
         className="fixed inset-0 m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md overflow-auto rounded-lg border bg-background p-5 text-foreground shadow-float backdrop:bg-black/40 [&_button]:max-sm:min-h-11"
       >
         <div className="mb-4 flex items-center justify-between gap-4">
@@ -287,7 +298,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
               ) : (
                 <>
                   <label htmlFor="circuit-name">Circuit name</label>
-                  <Input id="circuit-name" placeholder="half-adder" maxLength={80} value={copying ? copyName : name} disabled={busy}
+                  <Input ref={nameField} id="circuit-name" placeholder="half-adder" maxLength={80} value={copying ? copyName : name}
                     onChange={(event) => {
                       const name = event.target.value;
                       if (copying) setCopyName(name);

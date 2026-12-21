@@ -3448,7 +3448,7 @@ async function openSharedEditor(t, sourceWorkspace, options) {
     env: { LOGIC_SIM_PAIRING_CODE: code },
   }));
   await connect();
-  return { ...editor, code, client, connect, save, reopen, readCircuit, placeSaved, wire, disconnect, setValue };
+  return { ...editor, workspace, code, client, connect, save, reopen, readCircuit, placeSaved, wire, disconnect, setValue };
 }
 
 test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, async (t) => {
@@ -3783,7 +3783,7 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
   assert.ok(savedScroll[0] > 0, "the parent viewport moved before opening Program");
   await type(Key.ENTER, "o");
   await driver.wait(until.elementLocated(By.id("subcircuit-back")), 5000);
-  await expectPlacements(find, /^1 placement$/, /Used in 4-bit CPU \(1\)/);
+  await expectPlacements(find, 1, /Used in 4-bit CPU \(1\)/);
   assert.deepEqual(await namedOutputs(driver), { Opcode: "XX", Operand: "XXXX" });
   await focus(handle("Zero"));
   await type(Key.ARROW_RIGHT);
@@ -3849,12 +3849,15 @@ test("Firefox steps, plays, and reprograms the shipped 4-bit CPU and MCP verifie
 
 /** Moves between placements and drafts of the 4-bit CPU example and reads the view of each circuit. */
 /**
- * The bar under an opened subcircuit's header counts the saved placements that use it, and its tooltip names their
- * parent circuits.
+ * The bar under an opened subcircuit's header counts the saved placements that use it and says that a save reaches
+ * them, all of them when there are several. Its tooltip names their parent circuits.
  */
 async function expectPlacements(find, count, parents) {
   const placements = await find('#subcircuit-navigation [role="status"]');
-  assert.match(await placements.getText(), count);
+  const text = await placements.getText();
+  assert.match(text, count === 1 ? /\b1 placement\b/ : new RegExp(`\\b${count} placements\\b`));
+  assert.match(text, /\b(sav(e|es|ed|ing)|chang(e|es|ed|ing)|updat(e|es|ed|ing))\b/i, `"${text}" says what a save does`);
+  if (count > 1) assert.match(text, /\b(all|every|each)\b/i, `"${text}" says that a save reaches every placement`);
   assert.match(await placements.getAttribute("title"), parents);
 }
 
@@ -3924,7 +3927,7 @@ test("Firefox navigates nested placements and returns to each draft's own view",
   const untitledView = await viewOf("MyProgram");
   await openSelected("CPU Program");
   assert.equal(await (await find("#subcircuit-back")).getAttribute("aria-label"), "Back to Untitled circuit");
-  await expectPlacements(find, /^1 placement$/, /Used in 4-bit CPU \(1\)/);
+  await expectPlacements(find, 1, /Used in 4-bit CPU \(1\)/);
 
   // Pan the subcircuit away from its fitted view, then edit it.
   const fittedProgram = await viewOf("One");
@@ -3960,7 +3963,7 @@ test("Firefox navigates nested placements and returns to each draft's own view",
   const aluView = await viewOf("Adder");
   await openSelected("4-bit adder");
   await openPlacement("add0", "Full adder");
-  await expectPlacements(find, /^4 placements$/, /Used in 4-bit adder \(4\).*dependent circuits/s);
+  await expectPlacements(find, 4, /Used in 4-bit adder \(4\).*dependent circuits/s);
   await backTo("add0");
   await backTo("Adder");
   await expectView("Adder", aluView, "Back restores the 4-bit ALU view");
@@ -5060,6 +5063,10 @@ async function circuitAction(driver, label) {
   await driver.findElement(By.xpath(`//div[@id="circuit-menu"]//*[self::button or self::a][starts-with(normalize-space(.), "${label}")]`)).click();
 }
 
+/** Waits for the circuit name field to take focus, which it can only do once the saved circuits have loaded. */
+const expectNameFocus = (driver, message) =>
+  driver.wait(() => driver.executeScript("return document.activeElement.id === 'circuit-name'"), 3000, message);
+
 test("header Save pairs a disconnected draft, names its first save, and shortcuts update its revision", { timeout: 60_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-header-save-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -5075,11 +5082,11 @@ test("header Save pairs a disconnected draft, names its first save, and shortcut
   await click("#workspace-connect");
   await driver.wait(until.elementIsVisible(await find("#circuit-name")), 5000);
   assert.equal(await (await find("#workspace-save")).isEnabled(), false, "first save requires a name");
-  await (await find("#circuit-name")).sendKeys("original");
-  await click("#workspace-save");
+  await expectNameFocus(driver, "pairing for a save leads to the name");
+  await driver.actions().sendKeys("original", Key.ENTER).perform();
   await driver.wait(async () => (await (await find('header [role="status"]')).getText()) === "Saved", 5000);
   const original = JSON.parse(await readFile(join(workspace, "original.json"), "utf8"));
-  if (await (await find("#workspace-dialog")).isDisplayed()) await click("#workspace-close");
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 3000, "the save the author asked for closes the dialog");
   await place("OUTPUT", "Q", 360, 120);
   await chord("s", Key.CONTROL);
   await driver.wait(async () => JSON.parse(await readFile(join(workspace, "original.json"), "utf8")).revision !== original.revision, 5000);
@@ -5087,6 +5094,116 @@ test("header Save pairs a disconnected draft, names its first save, and shortcut
   assert.equal(updated.id, original.id);
   assert.deepEqual(updated.netlist.components.map(({ id }) => id), ["A", "Q"]);
   await expectIdentity(find, "original", "Saved");
+});
+
+test("Save on a new draft goes straight to its name and closes once saved, while Circuit workspace stays open", { timeout: 60_000 }, async (t) => {
+  const { driver, find, click, chord, type, place, readCircuit } = await openSharedEditor(t);
+  const dialog = await find("#workspace-dialog");
+  const closed = (message) => driver.wait(until.elementIsNotVisible(dialog), 3000, message);
+  await place("INPUT", "A", 120, 120);
+  for (const [route, save] of [
+    ["the header", () => click('header button[aria-label="Save circuit"]')],
+    ["the title menu", () => circuitAction(driver, "Save circuit")],
+    ["Ctrl S", () => chord("s", Key.CONTROL)],
+  ]) {
+    await save();
+    await expectNameFocus(driver, `Save from ${route} focuses the name`);
+    await type(Key.ESCAPE);
+    await closed("Esc cancels the save");
+  }
+
+  // A save that fails keeps the dialog, the reason and the name. Trying again finishes the save.
+  await click('header button[aria-label="Save circuit"]');
+  await expectNameFocus(driver, "Save focuses the name");
+  await driver.executeScript(`
+    const request = window.fetch;
+    window.fetch = (...args) => {
+      if (args[1]?.method !== 'POST') return request(...args);
+      window.fetch = request;
+      return Promise.reject(new TypeError('Disposable save failure'));
+    };
+  `);
+  await type("first", Key.ENTER);
+  await driver.wait(until.elementLocated(By.id("workspace-error")), 3000);
+  assert.match(await (await find("#workspace-error")).getText(), /Could not reach/);
+  assert.equal(await dialog.isDisplayed(), true, "a failed save keeps the dialog open");
+  assert.equal(await (await find("#circuit-name")).getAttribute("value"), "first");
+  await click("#workspace-save");
+  await closed("a successful save closes the dialog Save opened");
+  await expectIdentity(find, "first", "Saved");
+  assert.deepEqual((await readCircuit("first")).netlist.components.map(({ id }) => id), ["A"]);
+
+  // Circuit workspace is a place to browse, so saving there leaves it open, even after a Save was cancelled.
+  await circuitAction(driver, "New circuit");
+  await driver.wait(async () => (await driver.findElements(By.css('[data-component="A"]'))).length === 0, 3000);
+  await place("OUTPUT", "Q", 240, 240);
+  await chord("s", Key.CONTROL);
+  await expectNameFocus(driver, "Ctrl S focuses the name");
+  await type(Key.ESCAPE);
+  await closed("Esc cancels the save");
+  await showWorkspace(driver);
+  await driver.wait(until.elementIsEnabled(await find("#circuit-name")), 3000);
+  await (await find("#circuit-name")).sendKeys("second", Key.ENTER);
+  await driver.wait(until.elementTextContains(await driver.wait(until.elementLocated(By.id("workspace-status")), 3000), "Saved second"), 3000);
+  await settle();
+  assert.equal(await dialog.isDisplayed(), true, "Circuit workspace stays open after a save");
+});
+
+test("a conflict that Save runs into and the New circuit prompt ask for a name and close once saved", { timeout: 60_000 }, async (t) => {
+  const { driver, find, chord, type, place, save, readCircuit, workspace } = await openSharedEditor(t);
+  const dialog = await find("#workspace-dialog");
+  const closed = (message) => driver.wait(until.elementIsNotVisible(dialog), 3000, message);
+  const changeElsewhere = async (name) => {
+    const winner = { ...await readCircuit(name), revision: randomUUID() };
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify(winner));
+    return winner;
+  };
+  const expectConflict = async () => {
+    await driver.wait(until.elementTextContains(
+      await driver.wait(until.elementLocated(By.id("workspace-error")), 5000), "Save conflict"), 3000);
+    assert.equal(await dialog.isDisplayed(), true, "a conflict keeps the dialog open");
+  };
+
+  await place("INPUT", "A", 120, 120);
+  await save("first");
+  const winner = await changeElsewhere("first");
+  await place("OUTPUT", "Q", 360, 120);
+  await chord("s", Key.CONTROL);
+  await expectConflict();
+  await expectNameFocus(driver, "a conflict from Save asks for a new name");
+  await type("second", Key.ENTER);
+  await closed("saving the draft as a new circuit finishes the save");
+  await expectIdentity(find, "second", "Saved");
+  assert.deepEqual(await readCircuit("first"), winner, "the other change is kept");
+  assert.deepEqual((await readCircuit("second")).netlist.components.map(({ id }) => id), ["A", "Q"]);
+
+  // The same conflict met while browsing Circuit workspace leaves it open.
+  await changeElsewhere("second");
+  await place("INPUT", "B", 120, 240);
+  await showWorkspace(driver);
+  await driver.wait(until.elementIsEnabled(await find("#workspace-save")), 5000);
+  await (await find("#workspace-save")).click();
+  await expectConflict();
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 3000)).sendKeys("third", Key.ENTER);
+  await driver.wait(until.elementTextContains(await driver.wait(until.elementLocated(By.id("workspace-status")), 3000), "Saved third"), 3000);
+  await settle();
+  assert.equal(await dialog.isDisplayed(), true, "Circuit workspace stays open after a save");
+  await (await find("#workspace-close")).click();
+
+  // "Save untitled draft" from another circuit opens that draft, then saves it like any first save.
+  await circuitAction(driver, "New circuit");
+  await driver.wait(async () => (await driver.findElements(By.css("[data-component]"))).length === 0, 3000);
+  await place("INPUT", "Untitled", 120, 120);
+  await showWorkspace(driver);
+  await (await driver.wait(until.elementIsEnabled(await find(`[data-circuit-id="${winner.id}"]`)), 5000)).click();
+  await closed("the first circuit opens");
+  await circuitAction(driver, "New circuit");
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Save untitled draft"]')).click();
+  await expectNameFocus(driver, "saving the untitled draft asks for its name");
+  await type("fourth", Key.ENTER);
+  await closed("saving the untitled draft closes the dialog");
+  await expectIdentity(find, "fourth", "Saved");
+  assert.deepEqual((await readCircuit("fourth")).netlist.components.map(({ id }) => id), ["Untitled"]);
 });
 
 test("Save a copy keeps the original and unsaved layout on cancel, rejects its name, and switches identity on success", { timeout: 60_000 }, async (t) => {
@@ -5097,6 +5214,7 @@ test("Save a copy keeps the original and unsaved layout on cancel, rejects its n
   const position = await (await find('[data-component="DraftOutput"]')).getAttribute("transform");
   await circuitAction(driver, "Save a copy");
   await driver.wait(until.elementIsVisible(await find("#circuit-name")), 3000);
+  await expectNameFocus(driver, "Save a copy asks for the copy's name");
   const name = await find("#circuit-name");
   await name.clear();
   await name.sendKeys("original");
@@ -6029,4 +6147,329 @@ test("Firefox selects a wire clicked beside a pin, and still starts a wire from 
   await click({ x: a.x, y: a.y - PIN_TARGET_REACH });
   assert.equal(await pressedPin(), "A.out");
   await cancel();
+});
+
+test("Firefox reopens a circuit left fitted at the current size, and one the author panned as they left it", { timeout: 90_000 }, async (t) => {
+  const editor = await openSharedEditor(t, new URL("../../examples/4-bit-cpu/", import.meta.url), { largeSheet: true });
+  const { driver, find, reopen, readCircuit } = editor;
+  const { openPlacement, backTo, pan } = circuitNavigation(editor);
+  const cpu = await readCircuit("4-bit CPU");
+  const program = await readCircuit("CPU Program");
+  const allInView = (message) => driver.wait(async () => (await partsOutsideCanvas(driver)).length === 0, 2000, message);
+
+  // Leave the CPU fitted, visit another circuit, and come back. Opening Signals still refits it.
+  await reopen(cpu.id);
+  await reopen(program.id);
+  await pan(-40, 30);
+  const panned = await zoomPercent(find);
+  await reopen(cpu.id);
+  await showSignals(driver);
+  await allInView("the reopened CPU refits beside Signals");
+  assert.equal(await zoomPercent(find), await fitZoom(find), "the refit shows what Fit shows");
+
+  // The window shrinks while another circuit is open.
+  await reopen(program.id);
+  await driver.manage().window().setRect({ width: 900, height: 700 });
+  await settle();
+  assert.equal(await zoomPercent(find), panned, "a circuit the author panned keeps its zoom");
+  await reopen(cpu.id);
+  await allInView("the CPU comes back fitted to the smaller window");
+  assert.equal(await zoomPercent(find), await fitZoom(find));
+
+  // Back from a nested circuit does the same.
+  await openPlacement("ALU", "4-bit ALU");
+  await driver.manage().window().setRect({ width: 700, height: 600 });
+  await settle();
+  await backTo("ALU");
+  await allInView("Back shows the CPU fitted to the smaller window");
+  assert.equal(await zoomPercent(find), await fitZoom(find));
+});
+
+test("Firefox fits the half adder above the open Signals sheet on a phone, unless the author moved the view", { timeout: 45_000 }, async (t) => {
+  const { driver, find, tap, swipe, resize } = await openPhoneEditor(t);
+  const toggleSignals = async () => tap(await find("#signals-toggle"));
+  const boxes = () => driver.executeScript(`
+    const box = (element) => { const { left, top, right, bottom } = element.getBoundingClientRect(); return { left, top, right, bottom }; };
+    const sheet = document.querySelector("#signals");
+    return {
+      sheet: sheet.getClientRects().length ? box(sheet) : null,
+      controls: box(document.querySelector('[aria-label="Fit circuit"]')),
+      parts: Object.fromEntries([...document.querySelectorAll("[data-component]")].map((part) => [part.dataset.component, box(part)])),
+    };
+  `);
+  const samePlace = (parts, others) => Object.entries(parts).every(([id, { left, top }]) =>
+    Math.hypot(left - others[id].left, top - others[id].top) < 2);
+
+  for (const [width, height] of [[390, 844], [360, 740]]) {
+    await resize(width, height);
+    await settle();
+    const before = await boxes();
+    const zoom = await zoomPercent(find);
+    await toggleSignals();
+    await settle();
+    const { sheet, controls, parts } = await boxes();
+    assert.deepEqual(Object.keys(parts).sort(), ["A", "AND", "B", "Carry", "Sum", "XOR"]);
+    for (const [id, part] of Object.entries(parts)) {
+      assert.ok(part.bottom <= sheet.top, `${id} ends at ${Math.round(part.bottom)}, above the sheet at ${Math.round(sheet.top)} (${width} px)`);
+      assert.ok(part.top >= controls.bottom, `${id} starts below the zoom controls (${width} px)`);
+      assert.ok(part.left >= 0 && part.right <= width, `${id} is not clipped (${width} px)`);
+    }
+    await toggleSignals();
+    await settle();
+    assert.equal((await boxes()).sheet, null, "Signals closes");
+    assert.equal(await zoomPercent(find), zoom);
+    assert.ok(samePlace((await boxes()).parts, before.parts), `closing Signals fits the whole canvas again (${width} px)`);
+  }
+
+  // Once the author pans, the view is theirs.
+  await swipe({ x: 180, y: 220 }, { x: 150, y: 190 });
+  await settle();
+  const panned = await boxes();
+  const zoom = await zoomPercent(find);
+  await toggleSignals();
+  await settle();
+  assert.notEqual((await boxes()).sheet, null, "Signals opens");
+  assert.ok(samePlace((await boxes()).parts, panned.parts), "opening Signals leaves a panned view alone");
+  await toggleSignals();
+  await settle();
+  assert.ok(samePlace((await boxes()).parts, panned.parts), "closing Signals leaves it alone too");
+  assert.equal(await zoomPercent(find), zoom);
+});
+
+/** Selects a part or wire from the keyboard, which leaves the view where it is, and waits for its bar. */
+async function selectForBar(driver, element, name) {
+  await focusWire(driver, element);
+  await driver.actions().sendKeys(Key.ENTER).perform();
+  await driver.wait(() => driver.executeScript(`
+    return document.querySelector("#selection-actions")?.textContent.includes(arguments[0]);
+  `, name), 2000, `${name}'s bar shows`);
+}
+/** The selection bar's rows, as the names of the controls on each. */
+const selectionBarRows = (driver) => driver.executeScript(`
+  const rows = [];
+  for (const control of document.querySelectorAll("#selection-actions :is(button, select, input)")) {
+    const { top, height } = control.getBoundingClientRect();
+    if (!height) continue;
+    const middle = top + height / 2;
+    const row = rows.find((row) => Math.abs(row.middle - middle) < 12);
+    const name = control.getAttribute("aria-label") || control.textContent.trim();
+    if (row) row.names.push(name);
+    else rows.push({ middle, names: [name] });
+  }
+  return rows.map(({ names }) => names);
+`);
+async function expectTidyBar(driver, find, label, { oneRow = false } = {}) {
+  const rows = await selectionBarRows(driver);
+  const described = `${label}: ${JSON.stringify(rows)}`;
+  assert.ok(rows.flat().includes("Clear selection"), described);
+  if (oneRow) assert.equal(rows.length, 1, `one row for ${described}`);
+  assert.ok(!rows.some((names) => names.length === 1 && names[0] === "Clear selection"), `× is not alone for ${described}`);
+  assert.deepEqual(await smallTouchTargets(driver, "#selection-actions button"), [], `44 px targets for ${label}`);
+  assert.equal(await inViewport(driver, await find("#context-bar")), true, `${label}'s bar stays on screen`);
+}
+
+test("Firefox keeps a gate's selection bar to one row on a phone, and never leaves × alone in a longer one", { timeout: 60_000 }, async (t) => {
+  const { driver, find, handle, resize } = await openPhoneEditor(t);
+  const keys = (...sent) => driver.actions().sendKeys(...sent).perform();
+  const rename = async (from, to) => {
+    await selectForBar(driver, await handle(from), from);
+    await keys(Key.F2);
+    await driver.wait(until.elementIsVisible(await find("#component-id")), 2000);
+    await driver.executeScript("arguments[0].select()", await find("#component-id"));
+    await keys(to, Key.ENTER);
+    await find(`[data-component="${to}"]`);
+  };
+  const phones = [[390, 844], [360, 740]];
+  for (const [width, height] of phones) {
+    await resize(width, height);
+    for (const gate of ["XOR", "AND"]) {
+      await selectForBar(driver, await handle(gate), gate);
+      await expectTidyBar(driver, find, `${gate} at ${width}`, { oneRow: true });
+    }
+    for (const port of ["A", "Sum"]) {
+      await selectForBar(driver, await handle(port), port);
+      await expectTidyBar(driver, find, `${port} at ${width}`);
+    }
+    await selectForBar(driver, await find(wireElement("Sum", "in")), "Sum.in");
+    await expectTidyBar(driver, find, `a wire at ${width}`);
+    await driver.actions().keyDown(Key.CONTROL).sendKeys("a").keyUp(Key.CONTROL).perform();
+    await driver.wait(until.elementLocated(By.id("selection-count")), 2000);
+    await expectTidyBar(driver, find, `six parts at ${width}`);
+    await keys(Key.ESCAPE);
+  }
+
+  // A longer name shortens to fit. It does not push the actions onto a second row.
+  await rename("XOR", "NAND2");
+  await rename("AND", "CarryFromTheLowerHalfAdder");
+  for (const [width, height] of phones) {
+    await resize(width, height);
+    for (const gate of ["NAND2", "CarryFromTheLowerHalfAdder"]) {
+      await selectForBar(driver, await handle(gate), gate);
+      await expectTidyBar(driver, find, `${gate} at ${width}`, { oneRow: true });
+    }
+  }
+});
+
+/**
+ * Opens the example 4-bit CPU at phone size from a paired companion. openSharedEditor cannot, because a Firefox window
+ * does not get as narrow as a phone.
+ */
+async function openPhoneCpu(t) {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-phone-bar-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  await cp(new URL("../../examples/4-bit-cpu/", import.meta.url), workspace, { recursive: true });
+  const code = await startCompanion(t, workspace);
+  const cpu = JSON.parse(await readFile(join(workspace, "4-bit CPU.json"), "utf8"));
+  const phone = await openPhoneEditor(t, { example: false });
+  const { driver, find } = phone;
+  await showWorkspace(driver);
+  await (await find("#pairing-code")).sendKeys(code, Key.ENTER);
+  await (await driver.wait(until.elementIsEnabled(await find(`[data-circuit-id="${cpu.id}"]`)), 5000)).click();
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
+  return phone;
+}
+
+test("Firefox keeps × beside other actions for a flip-flop and a linked circuit on a phone", { timeout: 60_000 }, async (t) => {
+  const { driver, find, handle, resize } = await openPhoneCpu(t);
+  for (const [width, height] of [[390, 844], [360, 740]]) {
+    await resize(width, height);
+    await selectForBar(driver, await handle("HaltFlag"), "HaltFlag");
+    await expectTidyBar(driver, find, `a flip-flop at ${width}`);
+    await selectForBar(driver, await handle("ALU"), "ALU");
+    assert.equal(await (await find('[data-action="open-saved-circuit"]')).isDisplayed(), true);
+    await expectTidyBar(driver, find, `a linked circuit at ${width}`);
+  }
+});
+
+test("Firefox keeps the 4-bit CPU readable above a tall Signals sheet on a phone", { timeout: 60_000 }, async (t) => {
+  const { driver, find, tap, handle, resize } = await openPhoneCpu(t);
+  const measure = () => driver.executeScript(`
+    const box = (element) => element.getBoundingClientRect();
+    const sheet = document.querySelector("#signals");
+    const top = Math.max(...[...document.querySelectorAll('[aria-label="Canvas navigation"], [aria-label="Simulation"]')]
+      .map((controls) => box(controls).bottom));
+    return {
+      scrolls: sheet.scrollHeight > sheet.clientHeight,
+      hidden: [...document.querySelectorAll("[data-component]")].filter((part) => {
+        const { left, right, top: start, bottom } = box(part);
+        return start < top || bottom > box(sheet).top || left < 0 || right > innerWidth;
+      }).map((part) => part.dataset.component),
+    };
+  `);
+  const shown = async (label) => {
+    await settle();
+    const { scrolls, hidden } = await measure();
+    assert.deepEqual(hidden, [], `${label}: every part is between the controls and the sheet`);
+    return { scrolls, zoom: await zoomPercent(find) };
+  };
+
+  for (const [width, height] of [[390, 844], [360, 740], [390, 664], [360, 640]]) {
+    const at = `at ${width}x${height}`;
+    await resize(width, height);
+    await tap(await find("#signals-toggle"));
+    await tap(await find("#signals-tab-live"));
+    const live = await shown(`Live ${at}`);
+
+    await tap(await find("#signals-tab-history"));
+    const history = await shown(`History ${at}`);
+    await tap(await find('[aria-label="Close Signals"]'));
+
+    await selectForBar(driver, await handle("ALU"), "ALU");
+    await tap(await find('#selection-actions [data-action="inspect"]'));
+    const inspect = await shown(`Inspect ${at}`);
+    await tap(await find('[aria-label="Close Signals"]'));
+
+    for (const [name, { scrolls, zoom }] of Object.entries({ History: history, Inspect: inspect })) {
+      assert.ok(scrolls, `${name} ${at} is taller than its sheet`);
+      assert.ok(zoom >= 12, `${name} ${at} draws the CPU at ${zoom}%`);
+      if (height === 844) assert.ok(live.zoom - zoom <= 5, `${name} ${at} draws the CPU at ${zoom}%, close to Live's ${live.zoom}%`);
+    }
+  }
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`Firefox fills the main button with the action color and keeps it readable in ${theme} mode`, { timeout: 45_000 }, async (t) => {
+    const { driver, find } = await openEditor(t, { theme, library: true });
+    // A pairing code enables Connect. The open library's dock button shows the action color.
+    await showWorkspace(driver);
+    await (await find("#pairing-code")).sendKeys("code");
+    const connect = await find("#workspace-connect");
+    const look = () => driver.executeScript(`${contrastScript}
+      // Paints a color over the dialog's surface, so any color space or opacity reads back as sRGB.
+      const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+      const painted = (color) => {
+        for (const layer of [getComputedStyle(document.querySelector("#workspace-dialog")).backgroundColor, color]) {
+          context.fillStyle = layer;
+          context.fillRect(0, 0, 1, 1);
+        }
+        return "rgb(" + [...context.getImageData(0, 0, 1, 1).data].slice(0, 3).join(", ") + ")";
+      };
+      const { backgroundColor, color } = getComputedStyle(arguments[0]);
+      return {
+        fill: painted(backgroundColor),
+        action: painted(getComputedStyle(document.querySelector('#dock [data-dock="library"][aria-expanded="true"]')).color),
+        contrast: contrast(painted(color), painted(backgroundColor)),
+      };
+    `, connect);
+    await driver.actions().move({ origin: await find("#workspace-title") }).perform();
+    await settle();
+    const resting = await look();
+    assert.equal(resting.fill, resting.action, "the main button is filled with the action color");
+    assert.ok(resting.contrast >= 4.5, `its text reads at ${resting.contrast.toFixed(2)}:1`);
+    await driver.actions().move({ origin: connect }).perform();
+    await settle();
+    const hovered = await look();
+    assert.notEqual(hovered.fill, resting.fill, "the button answers the pointer");
+    assert.ok(hovered.contrast >= 4.5, `its text reads at ${hovered.contrast.toFixed(2)}:1 under the pointer`);
+  });
+}
+
+test("Firefox names and draws a part the same in the quick picker, the dock and the library", { timeout: 45_000 }, async (t) => {
+  const { driver, find, point } = await openEditor(t, { library: true });
+  const drawing = `const drawing = (item) => { const svg = item.querySelector("svg"); return svg && svg.getAttribute("viewBox") + svg.innerHTML; };`;
+  const library = await driver.executeScript(`${drawing}
+    return Object.fromEntries([...document.querySelectorAll('#component-results [role="option"]')]
+      .map((item) => [item.textContent.trim(), drawing(item)]));
+  `);
+  const docked = await driver.executeScript(`${drawing}
+    return Object.fromEntries(["INPUT", "OUTPUT"].map((kind) => document.querySelector('#dock [data-dock="' + kind + '"]'))
+      .map((item) => [item.textContent.trim(), drawing(item)]));
+  `);
+  for (const [label, icon] of Object.entries(docked)) assert.equal(icon, library[label], `the dock's ${label}`);
+
+  await driver.actions().move(await point(300, 200)).doubleClick().perform();
+  await driver.wait(until.elementIsVisible(await find("#component-picker")), 2000);
+  const picked = await driver.executeScript(`${drawing}
+    return [...document.querySelectorAll("#component-picker [data-place]")].map((item) => {
+      const key = item.getAttribute("aria-keyshortcuts");
+      const text = item.textContent.trim();
+      return { kind: item.dataset.place, key, label: key ? text.slice(0, -key.length).trim() : text, icon: drawing(item) };
+    });
+  `);
+  assert.deepEqual(picked.map(({ kind, key }) => [kind, key]), [
+    ["INPUT", "I"], ["XOR", "X"], ["AND", "A"], ["OUTPUT", "O"], ["CLOCK", "C"], ["DFF", "D"], ["NOT", "N"], ["OR", "R"],
+    ["NAND", "B"], ["NOR", "V"], ["BUS_INPUT", null], ["BUS_OUTPUT", null], ["SPLIT", null], ["JOIN", null], ["LOW", null],
+  ], "the picker keeps its order and letter keys");
+  // The library has no separate bus input or output: a width makes one from an Input or Output.
+  const shared = picked.filter(({ kind }) => !kind.startsWith("BUS_"));
+  assert.deepEqual(shared.map(({ label }) => label).sort(), Object.keys(library).sort());
+  assert.deepEqual(shared.filter(({ label, icon }) => icon !== library[label]).map(({ label }) => label), [],
+    "every part is drawn as the library draws it");
+});
+
+test("Firefox tells the author to choose a component once in the library, on a desktop and a phone", { timeout: 45_000 }, async (t) => {
+  const { driver, find, tap, resize } = await openPhoneEditor(t);
+  const lines = () => driver.executeScript(`
+    return [...document.querySelectorAll("aside *")].filter((element) => !element.children.length
+      && element.textContent.trim() === "Choose a component to place.").map((element) => element.getClientRects().length > 0);
+  `);
+  await tap(await find('#dock [data-dock="library"]'));
+  await driver.wait(until.elementIsVisible(await find("#component-results")), 2000);
+  assert.deepEqual(await lines(), [true], "the phone's library says it once");
+  await driver.actions().sendKeys(Key.ESCAPE).perform();
+  await driver.wait(until.elementIsNotVisible(await find("#component-results")), 2000);
+  await resize(1280, 866);
+  await (await find('#dock [data-dock="library"]')).click();
+  await driver.wait(until.elementIsVisible(await find("#component-results")), 2000);
+  assert.deepEqual(await lines(), [true], "the desktop's library says it once");
 });

@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 /*
- * The editor's tokens: blue-gray neutral surfaces, ink for the drawing, and one action blue kept for selection, focus,
- * and other interaction states. Signals read through line weight, dashes, and 0/1/X labels; tone is a second cue.
+ * The editor's tokens: blue-gray neutral surfaces, ink for the drawing, and one action blue kept for the main button,
+ * selection, focus, and other interaction states. Signals read through line weight, dashes, and 0/1/X labels; tone is a second cue.
  * The Tailwind theme and the circuit renderer both read these properties.
  *
  * Contrast (WCAG 2.2) against the sheet, light / dark: ink 13.3 / 14.9, low wire 3.9 / 6.2 (3.2 / 4.2 on the selection
@@ -23,7 +23,7 @@
   --chrome: #f6f8fb;
   --hover: #f0f3f8;
   --grid: #d5dce7;
-  /* The one accent: selection, keyboard focus, the active tool, and pins a wire can reach. */
+  /* The one accent: the main button, selection, keyboard focus, the active tool, and pins a wire can reach. */
   --action: #245edb;
   --action-tint: #eaf1ff;
   /* Behind a hovered or selected wire. Light enough that a low wire on it keeps 3:1. */
@@ -71,7 +71,7 @@
   --color-card-foreground: var(--ink);
   --color-popover: var(--surface);
   --color-popover-foreground: var(--ink);
-  --color-primary: var(--ink-strong);
+  --color-primary: var(--action);
   --color-primary-foreground: var(--surface);
   --color-secondary: var(--hover);
   --color-secondary-foreground: var(--ink);
@@ -132,34 +132,6 @@
 .legend [data-level="1"] path { stroke-width: 2.8; }
 .legend [data-level="X"] path { stroke-dasharray: 5 3.5; }
 
-/* Give short groups their intrinsic width before sharing the remaining space. */
-.signal-strip { grid-auto-flow: column; grid-auto-columns: minmax(0, auto); }
-.signal-group {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  padding-inline: 6px;
-}
-.signal-group + .signal-group { border-left: 1px solid var(--line-strong); }
-.signal-group h2 { font-weight: 600; padding-inline: 6px; }
-.signal-strip small { font: 11px var(--sans); color: var(--muted); }
-/* Local backgrounds travel with the content, uncovering a shadow at each scrollable edge. */
-.signal-list {
-  display: flex;
-  align-items: center;
-  min-height: 32px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  white-space: nowrap;
-  font-family: var(--mono);
-  background:
-    linear-gradient(to right, var(--chrome) 50%, transparent) left / 28px 100% local,
-    linear-gradient(to left, var(--chrome) 50%, transparent) right / 28px 100% local,
-    linear-gradient(to right, var(--line-strong), transparent) left / 12px 100% scroll,
-    linear-gradient(to left, var(--line-strong), transparent) right / 12px 100% scroll;
-  background-repeat: no-repeat;
-}
-.signal-list :focus-visible { outline-offset: -2px; }
 .signal-bits {
   display: inline-block;
   min-width: 21px;
@@ -171,10 +143,6 @@
 }
 /* A 1 fills with ink, as a high output does on the canvas. */
 .signal-bits[data-level="1"] { background: var(--ink); color: var(--surface); }
-@media (max-width: 640px) {
-  .signal-strip { grid-auto-flow: row; }
-  .signal-group + .signal-group { border-left: 0; border-top: 1px solid var(--line-strong); }
-}
 
 /* A finger needs about 44 px, so on a phone a control grows to at least that, whatever its desktop size. */
 @utility touch-target {

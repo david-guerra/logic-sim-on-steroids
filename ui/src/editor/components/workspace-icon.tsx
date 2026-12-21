@@ -1,11 +1,8 @@
 const paths = {
   save: "M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8",
   library: "M3 4h18v16H3zM10 4v16",
-  more: "M5 12h.2M12 12h.2M19 12h.2",
-  pulse: "M2 12h5V5h9v14h6",
   undo: "M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3",
   redo: "m15 4 6 6-6 6m6-6H10a6 6 0 0 0-6 6v3",
-  select: "M5 3l15 10-7 1-4 7z",
   hand: "M6 12V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v6-4a1.5 1.5 0 0 1 3 0v8a7 7 0 0 1-12 5l-4-6a1.6 1.6 0 0 1 2-2l2 2z",
   minus: "M4 12h16",
   fit: "M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6",

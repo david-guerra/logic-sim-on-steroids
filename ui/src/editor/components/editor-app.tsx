@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { hasClock, type EditorModel } from "../model/editor-model";
 import { selectedComponents } from "../model/selection";
@@ -13,7 +14,7 @@ import { ComponentLibrary, type LibraryTab } from "./component-library";
 import { ComponentPicker } from "./component-picker";
 import { ContextBar } from "./context-bar";
 import { Dock } from "./dock";
-import { EditorContext, openPickerHere, placingKind, startPaste, startPlacement, type EditorView } from "./editor-context";
+import { EditorContext, placingKind, startPaste, startPlacement, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { InspectionTip } from "./inspection-tip";
 import { isTyping } from "./keys";
@@ -26,7 +27,7 @@ import { TopBar } from "./top-bar";
 import { isCompactLayout, useCompactLayout, useStackedCanvasControls, useWideLayout } from "./use-wide-layout";
 
 /** What the editor's panels add to the keyboard: closing what they opened and reaching the library's searches. */
-export interface ShellKeys {
+interface ShellKeys {
   /** Closes an open dock menu, or a panel open over the canvas on a phone. Returns whether one was open. */
   closeMenu(): boolean;
   findComponent(): void;
@@ -34,9 +35,7 @@ export interface ShellKeys {
 }
 
 /** Keyboard shortcuts and presses outside the canvas that close or dismiss what is open. */
-export function useEditorShortcuts(
-  view: EditorView, shortcutsOpen: boolean, setShortcutsOpen: (open: boolean) => void, shell?: ShellKeys,
-) {
+function useEditorShortcuts(view: EditorView, showShortcuts: () => void, shell: ShellKeys) {
   useEffect(() => {
     const { model, viewport, workspace: { camera } } = view;
     const unmodified = (event: KeyboardEvent) => !event.ctrlKey && !event.metaKey && !event.altKey;
@@ -51,10 +50,9 @@ export function useEditorShortcuts(
     function onKeyDown(event: KeyboardEvent) {
       const { key, target } = event;
       if (view.workspace.navigating.current || document.querySelector("dialog[open]")) return;
-      // Esc backs out of one thing at a time: the shortcuts, a dock menu, the Hand tool, then what the model has open.
+      // Esc backs out of one thing at a time: a dock menu or open sheet, the Hand tool, then what the model has open.
       if (key === "Escape") {
-        if (shortcutsOpen) setShortcutsOpen(false);
-        else if (shell?.closeMenu()) return;
+        if (shell.closeMenu()) return;
         else if (camera.isHand()) camera.setHand(false);
         else model.backOut();
         return;
@@ -87,20 +85,18 @@ export function useEditorShortcuts(
         if (event.repeat) return event.preventDefault();
         const hand = !camera.isHand();
         if (hand && interaction.kind !== "idle" && interaction.kind !== "moving") model.backOut();
-        if (hand) shell?.closeMenu();
+        if (hand) shell.closeMenu();
         camera.setHand(hand);
       } else if ((key === "v" || key === "V") && camera.isHand()) camera.setHand(false);
-      else if (key === "a" || key === "A") {
-        if (shell) shell.findComponent();
-        else openPickerHere(view);
-      } else if (key === "/" && shell) shell.findSavedCircuit();
+      else if (key === "a" || key === "A") shell.findComponent();
+      else if (key === "/") shell.findSavedCircuit();
       else if (lower === "f") {
         // Shift F fits the selected components, and F the whole circuit.
         const selected = selectedComponents(selection);
         if (event.shiftKey && selected.length > 0) camera.fit(selected);
         else camera.restore();
       }
-      else if (key === "?") setShortcutsOpen(!shortcutsOpen);
+      else if (key === "?") showShortcuts();
       else if (key === "c" || key === "C") void model.stepClock();
       else if (key === "p" || key === "P") model.toggleClockPlayback();
       else if (key === "r" || key === "R") void model.resetSimulation();
@@ -126,9 +122,7 @@ export function useEditorShortcuts(
     }
 
     function closeOutside(event: PointerEvent) {
-      const target = event.target as Element;
-      if (!target.closest?.("#component-picker")) model.closePicker();
-      if (shortcutsOpen && !target.closest?.("#shortcuts, #shortcuts-toggle")) setShortcutsOpen(false);
+      if (!(event.target as Element).closest?.("#component-picker")) model.closePicker();
     }
 
     document.addEventListener("keydown", onKeyDown);
@@ -143,7 +137,7 @@ export function useEditorShortcuts(
       document.removeEventListener("pointerdown", dismissNotice, true);
       document.removeEventListener("pointerdown", closeOutside);
     };
-  }, [view, shortcutsOpen, setShortcutsOpen, shell]);
+  }, [view, showShortcuts, shell]);
 }
 
 /** Screen pixels the floating canvas navigation and the dock cover, which a fit keeps the circuit clear of. */
@@ -196,8 +190,18 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   }, [pasting]);
 
   useLayoutEffect(() => {
-    workspace.camera.cover(stackedControls ? COVERED_STACKED : compact ? COVERED_COMPACT : COVERED);
-  }, [compact, stackedControls, workspace.camera]);
+    const { camera } = workspace;
+    const covered = stackedControls ? COVERED_STACKED : compact ? COVERED_COMPACT : COVERED;
+    const sheet = compact && signalsOpen && document.getElementById("signals");
+    if (!sheet) return camera.cover(covered);
+    // On a phone the Signals sheet covers more than the dock, by a height that follows its content.
+    const coverSheet = () => camera.cover({ ...covered,
+      bottom: viewport.current!.getBoundingClientRect().bottom - sheet.getBoundingClientRect().top });
+    coverSheet();
+    const observer = new ResizeObserver(coverSheet);
+    observer.observe(sheet);
+    return () => observer.disconnect();
+  }, [compact, stackedControls, signalsOpen, workspace.camera]);
 
   useLayoutEffect(() => {
     if (!menu || !menuFromKeyboard.current) return;
@@ -251,15 +255,16 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
     findComponent: () => showLibrary("components", true),
     findSavedCircuit: () => showLibrary("saved", true),
   };
-  useEditorShortcuts(view, shortcutsOpen, setShortcutsOpen, shell);
+  useEditorShortcuts(view, () => setShortcutsOpen(true), shell);
 
   /** Starts placing from the dock, a dock menu, or the library. A part already waiting is put away instead. */
   function place(kind: PartKind, keyboard: boolean) {
     setMenu(undefined);
-    if (isCompactLayout()) {
+    // A fitted view refits as the sheet closes, so close it before the part goes to the middle of the view.
+    if (isCompactLayout()) flushSync(() => {
       setLibrarySheet(false);
       setSignalsOpen(false);
-    }
+    });
     if (placingKind(model.getState()) === kind) {
       model.backOut();
       return;

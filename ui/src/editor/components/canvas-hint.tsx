@@ -32,7 +32,7 @@ export function CanvasHint() {
     <p
       ref={hint} id="canvas-hint" role="status" hidden={!notice} data-tone={notice?.tone}
       className={cn(
-        "pointer-events-none absolute z-10 m-0 w-max max-w-[min(280px,calc(100cqw-8px))] [overflow-wrap:anywhere] rounded-md border border-l-[3px] border-primary",
+        "pointer-events-none absolute z-10 m-0 w-max max-w-[min(280px,calc(100cqw-8px))] [overflow-wrap:anywhere] rounded-md border border-l-[3px] border-[var(--ink-strong)]",
         "bg-background px-2.5 py-1.5 text-xs shadow-float",
         notice?.tone === "info" && "border-l border-border-strong text-muted-foreground",
       )}

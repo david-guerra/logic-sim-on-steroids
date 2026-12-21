@@ -1,6 +1,6 @@
 import type { MouseEvent } from "react";
 import { cn } from "@/lib/utils";
-import { dockMenus, parts, PartIcon, type DockMenu, type PartKind } from "./component-choices";
+import { dockMenus, partOf, PartIcon, type DockMenu, type PartKind } from "./component-choices";
 import { placingKind, useEditor } from "./editor-context";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -25,7 +25,7 @@ export function Dock({ menu, libraryOpen, onPlace, onMenu, onLibrary }: {
   const placing = useEditor(placingKind);
   const busy = menuOf(placing);
   const port = (kind: "INPUT" | "OUTPUT") => {
-    const part = parts.find((candidate) => candidate.kind === kind)!;
+    const part = partOf(kind);
     return (
       <button type="button" data-dock={kind} className={dockButton} aria-pressed={placing === kind}
         title={`Place ${part.label.toLowerCase()}`} onClick={(event) => onPlace(kind, event)}>

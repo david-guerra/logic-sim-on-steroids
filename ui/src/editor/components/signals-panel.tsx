@@ -93,7 +93,8 @@ function LiveSignals({ unavailable }: { unavailable: boolean }) {
 /**
  * The Signals side panel. Live lists every input to set and every output to read, with the selection and the pinned
  * signals, while the canvas keeps showing the same values on the circuit. History shows the settled readings of the
- * run as a timing view. It opens from the header and sits beside the canvas, or over it on a phone.
+ * run as a timing view. It opens from the header and sits beside the canvas, or over it on a phone, where it scrolls
+ * rather than cover the room the circuit needs above it.
  */
 export function SignalsPanel({ open, overlay, onClose, tab, onTab: setTab }: { open: boolean; overlay: boolean; onClose(returnFocus: boolean): void; tab: SignalsTab; onTab(tab: SignalsTab): void }) {
   const { model } = useEditorView();
@@ -137,7 +138,7 @@ export function SignalsPanel({ open, overlay, onClose, tab, onTab: setTab }: { o
         onClose(true);
       }}
       className={overlay
-        ? "absolute inset-x-2 bottom-2 z-40 flex max-h-[72%] flex-col overflow-y-auto rounded-xl border bg-background shadow-float outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        ? "absolute inset-x-2 bottom-2 z-40 flex max-h-[55%] scroll-pt-14 flex-col overflow-y-auto rounded-xl border bg-background shadow-float outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         : "flex w-[246px] shrink-0 flex-col overflow-y-auto border-l bg-background outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"}>
       <div className="sticky top-0 z-10 flex shrink-0 items-center gap-2 border-b bg-background py-1.5 pr-1.5 pl-3.5">
         <h2 id="signals-title" className="text-[15px] font-semibold tracking-tight">Signals</h2>

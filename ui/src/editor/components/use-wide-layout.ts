@@ -31,5 +31,5 @@ export function useWideLayout() {
 
 /** Below this width, clock playback and navigation need separate rows with 44 px targets. */
 export function useStackedCanvasControls() {
-  return useMedia("(width < 28rem)");
+  return useMedia("(width < 29rem)");
 }
