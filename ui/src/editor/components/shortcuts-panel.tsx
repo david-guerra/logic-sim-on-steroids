@@ -34,6 +34,7 @@ const shortcuts: [string, ReactNode][] = [
   ["Rename the selected component", keys("F2")],
   ["Open the selected subcircuit's circuit", keys("O")],
   ["Step clock · play or pause · reset", <><Kbd>C</Kbd> · <Kbd>P</Kbd> · <Kbd>R</Kbd></>],
+  ["Save circuit", keys(MOD_KEY, "S")],
   ["Undo / redo", <>{keys(MOD_KEY, "Z")} / {keys("Shift", MOD_KEY, "Z")}</>],
   ["Cancel or clear the selection", keys("Esc")],
   ["Show these shortcuts", keys("?")],

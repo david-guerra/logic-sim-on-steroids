@@ -30,7 +30,7 @@ interface DrawnPart {
   toggleTitle?: SVGTitleElement;
   pinLayout: PinDescriptor[];
   /** Each pin's focusable hit circle, and the smaller dot that shows whether it is connected and at what level. */
-  pins: { descriptor: PinDescriptor; port: SVGCircleElement; dot: SVGCircleElement; title: SVGTitleElement }[];
+  pins: { descriptor: PinDescriptor; port: SVGCircleElement; dot: SVGCircleElement; lead?: SVGPathElement; title: SVGTitleElement }[];
 }
 
 interface DrawnWire {
@@ -95,8 +95,8 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
   let parts: DrawnPart[] = [];
   const partsById = new Map<string, DrawnPart>();
   let routes = new Map<string, DrawnWire>();
-  /** Each pin's dot, by pin, so a wire's level can reach both of its ends. */
-  let dots = new Map<string, SVGCircleElement>();
+  /** Each pin's dot and fixed lead, so a wire's encoding continues to the symbol body. */
+  let signalMarks = new Map<string, SVGElement[]>();
   /** The junction dots of each net, by its source pin. */
   const junctions = new Map<string, { at: string; circles: SVGCircleElement[] }>();
   let last: EditorState | undefined;
@@ -114,7 +114,14 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       class: "component-handle", x: 8, y: HANDLE_TOP, width, height: bottom - HANDLE_TOP, rx: 6,
       tabindex: 0, role: "button", "aria-pressed": "false",
     });
-    group.append(handle);
+    // Keep the full drag target; only its visible outline hugs the symbol and label.
+    // DFF and subcircuit names sit higher than gate names; leave room above their glyphs.
+    const outlineTop = part.type === "SUBCIRCUIT" ? HANDLE_TOP - 3 : part.type === "DFF" ? HANDLE_TOP - 1 : -38;
+    const outline = svg("rect", {
+      class: "component-outline", x: 12, y: outlineTop, width: width - 8,
+      height: bottom - outlineTop - (bottom === 45 ? 20 : 0), rx: 7,
+    });
+    group.append(handle, outline);
     let toggle: SVGGElement | undefined;
     let toggleTitle: SVGTitleElement | undefined;
     if (part.type === "INPUT" && !("width" in part) && face) {
@@ -129,6 +136,8 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       toggle.prepend(toggleTitle);
       group.append(toggle);
     }
+    const leads = new Map([...group.querySelectorAll<SVGPathElement>(".fixed-lead")]
+      .map((lead) => [lead.dataset.lead, lead]));
     const pins = pinLayout.filter(({ unavailable }) => !unavailable).map((descriptor) => {
       const { id, offset: { x, y }, width } = descriptor;
       const port = svg("circle", {
@@ -138,7 +147,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       port.append(title);
       const dot = svg("circle", { class: "pin-dot", cx: x, cy: y, r: 3.5 });
       group.append(port, dot);
-      return { descriptor, port, dot, title };
+      return { descriptor, port, dot, lead: leads.get(id), title };
     });
     const drawn: DrawnPart = {
       part, definition, at: undefined, group, value, face, handle, toggle, toggleTitle, pins, pinLayout,
@@ -183,6 +192,18 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     return { wire, d: "", label, group, title, halo, line, hit };
   }
 
+  /** Keep netlist order without detaching unchanged groups (and their focused pins or wires).
+   * append(...groups) first moves them through a DocumentFragment. In Chromium that fires focusout
+   * synchronously, letting inspection render again while the remaining symbols are detached.
+   */
+  function orderGroups(layer: SVGGElement, groups: SVGGElement[]) {
+    let next = layer.firstChild;
+    for (const group of groups) {
+      if (group !== next) layer.insertBefore(group, next);
+      next = group.nextSibling;
+    }
+  }
+
   /** Matches the drawn components and wires to a new netlist, keeping the elements of unchanged ones. */
   function reconcile(next: AuthoringCircuit, definitions: Definitions, paused: boolean) {
     const previous = netlist;
@@ -219,22 +240,32 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     parts = nextParts;
     partsById.clear();
     for (const drawn of parts) partsById.set(drawn.part.id, drawn);
-    // Keep the document order of symbols matching the netlist.
-    symbolLayer.append(...parts.map(({ group }) => group));
+    orderGroups(symbolLayer, parts.map(({ group }) => group));
 
     const nextRoutes = new Map<string, DrawnWire>();
     for (const wire of next.wires) nextRoutes.set(routeKey(wire), routes.get(routeKey(wire)) ?? createWire(wire));
     for (const [key, route] of routes) if (!nextRoutes.has(key)) route.group.remove();
     routes = nextRoutes;
-    wireLayer.append(...[...routes.values()].map(({ group }) => group));
+    orderGroups(wireLayer, [...routes.values()].map(({ group }) => group));
     // An open pin shows a ring. A connected one shows a dot in its wire's tone.
     const connected = new Set(next.wires.flatMap(({ from, to }) => [pinKey(from), pinKey(to)]));
-    dots = new Map();
+    signalMarks = new Map();
     for (const { part, pins } of parts) {
-      for (const { descriptor, dot } of pins) {
+      for (const { descriptor, dot, lead } of pins) {
         const key = pinKey({ component: part.id, pin: descriptor.id });
-        dots.set(key, dot);
+        // The lead ending at this pin carries the same visual encoding as its wire.
+        if (lead) {
+          lead.removeAttribute("data-level");
+          lead.removeAttribute("data-unknown");
+          lead.dataset.width = String(descriptor.width);
+          lead.toggleAttribute("data-connected", connected.has(key));
+        }
+        signalMarks.set(key, lead ? [dot, lead] : [dot]);
         dot.toggleAttribute("data-connected", connected.has(key));
+        if (!connected.has(key)) {
+          dot.removeAttribute("data-level");
+          dot.removeAttribute("data-unknown");
+        }
       }
     }
     netlist = next;
@@ -336,8 +367,13 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
         group.dataset.width = String(width);
         group.toggleAttribute("data-bus", width > 1);
       }
-      for (const dot of [dots.get(pinKey(wire.from)), dots.get(pinKey(wire.to))]) {
-        if (dot && dot.dataset.level !== signal) dot.dataset.level = signal;
+      for (const pin of [wire.from, wire.to]) {
+        for (const mark of signalMarks.get(pinKey(pin)) ?? []) {
+          if (mark.dataset.level !== signal) {
+            mark.dataset.level = signal;
+            mark.toggleAttribute("data-unknown", signal.includes("X"));
+          }
+        }
       }
       for (const circle of junctions.get(pinKey(wire.from))?.circles ?? []) {
         if (circle.dataset.level !== signal) circle.dataset.level = signal;

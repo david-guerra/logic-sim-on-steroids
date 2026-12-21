@@ -61,20 +61,22 @@ For a 2-bit counter, place two DFFs named `q0` and `q1` and set both initial sig
 
 ### Save and reopen a circuit
 
+The circuit title opens the menu for saving, the circuit workspace, Setup and editing shortcuts. **+ New** opens a blank draft. If an untitled draft already has edits, you can keep it, save it, or explicitly discard only that draft before creating another. Other dirty drafts remain available in the circuit workspace.
+
 1. Download the npm package from [Save circuits to a folder](https://david-guerra.github.io/logic-sim-on-steroids/#save-circuits) or build it with `npm run build:site`. Choose an existing folder for the circuit workspace and start the companion.
 
    ```sh
    npx --yes "--package=/absolute/path/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "/absolute/path/to/circuits"
    ```
 
-2. With the companion running, open the [hosted editor](https://david-guerra.github.io/logic-sim-on-steroids/editor.html) in desktop Firefox. Select **Circuits**, paste the pairing code from the terminal, and select **Connect**. Allow **Device apps and services** access when Firefox prompts. If you decline, the draft stays on the canvas. You can change the site's permission and retry from **Circuits**. [Firefox permission settings](https://support.mozilla.org/en-US/kb/control-personal-device-local-network-permissions-firefox)
-3. Enter a circuit name and select **Save circuit**. Use **Saved circuits** to open it again, and **Save changes** to update it. Keep the companion running while you open and save files. It listens only on `127.0.0.1:43167` and prints a fresh pairing code each time it starts.
+2. With the companion running, open the [hosted editor](https://david-guerra.github.io/logic-sim-on-steroids/editor.html) in desktop Firefox. Open the circuit title menu and select **Circuit workspace**, paste the pairing code from the terminal, and select **Connect**. Allow **Device apps and services** access when Firefox prompts. If you decline, the draft stays on the canvas. You can change the site's permission and retry from **Circuit workspace** in the title menu. [Firefox permission settings](https://support.mozilla.org/en-US/kb/control-personal-device-local-network-permissions-firefox)
+3. Choose **Save circuit** from the title menu (or press Cmd/Ctrl+S), enter a circuit name, and save. Use **Open saved circuit** in the title menu to open the Saved library. For a named circuit with edits, select **Save** in the header or press Cmd/Ctrl+S to update it. **Save a copy** asks for a distinct name and opens the new copy while keeping the original draft. Keep the companion running while you open and save files. It listens only on `127.0.0.1:43167` and prints a fresh pairing code each time it starts.
 
-**Circuits** shows the active circuit’s save status and marks other circuits with unsaved drafts. Open any marked circuit to resume its draft, or select **Save changes** to save the active circuit against its original base revision. Layout and wiring edits affect save status. Live inputs and clock playback belong to the simulation. Firefox warns before leaving the editor while any draft has unsaved changes.
+**Circuit workspace** in the title menu shows the active circuit’s save status and marks other circuits with unsaved drafts. Open any marked circuit to resume its draft, or select **Save changes** to save the active circuit against its original base revision. Layout and wiring edits affect save status. Live inputs and clock playback belong to the simulation. Firefox warns before leaving the editor while any draft has unsaved changes.
 
-After restarting the companion, select **Disconnect** in **Circuits** and connect with the new pairing code. Reconnecting to the same folder keeps your drafts. If the companion serves a different folder and you have unsaved changes, select **Keep draft** to return to pairing, or **Discard and switch** to work in the other folder.
+After restarting the companion, select **Disconnect** in **Circuit workspace** in the title menu and connect with the new pairing code. Reconnecting to the same folder keeps your drafts. If the companion serves a different folder and you have unsaved changes, select **Keep draft** to return to pairing, or **Discard and switch** to work in the other folder.
 
-If **Save changes** reports a conflict, each rejected draft stays available in **Circuits** across reloads in the same tab. Reconnect to the original workspace and open the draft you want to recover. Enter a new name and select **Save draft as new circuit**, or select **Open latest saved revision** and confirm to discard that draft. Recovery from older editors without a verified workspace can be saved as a new circuit after pairing with the updated companion. If browser storage is unavailable, keep the tab open to retain the draft.
+If **Save changes** reports a conflict, each rejected draft stays available in **Circuit workspace** in the title menu across reloads in the same tab. Reconnect to the original workspace and open the draft you want to recover. Enter a new name and select **Save draft as new circuit**, or select **Open latest saved revision** and confirm to discard that draft. Recovery from older editors without a verified workspace can be saved as a new circuit after pairing with the updated companion. If browser storage is unavailable, keep the tab open to retain the draft.
 
 Each saved circuit is one UTF-8 JSON file in the circuit workspace with `version`, `id`, `revision`, `netlist`, and `positions`. Format version `1` stores the original flat netlist, including declared initial signals. Version `2` adds linked placements. The browser and companion save circuits with bus components or fixed zero as version `3`. The ID and saved revision are UUIDs. The ID survives a file rename within the folder, and each save creates a new revision. The `positions` object maps each component ID to one `{ "x": ..., "y": ... }` position in canvas units. Reopening starts a new simulation from the declared signals with clocks low. Live input, clock, and flip-flop values stay in the current run.
 
@@ -86,9 +88,9 @@ After pairing the editor, press `/` or open **Saved circuits** in the library. S
 
 A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
 
-Select **Refresh subcircuits** to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
+Select **Refresh subcircuits** in the title menu to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
-Select a subcircuit placement and choose **Open saved circuit** or press **O**. The editor shows how many direct placements use that circuit and names their saved parent circuits. Opening it pauses the parent. Select **Back** to return one level with the parent’s draft, canvas position, selection, and undo history. The child’s unsaved draft stays available in **Circuits**, and the parent simulates the child’s latest saved revision. If the compiled logic is unchanged, the parent stays paused at the same clock step.
+Select a subcircuit placement and choose **Open saved circuit** or press **O**. The editor shows how many direct placements use that circuit and names their saved parent circuits. Opening it pauses the parent. Select **Back** to return one level with the parent’s draft, canvas position, selection, and undo history. The child’s unsaved draft stays available in **Circuit workspace** in the title menu, and the parent simulates the child’s latest saved revision. If the compiled logic is unchanged, the parent stays paused at the same clock step.
 
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
 
@@ -103,7 +105,7 @@ cp examples/4-bit-cpu/*.json "$cpu_workspace/"
 npx --yes "--package=$PWD/dist/site/logic-sim-on-steroids.tgz" logic-sim-on-steroids companion "$cpu_workspace"
 ```
 
-To use the editor from the same build, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site` in a second terminal and open `http://127.0.0.1:8000/editor.html` in desktop Firefox. Select **Circuits**, enter the companion's pairing code, and select **Connect**. Open **4-bit CPU**, select **Reset simulation**, then use **Step clock** to run `LOAD 14 → ADD 5 → AND 6 → HALT`.
+To use the editor from the same build, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory dist/site` in a second terminal and open `http://127.0.0.1:8000/editor.html` in desktop Firefox. Open the circuit title menu and select **Circuit workspace**, enter the companion's pairing code, and select **Connect**. Open **4-bit CPU**, select **Reset simulation**, then use **Step clock** to run `LOAD 14 → ADD 5 → AND 6 → HALT`.
 
 | Clock step | Accumulator | PC | Halted |
 | ---: | --- | --- | ---: |
@@ -116,7 +118,7 @@ To use the editor from the same build, run `python3 -m http.server 8000 --bind 1
 
 Even clock steps are falling edges and hold all three outputs. In **CPU Program**, each instruction word has a 4-bit operand on lanes 0–3 and a 2-bit opcode on lanes 4–5. The opcodes are `00` for LOAD, `01` for ADD, `10` for AND, and `11` for HALT.
 
-To change the ADD operand, select the CPU’s **Program** placement and choose **Open saved circuit**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Circuits → Save changes**, close the dialog, and select **Back**. Step through the updated program. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
+To change the ADD operand, select the CPU’s **Program** placement and choose **Open saved circuit**. On `AddWord`, select and delete the wires to lanes 0 and 1. Connect `Zero.out` to `AddWord.bit0` and `One.out` to `AddWord.bit1`. Select **Save** in the header, wait for the Saved status, and select **Back**. Step through the updated program. The accumulator now reads `1110` after LOAD, `0100` after ADD, and `0100` through HALT.
 
 From a [paired MCP client](#use-the-browsers-circuit-workspace-from-mcp), call `list_circuits` to find the CPU's ID and call `test_circuit` with nine empty input maps and the expected outputs for clock steps 1–9. The trace starts at index 0. After the program edit, the CPU revision stays the same and `dependency_revisions` reports the new program revision.
 

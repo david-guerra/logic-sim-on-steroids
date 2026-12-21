@@ -8,6 +8,7 @@ import type { useWorkspaceNavigation } from "../workspace/use-workspace-navigati
 /** The editor model and the parts of the page that panels need to reach. */
 export interface EditorView {
   model: EditorModel;
+  showSignals?(tab: "live" | "history"): void;
   workspace: ReturnType<typeof useWorkspaceNavigation>;
   /** The scrolling element around the canvas. */
   viewport: RefObject<HTMLDivElement | null>;

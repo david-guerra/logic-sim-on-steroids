@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { pinKey } from "../model/circuit-edits";
 import { componentValue } from "../model/editor-model";
@@ -95,14 +95,17 @@ function LiveSignals({ unavailable }: { unavailable: boolean }) {
  * signals, while the canvas keeps showing the same values on the circuit. History shows the settled readings of the
  * run as a timing view. It opens from the header and sits beside the canvas, or over it on a phone.
  */
-export function SignalsPanel({ open, overlay, onClose }: { open: boolean; overlay: boolean; onClose(returnFocus: boolean): void }) {
+export function SignalsPanel({ open, overlay, onClose, tab, onTab: setTab }: { open: boolean; overlay: boolean; onClose(returnFocus: boolean): void; tab: SignalsTab; onTab(tab: SignalsTab): void }) {
   const { model } = useEditorView();
   const unavailable = useEditor((state) => Boolean(state.simulationProblem || state.simulationError));
-  const [tab, setTab] = useState<SignalsTab>("live");
+  const panel = useRef<HTMLElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
   const inspection = useSignalSelection();
   // An explanation shows in Live, so closing the panel or leaving Live closes it and the canvas stops fading.
   const showingLive = open && tab === "live";
+  useLayoutEffect(() => {
+    if (showingLive) panel.current?.scrollTo({ top: 0 });
+  }, [showingLive, inspection.subject]);
   useEffect(() => {
     if (!showingLive) model.explain(undefined);
   }, [model, showingLive]);
@@ -120,7 +123,7 @@ export function SignalsPanel({ open, overlay, onClose }: { open: boolean; overla
       aria-controls={`signals-${id}`} onClick={() => setTab(id)}
       className="relative h-9 px-1 text-[13px] font-medium whitespace-nowrap text-muted-foreground outline-none aria-selected:text-foreground
         aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:-bottom-px aria-selected:after:h-0.5
-        aria-selected:after:bg-[var(--ink-strong)] focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11 max-sm:min-w-11">
+        aria-selected:after:bg-action focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11 max-sm:min-w-11">
       {label}
     </button>
   );
@@ -128,7 +131,7 @@ export function SignalsPanel({ open, overlay, onClose }: { open: boolean; overla
   return (<>
     {open && overlay && <div aria-hidden="true" className="absolute inset-0 z-30 bg-black/10" onClick={() => onClose(false)} />}
     {/* The panel scrolls as one region, so it takes focus to scroll from the keyboard. */}
-    <aside id="signals" aria-labelledby="signals-title" hidden={!open} tabIndex={0}
+    <aside ref={panel} id="signals" aria-labelledby="signals-title" hidden={!open} tabIndex={0}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented) return;
         event.stopPropagation();

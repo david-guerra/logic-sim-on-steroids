@@ -1,7 +1,7 @@
 import {
-  useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type AriaAttributes, type KeyboardEvent, type RefObject,
+  useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type AriaAttributes, type KeyboardEvent, type RefObject,
 } from "react";
-import type { SavedCircuitSummary } from "../../../../server/src/companion-protocol";
+import type { ResolvedSavedCircuit, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { placementCenter } from "../model/layout";
 import { DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
 import { inventory, partMatches, PartIcon, type Part, type PartKind } from "./component-choices";
-import { useEditorView } from "./editor-context";
+import { useEditor, useEditorView } from "./editor-context";
 import { useSavedChoices } from "./use-saved-choices";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -23,7 +23,7 @@ export type LibraryTab = "components" | "saved";
 
 const choiceId = (kind: string) => `choice-${kind}`;
 
-const searchField = "h-8 bg-background pr-8 pl-8 max-sm:h-11 md:text-[13px]";
+const searchField = "h-8 bg-chrome pr-8 pl-8 max-sm:h-11 md:text-[13px]";
 
 function SearchField({ value, label, shortcut, onChange, onKeyDown, inputRef, ...aria }: {
   value: string;
@@ -119,9 +119,9 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
       <div role="listbox" id="component-results" aria-label="Components"
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2.5 pb-2.5">
         {sections.map(({ id, name, parts }) => (
-          <div key={id} role="group" aria-labelledby={`library-group-${id}`} className="border-t py-1.5 first:border-t-0 first:pt-0">
-            <h3 id={`library-group-${id}`} className="px-1.5 py-1.5 text-xs font-semibold text-muted-foreground">{name}</h3>
-            <div className="grid grid-cols-2 gap-x-[3px] gap-y-0.5">
+          <div key={id} role="group" aria-labelledby={`library-group-${id}`} className="border-t py-2 first:border-t-0 first:pt-0">
+            <h3 id={`library-group-${id}`} className="px-1.5 py-1.5 text-xs font-medium text-muted-foreground">{name}</h3>
+            <div className="grid grid-cols-2 gap-x-1 gap-y-1">
               {parts.map((part) => (
                 <button key={part.kind} type="button" role="option" tabIndex={-1} id={choiceId(part.kind)}
                   aria-selected={part === active} title={part.hint ?? part.label}
@@ -129,8 +129,8 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
                     filter("");
                     onPlace(part.kind, event.detail === 0);
                   }}
-                  className="flex h-9 min-w-0 items-center gap-1.5 rounded-md px-1.5 text-left text-xs font-medium last:odd:col-span-2 hover:bg-accent max-sm:h-11
-                    [aside:focus-within_&]:aria-selected:bg-accent [aside:focus-within_&]:aria-selected:shadow-[inset_2px_0_var(--ink-strong)]">
+                  className="flex h-10 min-w-0 items-center gap-2 rounded-md px-2 text-left text-[13px] font-medium last:odd:col-span-2 hover:bg-accent max-sm:h-11
+                    [aside:focus-within_&]:aria-selected:bg-accent [aside:focus-within_&]:aria-selected:shadow-[inset_2px_0_var(--action)]">
                   <span className="text-muted-foreground"><PartIcon part={part} size={20} /></span>
                   <span className="truncate">{part.label}</span>
                 </button>
@@ -140,8 +140,8 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
         ))}
       </div>
       <p className="border-t px-3.5 py-2.5 text-xs text-muted-foreground">
-        <span className="pointer-coarse:hidden max-sm:hidden">Click a component, then click the canvas.</span>
-        <span className="hidden pointer-coarse:inline max-sm:inline">Choose a part, then tap the canvas.</span>
+        <span className="pointer-coarse:hidden max-sm:hidden">Choose a component to place.</span>
+        <span className="hidden pointer-coarse:inline max-sm:inline">Choose a component to place.</span>
       </p>
     </div>
   );
@@ -168,39 +168,69 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
   const [revision, setRevision] = useState(0);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
+  const draftRootId = useEditor((state) => state.rootId);
   const eligible = useSavedChoices(!hidden && companion ? "library" : undefined);
 
+  const listRequest = useMemo(() => ({ companion, hidden, revision, generation: workspace.savedGeneration }),
+    [companion, hidden, revision, workspace.savedGeneration]);
+  const [listedFor, setListedFor] = useState<typeof listRequest>();
   useEffect(() => {
     if (hidden || !companion) return;
     let current = true;
     void companion.list().then(
-      (circuits) => { if (current) setAll({ circuits }); },
-      (error: Error) => { if (current) setAll({ error: error.message }); },
+      (circuits) => { if (current) { setAll({ circuits }); setListedFor(listRequest); } },
+      (error: Error) => { if (current) { setAll({ error: error.message }); setListedFor(listRequest); } },
     );
     return () => { current = false; };
-  }, [hidden, companion, revision]);
+  }, [listRequest, hidden, companion]);
+  const term = query.trim().toLowerCase();
+  const listing = listedFor === listRequest ? all : {};
+  const circuits = (listing.circuits ?? []).filter(({ name }) => name.toLowerCase().includes(term));
+  const selected = circuits.find(({ id }) => id === chosen) ?? circuits[0];
+  const detailRequest = useMemo(() => ({ listRequest, id: selected?.id, revision: selected?.revision }),
+    [listRequest, selected?.id, selected?.revision]);
+  const [detail, setDetail] = useState<{ request: typeof detailRequest; resolved?: ResolvedSavedCircuit; error?: string }>();
+  useEffect(() => {
+    if (hidden || !companion || !detailRequest.id) return;
+    let current = true;
+    void companion.openResolved(detailRequest.id).then(
+      (resolved) => { if (current) setDetail({ request: detailRequest, resolved,
+        error: resolved.circuit.revision !== detailRequest.revision ? "Saved revision changed. Reload to check placement." : undefined }); },
+      (error: Error) => { if (current) setDetail({ request: detailRequest, error: error.message }); },
+    );
+    return () => { current = false; };
+  }, [companion, hidden, detailRequest]);
+  const details = detail?.request === detailRequest ? detail : undefined;
+  const rootId = saved?.id ?? draftRootId;
+  const reason = useMemo(() => {
+    const resolved = details?.resolved;
+    if (!resolved || details.error) return;
+    const sheets = [resolved.circuit.netlist, ...Object.values(resolved.definitions).map(({ netlist }) => netlist)];
+    if (rootId && sheets.some(({ components }) => components.some((part) => part.type === "SUBCIRCUIT" && part.circuitId === rootId)))
+      return "Can’t place: this would create a cycle because it contains this circuit, directly or through nested subcircuits.";
+    if (sheets.some(({ components }) => components.some(({ type }) => type === "CLOCK" || type === "DFF")))
+      return "Can’t place: it contains a clock or flip-flop, directly or in a nested subcircuit. Open it to edit or step it.";
+  }, [details, rootId]);
 
   if (!companion) {
     return (
       <div id="library-saved" role="tabpanel" aria-labelledby="library-tab-saved" hidden={hidden} className="grid gap-3 px-4 py-2">
         <p className="text-xs text-muted-foreground">Connect a circuit workspace to open and place saved circuits.</p>
         <Button variant="outline" size="sm" className="justify-self-start max-sm:h-11"
-          onClick={() => document.getElementById("workspace-toggle")?.click()}>
+          onClick={() => workspace.workspaceDialog.current()}>
           Connect…
         </Button>
       </div>
     );
   }
 
-  const term = query.trim().toLowerCase();
-  const circuits = (all.circuits ?? []).filter(({ name }) => name.toLowerCase().includes(term));
-  const selected = circuits.find(({ id }) => id === chosen) ?? circuits[0];
-  const current = selected && selected.id === saved?.id;
+  const current = selected && selected.id === rootId;
   const placeable = selected && eligible.circuits.some(({ id }) => id === selected.id);
-  const blocked = !selected ? undefined : current ? "This is the circuit you are editing."
-    : eligible.loading ? "Checking whether it can be placed…"
-    : !placeable ? "Can’t place it here: it contains this circuit, or it has a clock or flip-flop. Open it to edit or step it."
-    : undefined;
+  const blocked = !selected ? undefined : current ? "Can’t place a circuit inside itself. This is the circuit you are editing."
+    : listing.error || eligible.error ? `Placement unavailable: ${listing.error ?? eligible.error}`
+    : details?.error ? `Placement unavailable: ${details.error}`
+    : !details || eligible.loading ? "Checking whether it can be placed…"
+    : reason ?? (!placeable ? "Placement unavailable. Reload to check the saved circuit again." : undefined);
   const unsaved = (id: string) => (id === active.circuitId && dirty) || inactiveDrafts.has(id);
 
   async function act(action: () => Promise<void>) {
@@ -216,7 +246,7 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
   }
 
   return (
-    <div id="library-saved" role="tabpanel" aria-labelledby="library-tab-saved" hidden={hidden} className="flex min-h-0 flex-1 flex-col">
+    <div id="library-saved" role="tabpanel" aria-labelledby="library-tab-saved" hidden={hidden} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <SearchField inputRef={search} value={query} label="Find a circuit" shortcut="/" onChange={setQuery}
         onKeyDown={(event) => {
           if (event.key !== "Escape") return;
@@ -225,7 +255,7 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
           if (query) setQuery("");
           else onClose();
         }} />
-      <div role="list" aria-label="Saved circuits" className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-2">
+      <div role="list" aria-label="Saved circuits" className="min-h-16 flex-1 overflow-y-auto px-2.5 pb-2">
         {circuits.map(({ id, name }) => (
           <div key={id} role="listitem">
             <button type="button" data-saved-circuit={id} aria-pressed={id === selected?.id} onClick={() => setChosen(id)}
@@ -238,15 +268,22 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
           </div>
         ))}
         <p role="status" className="px-2 py-2 text-xs text-muted-foreground empty:hidden">
-          {all.error ?? (!all.circuits ? "Loading saved circuits…" : circuits.length === 0 ? (term ? "No matching circuits" : "No saved circuits yet") : "")}
+          {listing.error ?? (!listing.circuits ? "Loading saved circuits…" : circuits.length === 0 ? (term ? "No matching circuits" : "No saved circuits yet") : "")}
         </p>
       </div>
       {selected && (
-        <section aria-label="Saved circuit" className="grid gap-2 border-t px-3.5 py-3">
+        <section aria-label="Saved circuit" className="grid max-h-[60%] shrink-0 gap-2 overflow-y-auto border-t px-3.5 py-3">
           <h3 className="text-[13px] font-semibold [overflow-wrap:anywhere]">{selected.name}</h3>
+          {details?.resolved && !details.error && <dl tabIndex={0} className="grid max-h-24 gap-1 overflow-y-auto text-xs outline-none focus-visible:outline-2 focus-visible:outline-ring" aria-label="Saved circuit pins">
+            {(["INPUT", "OUTPUT"] as const).map((type) => <div key={type} className="grid gap-0.5">
+              <dt className="font-medium text-muted-foreground">{type === "INPUT" ? "Inputs" : "Outputs"}</dt>
+              <dd className="[overflow-wrap:anywhere]">{details.resolved!.circuit.netlist.components.filter((part) => part.type === type)
+                .map((part) => `${part.id} · ${"width" in part ? part.width : 1} ${"width" in part && part.width > 1 ? "bits" : "bit"}`).join(", ") || "None"}</dd>
+            </div>)}
+          </dl>}
           <p className="text-xs text-muted-foreground">{blocked ?? "Place it as a linked subcircuit, or open it to edit."}</p>
           {(problem ?? eligible.error) && <p role="alert" className="report-error text-xs [overflow-wrap:anywhere]">{problem ?? eligible.error}</p>}
-          <div className="flex gap-2">
+          <div className="sticky bottom-0 flex gap-2 bg-background py-1">
             <Button variant="outline" size="sm" className="flex-1 max-sm:h-11" data-action="open-saved" disabled={busy || current}
               onClick={() => void act(async () => {
                 await workspace.openFromCircuits(companion, { key: selected.id });
@@ -268,7 +305,7 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
           </div>
         </section>
       )}
-      <div className="flex items-center justify-between border-t px-3.5 py-1.5 text-xs text-muted-foreground">
+      <div className="flex shrink-0 items-center justify-between border-t px-3.5 py-1.5 text-xs text-muted-foreground">
         <span>{eligible.opening ? "Opening saved circuit…" : ""}</span>
         <Button variant="ghost" size="sm" className="max-sm:h-11" onClick={() => {
           setRevision((value) => value + 1);
@@ -324,7 +361,7 @@ export function ComponentLibrary({ open, overlay, tab, focusRequest, onTab, onCl
       aria-controls={`library-${id}`} onClick={() => onTab(id)}
       className="relative h-9 px-1 text-[13px] font-medium whitespace-nowrap text-muted-foreground outline-none aria-selected:text-foreground
         aria-selected:after:absolute aria-selected:after:inset-x-0 aria-selected:after:-bottom-px aria-selected:after:h-0.5
-        aria-selected:after:bg-[var(--ink-strong)] focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11">
+        aria-selected:after:bg-action focus-visible:outline-2 focus-visible:outline-ring max-sm:h-11">
       {label}
     </button>
   );

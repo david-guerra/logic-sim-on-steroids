@@ -28,3 +28,8 @@ export function useCompactLayout() {
 export function useWideLayout() {
   return useMedia(wideLayout);
 }
+
+/** Below this width, clock playback and navigation need separate rows with 44 px targets. */
+export function useStackedCanvasControls() {
+  return useMedia("(width < 28rem)");
+}

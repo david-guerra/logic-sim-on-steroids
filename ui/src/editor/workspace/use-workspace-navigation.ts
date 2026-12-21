@@ -94,6 +94,8 @@ export function useWorkspaceNavigation(
   const [camera] = useState(() => new CanvasView(viewport));
   const [companion, setCompanion] = useState<CompanionClient>();
   const workspaceId = useRef(initialWorkspaceId);
+  const workspaceDialog = useRef<() => void>(() => undefined);
+  const [savedGeneration, setSavedGeneration] = useState(0);
   const [active, setActive] = useState<DraftMetadata>(() => restored
     ? recoveredMetadata(restored.base, model.getState().draft)
     : newDraft(model.getState().draft, initialExample));
@@ -202,6 +204,36 @@ export function useWorkspaceNavigation(
     setCanvasView({ framing: draftFramings.current.get(key) });
   }
 
+  function hasDirtyUntitled() {
+    return draftKey(active) === undefined ? isActiveDirty() : inactiveDrafts.has(undefined);
+  }
+
+  /** Replaces only the single untitled slot after its explicit discard confirmation. */
+  async function startNewDraft(discardUntitled = false) {
+    await model.settleRename();
+    if (hasDirtyUntitled() && !discardUntitled) return false;
+    const previous = await captureActive();
+    await changeDraft(() => model.openDraft({ netlist: { components: [], wires: [] }, positions: new Map() }));
+    activateDraft(newDraft(model.getState().draft), previous);
+    draftFramings.current.delete(undefined);
+    setParents([]);
+    setNavigationError(undefined);
+    setCanvasView({});
+    return true;
+  }
+
+  /** A copy gets a new identity while the original dirty draft stays available. */
+  async function activateCopy(entry: SavedCircuitEntry, client: CompanionClient) {
+    const previous = await captureActive();
+    const { definitions } = model.getState();
+    await changeDraft(() => model.openDraft(previous.session.draft, { definitions, rootId: entry.circuit.id }));
+    activateDraft({ circuitId: entry.circuit.id, baseline: model.getState().draft, name: "", recoveryStored: false,
+      saved: { ...summary(entry), workspaceId: client.workspaceId } }, previous);
+    setParents([]);
+    setNavigationError(undefined);
+    setCanvasView({ framing: camera.capture() });
+  }
+
   /** Runs a navigation that resolves to the view to show, or none to fit. A failure returns to the current view. */
   function navigate(message: string, action: () => Promise<Framing | undefined>, focusInput?: string) {
     if (navigating.current) return false;
@@ -279,10 +311,11 @@ export function useWorkspaceNavigation(
   }
 
   return {
-    camera, companion, setCompanion, workspaceId, active, setActive, saved: active.saved, changingDraft, navigating,
+    camera, companion, setCompanion, workspaceId, workspaceDialog, savedGeneration,
+    savedCircuitsChanged: () => setSavedGeneration((value) => value + 1), active, setActive, saved: active.saved, changingDraft, navigating,
     isActiveDirty, inactiveDrafts,
-    openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, navigationError,
-    canOpenHalfAdder, openHalfAdder,
+    openFromCircuits, resetWorkspace, openSelectedSubcircuit, back, pending, setPending, navigationError,
+    canOpenHalfAdder, openHalfAdder, hasDirtyUntitled, startNewDraft, activateCopy,
     parentName: parent && (parent.saved?.name ?? parent.conflict?.name ?? "Untitled circuit"),
   };
 }

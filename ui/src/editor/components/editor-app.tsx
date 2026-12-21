@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { Button } from "@/components/ui/button";
-import type { EditorModel } from "../model/editor-model";
+import { hasClock, type EditorModel } from "../model/editor-model";
 import { selectedComponents } from "../model/selection";
 import type { Point } from "../model/layout";
 import type { RecoveredDraft } from "../workspace/draft-recovery";
@@ -23,7 +23,7 @@ import { SignalsPanel } from "./signals-panel";
 import { StatusBar } from "./status-bar";
 import { SubcircuitNavigation } from "./subcircuit-navigation";
 import { TopBar } from "./top-bar";
-import { isCompactLayout, useCompactLayout, useWideLayout } from "./use-wide-layout";
+import { isCompactLayout, useCompactLayout, useStackedCanvasControls, useWideLayout } from "./use-wide-layout";
 
 /** What the editor's panels add to the keyboard: closing what they opened and reaching the library's searches. */
 export interface ShellKeys {
@@ -148,7 +148,8 @@ export function useEditorShortcuts(
 
 /** Screen pixels the floating canvas navigation and the dock cover, which a fit keeps the circuit clear of. */
 const COVERED = { top: 52, bottom: 96 };
-const COVERED_COMPACT = { top: 48, bottom: 84 };
+const COVERED_COMPACT = { top: 60, bottom: 84 };
+const COVERED_STACKED = { top: 120, bottom: 84 };
 
 export function EditorApp({ model, workspaceId, restored, recoveries, initialExample = false, initialNavigationError }: {
   model: EditorModel;
@@ -161,9 +162,12 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
   const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries, initialExample, initialNavigationError);
-  const view: EditorView = { model, viewport, pointer, workspace };
+  const view: EditorView = { model, viewport, pointer, workspace, showSignals };
   const compact = useCompactLayout();
   const wide = useWideLayout();
+  const narrowControls = useStackedCanvasControls();
+  const clocked = useSyncExternalStore(model.subscribe, () => hasClock(model.getState()));
+  const stackedControls = compact && narrowControls && clocked;
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** Whether the library sidebar stays open beside the canvas, the author's choice on a larger screen. */
   const [libraryKept, setLibraryKept] = useState(true);
@@ -172,6 +176,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   const [libraryTab, setLibraryTab] = useState<LibraryTab>("components");
   const [libraryFocus, setLibraryFocus] = useState(0);
   const [signalsOpen, setSignalsOpen] = useState(false);
+  const [signalsTab, setSignalsTab] = useState<"live" | "history">("live");
   const [menu, setMenu] = useState<DockMenu>();
   /** Set when a menu opened from the keyboard, so its first part takes focus. */
   const menuFromKeyboard = useRef(false);
@@ -191,8 +196,8 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
   }, [pasting]);
 
   useLayoutEffect(() => {
-    workspace.camera.cover(compact ? COVERED_COMPACT : COVERED);
-  }, [compact, workspace.camera]);
+    workspace.camera.cover(stackedControls ? COVERED_STACKED : compact ? COVERED_COMPACT : COVERED);
+  }, [compact, stackedControls, workspace.camera]);
 
   useLayoutEffect(() => {
     if (!menu || !menuFromKeyboard.current) return;
@@ -271,6 +276,14 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
     setMenu(next);
   }
 
+  function showSignals(tab: "live" | "history") {
+    setSignalsTab(tab);
+    if (tab === "live") requestAnimationFrame(() => document.getElementById("signals")?.scrollTo({ top: 0 }));
+    setSignalsOpen(true);
+    setMenu(undefined);
+    if (isCompactLayout()) setLibrarySheet(false);
+  }
+
   function toggleSignals() {
     const next = !signalsOpen;
     setSignalsOpen(next);
@@ -284,19 +297,20 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
       </p>}
       <main inert={Boolean(workspace.pending)} className="relative grid h-dvh grid-cols-[minmax(0,1fr)] grid-rows-[auto_1fr_auto]">
         <div>
-          <TopBar simulation={!compact} signalsOpen={signalsOpen} onToggleSignals={toggleSignals} />
+          <TopBar simulation={!compact} signalsOpen={signalsOpen} onToggleSignals={toggleSignals}
+            onOpenSaved={() => showLibrary("saved", true)} onShortcuts={() => setShortcutsOpen(true)} />
           <SubcircuitNavigation />
         </div>
         <div className="relative flex min-h-0">
           <ComponentLibrary open={libraryOpen} overlay={compact} tab={libraryTab} focusRequest={libraryFocus}
             onTab={setLibraryTab} onClose={closeLibrary} onDismissSheet={() => setLibrarySheet(false)}
             onPlace={place} />
-          <div className="relative min-w-0 flex-1 bg-background [container-type:size]">
+          <div data-stacked-controls={stackedControls || undefined} className="group/canvas relative min-w-0 flex-1 bg-background [container-type:size]">
             <div ref={viewport} id="canvas-scroll" className="absolute inset-0 overflow-hidden">
               <CircuitCanvas />
             </div>
             <ZoomControls className="absolute top-[15px] left-4 z-20 max-sm:top-2 max-sm:left-2" />
-            {compact && <SimulationControls className="absolute top-2 right-2 z-20 rounded-[9px] border bg-background p-0.5 shadow-xs" />}
+            {compact && <SimulationControls className={`absolute ${stackedControls ? "top-[66px]" : "top-2"} right-2 z-20 rounded-[9px] border bg-background p-0.5 shadow-xs`} />}
             <ComponentPicker />
             <RenameField />
             <CanvasHint />
@@ -323,7 +337,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
             )}
             <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
           </div>
-          <SignalsPanel open={signalsOpen} overlay={compact} onClose={(returnFocus) => {
+          <SignalsPanel tab={signalsTab} onTab={setSignalsTab} open={signalsOpen} overlay={compact} onClose={(returnFocus) => {
             setSignalsOpen(false);
             if (returnFocus) document.getElementById("signals-toggle")?.focus();
           }} />

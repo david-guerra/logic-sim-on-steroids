@@ -61,7 +61,7 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
         + "aria-disabled:border-current aria-disabled:opacity-50 aria-disabled:hover:bg-transparent", className)}
       {...props}>
       {children}
-      <Kbd aria-hidden="true" className="max-sm:hidden [[data-variant=default]_&]:border-primary-foreground/50 [[data-variant=default]_&]:text-primary-foreground">
+      <Kbd aria-hidden="true" className="max-xl:hidden [[data-variant=default]_&]:border-primary-foreground/50 [[data-variant=default]_&]:text-primary-foreground">
         {shortcut}
       </Kbd>
     </Button>
@@ -73,11 +73,12 @@ function SimulationButton({ shortcut, unavailableReason, title, onClick, classNa
  * without a clock runs live, which the group says in words beside Reset.
  */
 export function SimulationControls({ className }: { className?: string }) {
-  const { model } = useEditorView();
+  const { model, showSignals } = useEditorView();
   const clocked = useEditor(hasClock);
   const canClock = useEditor(canRunClock);
   const canReset = useEditor(canResetSimulation);
   const playing = useEditor((state) => state.playing);
+  const steps = useEditor((state) => state.history.readings.at(-1)?.step ?? 0);
   const live = useEditor((state) => state.draft.netlist.components.length > 0 && !state.simulationProblem);
   if (!clocked && !canReset) return null;
   const unavailableReason = canClock ? undefined : "Simulation unavailable";
@@ -86,15 +87,15 @@ export function SimulationControls({ className }: { className?: string }) {
       {clocked ? (
         <>
           <SimulationButton id="clock-playback" shortcut="P" variant={playing ? "default" : "ghost"}
-            className="justify-start sm:min-w-[5.75rem]" title={playing ? "Pause clock (P)" : "Play clock (P)"}
+            className="justify-start xl:min-w-[5.75rem]" title={playing ? "Pause clock (P)" : "Play clock (P)"}
             unavailableReason={unavailableReason} onClick={() => model.toggleClockPlayback()}>
             <WorkspaceIcon name={playing ? "pause" : "play"} />
-            <span className="max-sm:sr-only">{playing ? "Pause" : "Play"}</span>
+            <span className="max-xl:sr-only">{playing ? "Pause" : "Play"}</span>
           </SimulationButton>
           <SimulationButton id="step-clock" shortcut="C" title="Step clock (C)"
             unavailableReason={unavailableReason ?? (playing ? "Pause to step the clock" : undefined)}
             onClick={() => void model.stepClock()}>
-            <WorkspaceIcon name="step" /><span className="max-sm:sr-only">Step clock</span>
+            <WorkspaceIcon name="step" /><span className="max-xl:sr-only">Step clock</span>
           </SimulationButton>
         </>
       ) : live && (
@@ -102,6 +103,7 @@ export function SimulationControls({ className }: { className?: string }) {
           <i aria-hidden="true" className="size-1.5 rounded-full bg-[var(--highlight)]" />Live
         </span>
       )}
+      {clocked && <button type="button" className="touch-target rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent" title="Open signal history" aria-label={`${steps} clock steps · Open History`} onClick={() => showSignals?.("history")}>{steps} <span className="max-xl:sr-only">steps</span></button>}
       {canReset && (
         <SimulationButton id="reset-simulation" shortcut="R" title="Reset simulation (R)"
           onClick={() => void model.resetSimulation()}>

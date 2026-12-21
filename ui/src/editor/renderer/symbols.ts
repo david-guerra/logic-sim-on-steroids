@@ -35,7 +35,7 @@ const GATES: Record<Gate, { body: string; extra?: string; bubble?: number; leadE
   NOT: { body: "M 26,-18 L 72,0 L 26,18 Z", bubble: 76.5, leadEnd: 26, outStart: 81, label: 43 },
 };
 
-const lead = (x1: number, x2: number, y: number, extra = "") => svg("path", { class: `marks${extra}`, d: `M ${x1},${y} H ${x2}` });
+const lead = (x1: number, x2: number, y: number, extra = "", pin = "") => svg("path", { class: `marks fixed-lead${extra}`, "data-lead": pin, d: `M ${x1},${y} H ${x2}` });
 const idLabel = (x: number, y: number) => svg("text", { class: "id-label", x, y, "text-anchor": "middle" });
 
 function start(kind: string) {
@@ -57,8 +57,8 @@ function drawGate(type: Gate, pins: PinDescriptor[]): DrawnSymbol {
   group.append(svg("path", { class: "body", d: gate.body }));
   if (gate.extra) group.append(svg("path", { class: "marks gate-back", d: gate.extra }));
   if (gate.bubble) group.append(svg("circle", { class: "body", cx: gate.bubble, cy: 0, r: 4.5 }));
-  for (const { direction, offset: { y } } of pins) {
-    group.append(direction === "input" ? lead(0, gate.leadEnd, y) : lead(gate.outStart, PORT_OUT, y));
+  for (const { id, direction, offset: { y } } of pins) {
+    group.append(direction === "input" ? lead(0, gate.leadEnd, y, "", id) : lead(gate.outStart, PORT_OUT, y, "", id));
   }
   // Labels read type, then ID, then value, as screen readers and the tests met them before.
   const value = svg("text", { class: "node-value value-tag", x: 98, y: -5, "text-anchor": "middle" });
@@ -71,7 +71,7 @@ function drawFlipFlop(): DrawnSymbol {
   group.append(
     idLabel(CENTER, -30),
     svg("rect", { class: "body", x: 24, y: -22, width: 60, height: 44, rx: 5 }),
-    lead(0, 24, -9), lead(0, 24, 9), lead(84, PORT_OUT, 0),
+    lead(0, 24, -9, "", "d"), lead(0, 24, 9, "", "clk"), lead(84, PORT_OUT, 0, "", "q"),
     svg("text", { class: "pin-label", x: 29, y: -5.5 }, "D"),
     svg("path", { class: "marks clock-mark", d: "M 24,3.5 L 30.5,9 L 24,14.5" }),
     svg("text", { class: "pin-label", x: 79, y: 3.5, "text-anchor": "end" }, "Q"),
@@ -94,7 +94,7 @@ function drawTerminal(type: "INPUT" | "OUTPUT" | "CLOCK", width = 1): DrawnSymbo
     value.setAttribute("x", "64");
     terminal.insertBefore(svg("path", { class: "clock-wave", d: "M 35,5 H 39 V -5 H 45 V 5 H 49" }), value);
   }
-  group.append(idLabel(CENTER, -23), terminal, output ? lead(0, left, 0) : lead(left + size, PORT_OUT, 0));
+  group.append(idLabel(CENTER, -23), terminal, output ? lead(0, left, 0, "", "in") : lead(left + size, PORT_OUT, 0, "", "out"));
   return { group, value, face: terminal, bottom: bus ? 15 : PRIMITIVE_BOTTOM };
 }
 
@@ -102,7 +102,7 @@ function drawZero(): DrawnSymbol {
   const group = start("terminal");
   const value = svg("text", { class: "node-value", x: CENTER, y: 5, "text-anchor": "middle" });
   const terminal = face(svg("circle", { class: "body io-box", cx: CENTER, cy: 0, r: 13 }), value);
-  group.append(idLabel(CENTER, -22), terminal, lead(CENTER + 13, PORT_OUT, 0));
+  group.append(idLabel(CENTER, -22), terminal, lead(CENTER + 13, PORT_OUT, 0, "", "out"));
   return { group, value, face: terminal, bottom: 15 };
 }
 
@@ -146,7 +146,7 @@ function drawSubcircuit(part: SubcircuitPlacement, definition: CircuitDefinition
     const input = direction === "input";
     const label = unavailable ? `${shortName(id, 17)} ?` : width > 1 ? `${shortName(id, 17)} [${width}]` : shortName(id, 17);
     group.append(
-      input ? lead(x, 10, y, unavailable ? " unavailable-pin" : "") : lead(SUBCIRCUIT_WIDTH - 10, x, y, unavailable ? " unavailable-pin" : ""),
+      input ? lead(x, 10, y, unavailable ? " unavailable-pin" : "", id) : lead(SUBCIRCUIT_WIDTH - 10, x, y, unavailable ? " unavailable-pin" : "", id),
       svg("text", {
         class: "pin-label linked-pin-label", x: input ? 16 : SUBCIRCUIT_WIDTH - 16, y: y + 3.5, "text-anchor": input ? "start" : "end",
       }, label),

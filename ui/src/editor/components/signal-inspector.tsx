@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import type { AuthoringComponent } from "../../../../engine/types";
 import { Button } from "@/components/ui/button";
-import { findComponent, pinKey, wireKey, type Draft } from "../model/circuit-edits";
+import { findComponent, pinKey, wireKey, type Draft, type PinRef } from "../model/circuit-edits";
 import { explanationOf, storedValue } from "../model/explain";
+import { pinLocation } from "../model/layout";
 import { wireValue, type EditorState, type Selection } from "../model/editor-model";
 import { sameSignal, signalName, signalsOf, signalValue, type SignalRef } from "../model/signals";
 import { definitionOf, type Definitions } from "../model/subcircuit-pins";
@@ -23,13 +24,13 @@ function describe(selection: Selection | undefined, draft: Draft, definitions: D
   if (!selection || selection.kind === "components") return;
   if (selection.kind === "wire") {
     return { title: `${pinKey(selection.wire.from)} → ${wireKey(selection.wire)}`, kind: "Wire",
-      part: undefined, signals: [selection.wire.from] };
+      wire: selection.wire, part: undefined, signals: [selection.wire.from] };
   }
   const part = findComponent(draft, selection.id);
   if (!part) return;
   const width = "width" in part ? ` · ${part.width} bits` : "";
   const kind = part.type === "SUBCIRCUIT" ? `${definitionOf(part, definitions)?.name ?? "Saved circuit"} · linked` : `${kinds[part.type] ?? part.type}${width}`;
-  return { title: part.id, kind, part, signals: signalsOf(part, definitions) };
+  return { title: part.id, kind, part, wire: undefined, signals: signalsOf(part, definitions) };
 }
 
 /** Both tabs follow the same output when the user chooses one on a splitter or linked circuit. */
@@ -45,11 +46,26 @@ export function useSignalSelection() {
 
 /** The live value, bit controls and explanation for the selected component or wire. */
 export function SignalInspector({ subject, signal, choose }: ReturnType<typeof useSignalSelection>) {
-  const { model } = useEditorView();
+  const { model, workspace: { camera } } = useEditorView();
   const draft = useEditor((state) => state.draft);
   const definitions = useEditor((state) => state.definitions);
   const levels = useEditor((state) => state.levels);
   const unavailable = useEditor((state) => Boolean(state.simulationProblem || state.simulationError));
+  // Topology changes only with the drawing or selection, never with clock playback.
+  const connections = useMemo(() => {
+    if (!subject) return [];
+    if (subject.wire) return [
+      { label: "Source", pin: subject.wire.from, local: subject.wire.to, direction: "output" as const },
+      { label: "Destination", pin: subject.wire.to, local: subject.wire.from, direction: "input" as const },
+    ];
+    return draft.netlist.wires.flatMap<{ label: string; pin: PinRef; local: PinRef; direction: "input" | "output" }>((wire) => {
+      if (wire.to.component === subject.part?.id)
+        return [{ label: "Source", pin: wire.from, local: wire.to, direction: "output" as const }];
+      if (wire.from.component === subject.part?.id && sameSignal(wire.from, signal))
+        return [{ label: "Destination", pin: wire.to, local: wire.from, direction: "input" as const }];
+      return [];
+    });
+  }, [draft.netlist.wires, subject, signal]);
   if (!subject) return null;
   const read = (target: SignalRef) => unavailable ? "—" : String(signalValue(draft, definitions, levels, target) ?? "—");
   const value = signal ? read(signal) : "—";
@@ -60,7 +76,7 @@ export function SignalInspector({ subject, signal, choose }: ReturnType<typeof u
     <section id="signal-inspector" aria-labelledby="signal-inspector-title" className="border-b px-2.5 py-2.5">
       <h3 id="signal-inspector-title" className="flex items-baseline gap-2 px-1 pb-1">
         <span className="min-w-0 truncate font-mono text-[13px] font-semibold" title={subject.title}>{subject.title}</span>
-        <span className="max-w-[65%] truncate text-xs font-normal text-muted-foreground" title={subject.kind}>{subject.kind}</span>
+        {subject.title.toLowerCase() !== subject.kind.toLowerCase() && <span className="max-w-[65%] truncate text-xs font-normal text-muted-foreground" title={subject.kind}>{subject.kind}</span>}
       </h3>
       {subject.signals.length > 1 && (
         <div role="group" aria-label="Outputs" className="grid font-mono text-xs">
@@ -89,6 +105,19 @@ export function SignalInspector({ subject, signal, choose }: ReturnType<typeof u
       <BusNumbers value={value} className="block px-2 pb-1" />
       {part?.type === "INPUT" && <BitEditor id={part.id} value={value} />}
       {!unavailable && part?.type === "DFF" && <FlipFlop id={part.id} q={value} />}
+      {connections.length > 0 && <div role="group" aria-label="Connections" className="grid gap-1 border-t pt-2 text-xs">
+        {connections.map(({ label, pin, local, direction }, index) => <button key={`${label}-${pinKey(pin)}-${index}`} type="button"
+          aria-label={`Follow ${label.toLowerCase()} ${pinKey(pin)}`} title={`Select and reveal ${pinKey(pin)} in this drawing`}
+          className="touch-target grid gap-0.5 rounded-md px-2 py-1 text-left hover:bg-accent [overflow-wrap:anywhere]"
+          onClick={() => {
+            model.select({ kind: "component", id: pin.component });
+            choose(pin);
+            camera.reveal(pinLocation(draft, definitions, pin, direction));
+          }}>
+          <span className="text-muted-foreground">{label} · {local.pin}</span>
+          <span className="font-mono">{pinKey(pin)}</span>
+        </button>)}
+      </div>}
       {explainable && <Why signal={signal} onToggle={(open) => model.explain(open ? signal : undefined)} />}
     </section>
   );
@@ -128,10 +157,9 @@ function BitEditor({ id, value }: { id: string; value: string }) {
 /** A flip-flop's D, CLK, and Q now, and the D its last rising clock edge stored in Q, even if D has moved on. */
 function FlipFlop({ id, q }: { id: string; q: string }) {
   const sample = useEditor((state) => state.history.samples.get(id));
-  const inputs = useEditor((state) => ["d", "clk"].map((pin) => {
-    const wire = state.draft.netlist.wires.find(({ to }) => to.component === id && to.pin === pin);
-    return wire ? String(wireValue(state, wire).value) : "X";
-  }).join(""));
+  const wires = useEditor((state) => state.draft.netlist.wires);
+  const incoming = useMemo(() => ["d", "clk"].map((pin) => wires.find(({ to }) => to.component === id && to.pin === pin)), [wires, id]);
+  const inputs = useEditor((state) => incoming.map((wire) => wire ? String(wireValue(state, wire).value) : "X").join(""));
   const [d, clock] = inputs;
   return (
     <div className="px-2 pt-1 text-xs">

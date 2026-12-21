@@ -1,4 +1,5 @@
 const paths = {
+  save: "M4 3h13l4 4v14H3V3zM7 3v6h10V3M7 21v-8h10v8",
   library: "M3 4h18v16H3zM10 4v16",
   more: "M5 12h.2M12 12h.2M19 12h.2",
   pulse: "M2 12h5V5h9v14h6",

@@ -3,7 +3,9 @@
  * on the sheet. The action blue marks only hover, focus, selection, and wiring targets, never a signal value.
  */
 #circuit { display: block; margin: 0; font-family: var(--sans); user-select: none; touch-action: none; }
-#circuit:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }
+#circuit:focus { outline: none; }
+/* The sheet extends beyond its viewport, so keyboard focus rings the visible boundary. */
+#canvas-scroll:has(> #circuit:focus-visible) { outline: 2px solid var(--action); outline-offset: -2px; }
 /* Opacity skips offscreen painting while keeping keyboard focus and accessible names available. */
 .editor-symbols > [data-offscreen]:not(:focus-within) { opacity: 0; }
 
@@ -15,7 +17,7 @@
 #circuit .marks.bus-trunk { stroke-width: 4; stroke-linecap: butt; }
 #circuit .id-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
 #circuit .symbol-gate .id-label, #circuit .symbol-subcircuit .id-label { fill: var(--muted); font-size: 11px; font-weight: 500; }
-#circuit .kind-label { fill: var(--ink); font-size: 10px; font-weight: 650; pointer-events: none; }
+#circuit .kind-label { fill: var(--ink); font-size: 11px; font-weight: 650; pointer-events: none; }
 #circuit .circuit-name { font-size: 11px; font-weight: 600; }
 #circuit .pin-label { fill: var(--muted); font-size: 9px; font-weight: 600; }
 #circuit .linked-pin-label { font-size: 10px; font-weight: 500; fill: var(--ink); pointer-events: none; }
@@ -40,24 +42,35 @@
 #circuit .clock-wave { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 #circuit .io[data-level="1"] .clock-wave { stroke: var(--surface); }
 
+/* Fixed leads stay quiet until connected, when they continue the wire's signal encoding. */
+#circuit .fixed-lead { stroke: var(--low); stroke-width: 1.2; }
+#circuit .fixed-lead[data-connected] { stroke: var(--signal, var(--ink)); stroke-width: 1.4; }
+#circuit .fixed-lead[data-connected][data-level="1"] { stroke-width: 2.8; }
+#circuit .fixed-lead[data-connected][data-unknown] { stroke-dasharray: 6 4.5; }
+
+#circuit .fixed-lead[data-connected]:not([data-width="1"]) { stroke: var(--ink); stroke-width: 4.5; }
+#circuit .fixed-lead[data-connected][data-unknown]:not([data-width="1"]) { stroke: var(--unknown); }
+
 /* The drag handle covers the label and body. Hover outlines it faintly in blue, and selection outlines it fully. */
-.component-handle { fill: transparent; stroke: transparent; stroke-width: 1.5; cursor: grab; }
+.component-handle { fill: transparent; stroke: none; cursor: grab; }
 .component-handle:active { cursor: grabbing; }
-.component-handle:hover { stroke: color-mix(in srgb, var(--action) 40%, transparent); }
-.component-handle[aria-pressed="true"] { fill: color-mix(in srgb, var(--action) 5%, transparent); stroke: var(--action); }
-.component-handle:focus-visible { stroke: var(--action); outline: 2px solid var(--action); outline-offset: 3px; }
+.component-outline { fill: none; stroke: transparent; stroke-width: 1.5; pointer-events: none; }
+.component-handle:hover + .component-outline { stroke: color-mix(in srgb, var(--action) 45%, transparent); }
+.component-handle[aria-pressed="true"] + .component-outline { fill: color-mix(in srgb, var(--action) 5%, transparent); stroke: var(--action); }
+.component-handle:focus { outline: none; }
+.component-handle:focus-visible + .component-outline { stroke: var(--action); stroke-width: 2.5; }
 
 /*
  * Pins: an invisible hit circle, and a dot drawn after it. An open pin shows a ring, which a connection replaces with
  * a small dot in its wire's tone. Blue appears on hover, focus, and while wiring.
  */
 /* The hit circle stays painted, though transparent, so WebDriver and assistive tools treat the pin as visible. */
-.editor-pin { fill: transparent; stroke: none; cursor: crosshair; }
+.editor-pin { fill: transparent; stroke: transparent; stroke-width: 4; cursor: crosshair; }
 .pin-dot { r: 3.5px; fill: var(--surface); stroke: var(--faint); stroke-width: 1.4; pointer-events: none; }
 .pin-dot[data-connected] { r: 2.4px; fill: var(--signal, var(--ink)); stroke: none; }
 .editor-pin:hover + .pin-dot, .editor-pin:focus-visible + .pin-dot { r: 5.5px; fill: var(--action-tint); stroke: var(--action); stroke-width: 1.75; }
 .editor-pin[aria-pressed="true"] + .pin-dot { r: 5.5px; fill: var(--action); stroke: var(--action); }
-.editor-pin:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
+.editor-pin:focus { outline: none; }
 
 /* Wires: thin solid for 0, heavy for 1, dashed for X. Buses are heavier still. Tone is only a second cue. */
 .wire-line { fill: none; stroke: var(--signal, var(--ink)); stroke-width: 1.4; stroke-linejoin: round; pointer-events: none; }
@@ -85,14 +98,17 @@
 
 /* The input's box is its switch. Hover and focus outline it in blue without changing what its fill says. */
 .input-switch { cursor: pointer; }
+#circuit .input-switch .switch-track { stroke-width: 2; }
 .input-switch:hover .switch-track { stroke: var(--action); }
-.input-switch:focus-visible { outline: none; }
-.input-switch:focus-visible .switch-track { outline: 2px solid var(--action); outline-offset: 2px; }
+#circuit .input-switch:hover .switch-track { stroke: var(--action); }
+#circuit .input-switch[data-level="0"]:hover .switch-track { fill: var(--action-tint); }
+.input-switch:focus { outline: none; }
+.input-switch:focus-visible .switch-track { outline: 2px solid var(--action); outline-offset: 3px; }
 
 /* Wiring: dots for the pending wire (dashes mean X), rings for valid targets, dimmed pins that would be rejected. */
 .pending-wire { fill: none; stroke: var(--action); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: .1 5; }
 #circuit[data-wiring], #circuit[data-wiring] .component-handle { cursor: crosshair; }
-#circuit[data-wiring] .pin-dot[data-target="compatible"] { r: 6px; fill: var(--action-tint); stroke: var(--action); stroke-width: 2; }
+#circuit[data-wiring] .pin-dot[data-target="compatible"] { r: 5px; fill: var(--action-tint); stroke: var(--action); stroke-width: 1.75; }
 #circuit[data-wiring] .pin-dot[data-target="blocked"] { opacity: .28; }
 #circuit[data-wiring] .pin-dot[data-target="blocked"][data-snapped] { opacity: 1; r: 5.5px; fill: var(--surface); stroke: var(--ink); stroke-dasharray: 2 2; }
 #circuit[data-wiring] .pin-dot:is([data-anchor], [data-target="compatible"][data-snapped]) { r: 6px; fill: var(--action); stroke: var(--action); }

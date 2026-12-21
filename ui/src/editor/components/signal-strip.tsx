@@ -46,7 +46,7 @@ export function LiveInput({ id, width, value }: { id: string; width: number; val
       <button ref={button} type="button" disabled={unavailable}
         aria-label={bus ? `Edit ${id}, ${width} bits, ${value}` : `Toggle input ${id}`}
         aria-pressed={bus || unavailable ? undefined : value === "X" ? "mixed" : value === "1"}
-        className="flex min-w-0 items-center gap-2 rounded-md px-2 py-1 enabled:hover:bg-background touch-target"
+        className="flex min-w-0 items-center gap-2 rounded-md border border-border-strong bg-chrome px-2 py-1 enabled:hover:border-action enabled:hover:bg-action-tint touch-target"
         onClick={() => bus ? setEditing(true) : void model.toggleInput(id)}>
         <span className="truncate" title={id}>{id}</span>
         {bus && <small className="shrink-0">{width} bits</small>}

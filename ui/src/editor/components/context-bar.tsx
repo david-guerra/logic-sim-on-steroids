@@ -182,7 +182,8 @@ function AttachBar() {
           {savedPins.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
         </select>
       )}
-      <Dismiss label="Cancel wire" onClick={() => model.backOut()} />
+      <span className="text-xs text-muted-foreground">Choose a part to end this wire.</span>
+      <Button variant="ghost" className="touch-target text-xs" aria-label="Cancel wire" onClick={() => model.backOut()}>Cancel wire</Button>
     </>
   );
 }
@@ -200,15 +201,23 @@ export function ContextBar({ menu, keyboardPlacement, onChoose, onCloseMenu }: {
   const placing = useEditor((state) => state.interaction.kind === "placing");
   const pasting = useEditor((state) => state.interaction.kind === "pasting");
   const attaching = useEditor((state) => state.interaction.kind === "attaching");
+  const wiring = useEditor((state) => state.interaction.kind === "wiring" ? `${state.interaction.anchor.component}.${state.interaction.anchor.pin}` : undefined);
+  const direction = useEditor((state) => state.interaction.kind === "wiring" ? state.interaction.direction : undefined);
+  const { model } = useEditorView();
   const selected = useEditor((state) => state.interaction.kind === "idle" && state.selection !== undefined);
-  const content = menu ? "menu" : placing ? "placing" : pasting ? "pasting" : attaching ? "attaching" : selected ? "selection" : undefined;
+  const content = menu ? "menu" : placing ? "placing" : pasting ? "pasting" : attaching ? "attaching" : wiring ? "wiring" : selected ? "selection" : undefined;
   return (
     <div id="context-bar" hidden={!content} data-content={content}
-      className="absolute bottom-[94px] left-1/2 z-20 flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-[13px] border bg-background px-[7px] py-1.5 shadow-float max-sm:bottom-[84px]">
+      className="absolute bottom-[94px] left-1/2 z-20 flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1.5 rounded-[13px] border bg-background px-[7px] py-1.5 shadow-float max-sm:bottom-[84px] max-h-[calc(100%-160px)] group-data-[stacked-controls]/canvas:max-h-[calc(100%-220px)] overflow-y-auto">
       {content === "menu" && <MenuChoices menu={menu!} onChoose={onChoose} onClose={onCloseMenu} />}
       {content === "placing" && <PlacementBar keyboard={keyboardPlacement} />}
       {content === "pasting" && <PasteBar />}
       {content === "attaching" && <AttachBar />}
+      {content === "wiring" && <>
+        <strong className="max-w-full px-1 text-xs [overflow-wrap:anywhere]">Connect {wiring}</strong>
+        <span className="text-xs text-muted-foreground">Choose a matching {direction === "output" ? "input" : "output"} pin, or empty canvas to add a part.</span>
+        <Button variant="ghost" className="touch-target text-xs" aria-label="Cancel wire" onClick={() => model.backOut()}>Cancel wire</Button>
+      </>}
       {content === "selection" && <SelectionActions />}
     </div>
   );
