@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createEngineCore, createLocalEngine } from "../engine/engine-core";
 import type { CircuitEngine } from "../engine/circuit-engine";
 import type { AuthoringCircuit, Circuit, Kind, Wire } from "../../../../engine/types";
-import { canResetSimulation, createEditorModel, GRID_STEP, statusText, type EditorModel } from "./editor-model";
+import { canResetSimulation, createEditorModel, followsParentInputs, GRID_STEP, statusText, type EditorModel } from "./editor-model";
+import { extractCircuit } from "./extract-circuit";
 import { componentsInBox } from "./layout";
 import type { Definitions } from "./subcircuit-pins";
 
@@ -723,6 +724,86 @@ test.each(["layout", "logic", "invalid"])("returning through a placement applies
   expect(model.getState().draft.positions.get("placement")).toEqual({ x: 460, y: 120 });
 });
 
+test("a placement receives its parent's settled buses and unknowns, even when reusing a child draft", async () => {
+  const pass: AuthoringCircuit = {
+    components: [
+      { id: "data", type: "INPUT", width: 4, initial: "0000" },
+      { id: "spare", type: "INPUT", width: 4, initial: "1111" },
+      { id: "enable", type: "INPUT", initial: 1 },
+      { id: "copy", type: "OUTPUT", width: 4 },
+    ],
+    wires: [link("data", "out", "copy", "in")],
+  };
+  const parent: AuthoringCircuit = {
+    components: [
+      { id: "source", type: "INPUT", width: 4, initial: "0000" },
+      { id: "first", type: "SUBCIRCUIT", circuitId: "child" },
+      { id: "second", type: "SUBCIRCUIT", circuitId: "child" },
+      { id: "result", type: "OUTPUT", width: 4 },
+    ],
+    wires: [link("source", "out", "first", "data"), link("first", "copy", "second", "data"),
+      link("second", "copy", "result", "in")],
+  };
+  const sheet = (netlist: AuthoringCircuit) => ({
+    netlist, positions: new Map(netlist.components.map(({ id }, index) => [id, { x: 80 + 240 * index, y: 120 }])),
+  });
+  const definitions = resolvedChild(pass);
+  const saved = sheet(pass);
+  await model.openDraft(sheet(parent), { definitions, rootId: "parent" });
+  await model.setInputValue("source", "10X1");
+  await model.openSubcircuit("second", saved, { definitions: {}, rootId: "child" });
+  const values = () => ["data", "copy", "spare", "enable"].map((id) => model.signalOf(id));
+  expect(values()).toEqual(["10X1", "10X1", "XXXX", "X"]);
+  await model.setInputBit("data", 1, "1");
+  await model.toggleInput("enable");
+  expect(values()).toEqual(["1011", "1011", "XXXX", 1]);
+  await model.resetSimulation();
+  expect(values()).toEqual(["10X1", "10X1", "XXXX", "X"]);
+  expect(model.getState()).toMatchObject({ draft: saved, canUndo: false });
+
+  model.nudgeComponent("copy", { x: 1, y: 0 });
+  await model.setInputValue("data", "1111");
+  const edited = await model.captureDraft();
+  await model.returnToParent(async () => definitions);
+  expect(model.signalOf("result")).toBe("10X1");
+  await model.setInputValue("source", "0010");
+  await model.reopenDraft(edited, async () => ({}), "child", "first");
+  expect(model.getState().draft).toEqual(edited.draft);
+  expect(values()).toEqual(["0010", "0010", "XXXX", "X"]);
+});
+
+test("inputs renamed or resized since opening have no parent value, and the rest still follow the parent", async () => {
+  const pins: AuthoringCircuit = {
+    components: [{ id: "in", type: "INPUT", initial: 0 }, { id: "enable", type: "INPUT", initial: 0 }, { id: "out", type: "OUTPUT" }],
+    wires: [link("in", "out", "out", "in")],
+  };
+  await openLinkedParent(resolvedChild(pins));
+  expect(followsParentInputs(model.getState())).toBeUndefined();
+  await model.toggleInput("live");
+  const positions = new Map(pins.components.map(({ id }, index) => [id, { x: 100 + 120 * index, y: 120 }]));
+  await model.openSubcircuit("placement", { netlist: pins, positions }, { definitions: {}, rootId: "child" });
+  const follows = () => followsParentInputs(model.getState());
+  expect(follows()).toBe(true);
+
+  await model.setWidth("enable", 4);
+  expect(follows(), "a resized input is no longer compared").toBe(true);
+  await model.toggleInput("in");
+  expect(follows()).toBe(false);
+  await model.resetSimulation();
+  expect([model.signalOf("in"), model.signalOf("enable"), follows()]).toEqual([1, "0000", true]);
+
+  model.startRename("in");
+  model.editName("renamed");
+  await model.commitRename();
+  expect(follows(), "nothing left comes from the parent").toBeUndefined();
+  await model.resetSimulation();
+  expect(model.signalOf("renamed")).toBe(0);
+
+  await model.returnToParent(async () => resolvedChild(pins));
+  expect(follows()).toBeUndefined();
+  expect([model.signalOf("live"), model.signalOf("result")]).toEqual([1, 1]);
+});
+
 test.each([true, false])("replacing an opened subcircuit with keepParents %s decides whether Back returns to the parent", async (keepParents) => {
   await openLinkedParent();
   await model.toggleInput("live");
@@ -741,7 +822,7 @@ test.each([true, false])("replacing an opened subcircuit with keepParents %s dec
   await model.openDraft(saved, context, keepParents);
   expect(model.getState()).toMatchObject({ rootId: "child", canUndo: false, canRedo: false });
   expect(model.getState().draft).toBe(saved);
-  expect(model.signalOf("out"), "the saved revision starts a fresh run").not.toBe(1);
+  expect(model.signalOf("out"), "only an open placement takes its input from the parent").toBe(keepParents ? 1 : "X");
 
   await model.returnToParent(async () => resolvedChild(), "parent");
   if (!keepParents) {
@@ -957,6 +1038,42 @@ test("an unresolved saved draft stays visible and refresh resumes after the defi
   expect(model.signalOf("result")).toBe("X");
   await model.refreshSubcircuits(async () => resolvedChild());
   expect(model.signalOf("result")).toBe(1);
+});
+
+test("a circuit made from a selection replaces it in one step that undo and redo reverse", async () => {
+  await buildHalfAdder();
+  await model.toggleInput("A");
+  const { draft, definitions } = model.getState();
+  const extraction = extractCircuit(draft, definitions, ["xor", "and"]);
+  if (typeof extraction === "string") throw new Error(extraction);
+  const { circuit, placement, linkedTo } = extraction;
+  await model.linkPlacement(placement, () => linkedTo("child"), resolvedChild(circuit.netlist));
+
+  const made = model.getState().draft;
+  expect(made.netlist.components.map(({ id }) => id).sort()).toEqual(["A", "B", "Carry", placement, "Sum"].sort());
+  expect(model.getState()).toMatchObject({
+    selection: { kind: "component", id: placement }, focus: { target: { kind: "component", id: placement } },
+  });
+  expect(outputs(), "the inputs keep their live values").toEqual([1, 0]);
+  await model.undo();
+  expect(model.getState().draft).toBe(draft);
+  expect(outputs()).toEqual([1, 0]);
+  await model.redo();
+  expect(model.getState().draft).toBe(made);
+  await model.toggleInput("B");
+  expect(outputs()).toEqual([0, 1]);
+});
+
+test("refresh forgets an undone placement after another edit replaces its redo", async () => {
+  model.openPicker({ x: 200, y: 120 });
+  await model.placeSubcircuit("child", resolvedChild());
+  await model.commitRename();
+  await model.undo();
+  await place("INPUT", "source", 120, 120);
+  expect(model.getState().canRedo).toBe(false);
+  await model.refreshSubcircuits(async () => ({}));
+  expect(model.getState().definitions).not.toHaveProperty("child");
+  expect(model.signalOf("source")).toBe(0);
 });
 
 test("removing a malformed linked definition resumes the rest of the draft", async () => {
