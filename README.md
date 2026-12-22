@@ -96,6 +96,10 @@ Select a subcircuit placement and choose **Open saved circuit** or press **O**. 
 
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
 
+### Run the crossroads
+
+The [crossroads example](examples/crossroads/) draws two crossing streets with output lamps. The traffic lights take turns, a car crosses in each turn, and a 3-bit countdown shows the time left. Copy its six files into your circuit workspace, open **Crossroads**, and select **Play**. The lights, the streets, the countdown, and the logic for the next tick are linked subcircuits.
+
 ### Run the saved 4-bit CPU
 
 The [CPU example workspace](examples/4-bit-cpu/) contains the CPU, its wired program, and the linked ALU, adders, and selectors. From the repository root, build the local package and copy the saved circuits into a workspace you can edit.
