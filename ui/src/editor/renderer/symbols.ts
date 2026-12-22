@@ -2,6 +2,7 @@ import type { AuthoringComponent, BusComponent, Component, SubcircuitPlacement }
 import type { CircuitDefinition } from "../../../../server/src/companion-protocol";
 import { PORT_OUT } from "../../circuit-pins";
 import { svg } from "../../circuit-svg";
+import { labelOffset } from "../model/layout";
 import { SUBCIRCUIT_WIDTH, type PinDescriptor } from "../model/subcircuit-pins";
 
 /**
@@ -36,7 +37,7 @@ const GATES: Record<Gate, { body: string; extra?: string; bubble?: number; leadE
 };
 
 const lead = (x1: number, x2: number, y: number, extra = "", pin = "") => svg("path", { class: `marks fixed-lead${extra}`, "data-lead": pin, d: `M ${x1},${y} H ${x2}` });
-const idLabel = (x: number, y: number) => svg("text", { class: "id-label", x, y, "text-anchor": "middle" });
+const idLabel = (type: AuthoringComponent["type"]) => svg("text", { class: "id-label", ...labelOffset(type), "text-anchor": "middle" });
 
 function start(kind: string) {
   const group = svg("g", { class: `symbol symbol-${kind}` });
@@ -62,14 +63,14 @@ function drawGate(type: Gate, pins: PinDescriptor[]): DrawnSymbol {
   }
   // Labels read type, then ID, then value, as screen readers and the tests met them before.
   const value = svg("text", { class: "node-value value-tag", x: 98, y: -5, "text-anchor": "middle" });
-  group.append(svg("text", { class: "kind-label", x: gate.label, y: 3.5, "text-anchor": "middle" }, type), idLabel(CENTER, -27), value);
+  group.append(svg("text", { class: "kind-label", x: gate.label, y: 3.5, "text-anchor": "middle" }, type), idLabel(type), value);
   return { group, value, bottom: PRIMITIVE_BOTTOM };
 }
 
 function drawFlipFlop(): DrawnSymbol {
   const group = start("dff");
   group.append(
-    idLabel(CENTER, -30),
+    idLabel("DFF"),
     svg("rect", { class: "body", x: 24, y: -22, width: 60, height: 44, rx: 5 }),
     lead(0, 24, -9, "", "d"), lead(0, 24, 9, "", "clk"), lead(84, PORT_OUT, 0, "", "q"),
     svg("text", { class: "pin-label", x: 29, y: -5.5 }, "D"),
@@ -95,7 +96,7 @@ function drawTerminal(type: "INPUT" | "OUTPUT" | "CLOCK", width = 1): DrawnSymbo
     value.setAttribute("x", "64");
     terminal.insertBefore(svg("path", { class: "clock-wave", d: "M 35,5 H 39 V -5 H 45 V 5 H 49" }), value);
   }
-  group.append(idLabel(CENTER, -23), terminal, output ? lead(0, left, 0, "", "in") : lead(left + size, PORT_OUT, 0, "", "out"));
+  group.append(idLabel(type), terminal, output ? lead(0, left, 0, "", "in") : lead(left + size, PORT_OUT, 0, "", "out"));
   return { group, value, face: terminal, bottom: bus ? 15 : PRIMITIVE_BOTTOM };
 }
 
@@ -103,7 +104,7 @@ function drawZero(): DrawnSymbol {
   const group = start("terminal");
   const value = svg("text", { class: "node-value", x: CENTER, y: 5, "text-anchor": "middle" });
   const terminal = face(svg("circle", { class: "body io-box", cx: CENTER, cy: 0, r: 13 }), value);
-  group.append(idLabel(CENTER, -22), terminal, lead(CENTER + 13, PORT_OUT, 0, "", "out"));
+  group.append(idLabel("LOW"), terminal, lead(CENTER + 13, PORT_OUT, 0, "", "out"));
   return { group, value, face: terminal, bottom: 15 };
 }
 
@@ -119,7 +120,7 @@ function drawBusTap(part: BusComponent, pins: PinDescriptor[]): DrawnSymbol {
   // Draw the split, then mirror the x positions for a join.
   const x = (value: number) => (split ? value : PORT_OUT - value);
   const trunk = 44;
-  group.append(idLabel(CENTER, -12));
+  group.append(idLabel(part.type));
   group.append(svg("path", { class: "marks bus-trunk", d: `M ${x(0)},0 H ${x(trunk)} V ${Math.max(0, last - 7)}` }));
   for (const { bit, y } of rows) {
     const d = y === 0 ? `M ${x(trunk)},0 H ${x(PORT_OUT)}` : `M ${x(trunk)},${y - 7} L ${x(trunk + 7)},${y} H ${x(PORT_OUT)}`;
@@ -139,7 +140,7 @@ function drawSubcircuit(part: SubcircuitPlacement, definition: CircuitDefinition
   const last = Math.max(0, ...pins.map(({ offset }) => offset.y));
   const group = start("subcircuit");
   group.append(
-    idLabel(center, -33),
+    idLabel("SUBCIRCUIT"),
     svg("rect", { class: "body", x: 10, y: -26, width: SUBCIRCUIT_WIDTH - 20, height: last + 40, rx: 6 }),
     svg("text", { class: "kind-label circuit-name", x: center, y: -10, "text-anchor": "middle" }, shortName(name, 26)),
   );

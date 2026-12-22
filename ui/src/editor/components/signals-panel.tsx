@@ -82,10 +82,9 @@ function LiveSignals({ unavailable }: { unavailable: boolean }) {
         </dl>
       </section>
     )}
-    <p className="px-3.5 py-3 text-xs text-muted-foreground">
+    <p className="px-3.5 py-3 text-xs text-muted-foreground empty:hidden">
       {!inputs.length && !outputs.length ? "Add an input or output to see its live value here."
-        : netlist === active.exampleNetlist && !unavailable ? "Turn on A and B. Watch Sum and Carry."
-        : "Values update as inputs change and clocks step. Select a part or wire to inspect it."}
+        : netlist === active.exampleNetlist && !unavailable && "Turn on A and B. Watch Sum and Carry."}
     </p>
   </>);
 }

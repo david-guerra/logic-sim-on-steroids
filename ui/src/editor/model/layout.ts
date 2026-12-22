@@ -20,6 +20,12 @@ export function bodyCenterX(type: AuthoringComponent["type"]) {
   return type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH / 2 : 54;
 }
 
+/** The middle of a component's ID label, on its baseline, from the component's position. */
+export function labelOffset(type: AuthoringComponent["type"]): Point {
+  const y = { INPUT: -23, OUTPUT: -23, CLOCK: -23, LOW: -22, DFF: -30, SPLIT: -12, JOIN: -12, SUBCIRCUIT: -33 } as Partial<Record<typeof type, number>>;
+  return { x: bodyCenterX(type), y: y[type] ?? -27 };
+}
+
 /** The top edge of a component's drag handle, which also covers its ID label. */
 export const HANDLE_TOP = -43;
 

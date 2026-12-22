@@ -17,6 +17,8 @@
 #circuit .marks.bus-trunk { stroke-width: 4; stroke-linecap: butt; }
 #circuit .id-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
 #circuit .symbol-gate .id-label, #circuit .symbol-subcircuit .id-label { fill: var(--muted); font-size: 11px; font-weight: 500; }
+/* The name field takes the label's place. */
+#circuit [data-renaming] .id-label { visibility: hidden; }
 #circuit .kind-label { fill: var(--ink); font-size: 11px; font-weight: 650; pointer-events: none; }
 #circuit .circuit-name { font-size: 11px; font-weight: 600; }
 #circuit .pin-label { fill: var(--muted); font-size: 9px; font-weight: 600; }

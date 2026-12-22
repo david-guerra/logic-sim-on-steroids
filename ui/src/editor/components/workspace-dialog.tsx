@@ -282,10 +282,10 @@ export function WorkspaceDialog({ children }: { children(actions: {
         discard: () => askToDiscard(workspace.activeKey), busy })}
       <dialog ref={newDialog} id="new-circuit-dialog" aria-labelledby="new-circuit-title"
         className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border bg-background p-5 text-foreground shadow-float backdrop:bg-black/40">
-        <h2 id="new-circuit-title" className="font-semibold">Keep your untitled draft?</h2>
-        <p className="my-3">There is already an untitled draft with unsaved changes. New circuit replaces only that draft.</p>
+        <h2 id="new-circuit-title" className="font-semibold">Replace your untitled circuit?</h2>
+        <p className="my-3">It has changes you haven’t saved. Your other circuits stay as they are.</p>
         <div className="flex flex-wrap gap-2 [&_button]:min-h-11">
-          <Button autoFocus variant="outline" onClick={() => newDialog.current?.close()}>Keep draft</Button>
+          <Button autoFocus variant="outline" onClick={() => newDialog.current?.close()}>Cancel</Button>
           <Button onClick={() => {
             newDialog.current?.close();
             void perform(async () => {
@@ -293,11 +293,11 @@ export function WorkspaceDialog({ children }: { children(actions: {
               show("save", { load: false });
               if (companion) setCircuits(await companion.list());
             }, "Opening untitled draft…");
-          }}>Save untitled draft</Button>
+          }}>Save first</Button>
           <Button variant="outline" onClick={() => {
             newDialog.current?.close();
             void perform(async () => { await workspace.startNewDraft(true); }, "Opening new circuit…");
-          }}>Discard untitled and create new</Button>
+          }}>Replace</Button>
         </div>
       </dialog>
       <dialog ref={discardDialog} id="discard-dialog" aria-labelledby="discard-title"

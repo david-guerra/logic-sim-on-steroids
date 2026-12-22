@@ -73,7 +73,7 @@ function Wave({ values, slots, cursor }: { values: string[]; slots: number; curs
   });
   return (
     <svg viewBox={`0 0 ${PLOT} 28`} className="wave" aria-hidden="true">
-      <rect className="wave-cursor" x={cursor * column} y="0" width={column} height="28" />
+      {slots > 1 && <rect className="wave-cursor" x={cursor * column} y="0" width={column} height="28" />}
       <path className="wave-line" d={line} />
       {marks}
     </svg>
@@ -197,7 +197,7 @@ export function HistoryTab({ selected }: { selected?: SignalRef }) {
             style={{ gridTemplateColumns: `repeat(${slots}, minmax(0, 1fr))` }}>
             {shown.map((at) => (
               <span key={at.seq} className={at === reading ? "text-center font-semibold text-foreground" : "text-center"}>
-                {at.kind === "clock" ? at.step : at.kind === "start" ? "S" : clocked ? "·" : at.seq}
+                {at.kind === "clock" ? at.step : at.kind === "start" ? (slots > 1 ? "S" : "Start") : clocked ? "·" : at.seq}
               </span>
             ))}
         </div>

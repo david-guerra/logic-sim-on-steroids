@@ -12,7 +12,7 @@ const shortcuts: [string, ReactNode][] = [
   ["Select on touch", "Hold, then drag a box"],
   ["Select all", keys(MOD_KEY, "A")],
   ["Move the selection", <>{keys("Arrows")} · <Kbd>Shift</Kbd> for larger steps</>],
-  ["Copy, cut, paste", <>{keys(MOD_KEY)} <Kbd>C</Kbd> <Kbd>X</Kbd> <Kbd>V</Kbd></>],
+  ["Copy, cut, paste", <>{keys(MOD_KEY, "C")} · {keys(MOD_KEY, "X")} · {keys(MOD_KEY, "V")}</>],
   ["Duplicate", keys(MOD_KEY, "D")],
   ["Place another", <><Kbd>Shift</Kbd>-click while placing</>],
   ["Place what waits in view", keys("Enter")],

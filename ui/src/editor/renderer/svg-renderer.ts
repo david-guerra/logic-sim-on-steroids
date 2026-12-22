@@ -501,7 +501,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     const anchor = interaction.kind === "wiring" ? pinKey(interaction.anchor) : undefined;
     const selectedIds = new Set(selectedComponents(selection));
     const selectedWire = selection?.kind === "wire" ? wireKey(selection.wire) : undefined;
-    for (const { part, handle, pins } of parts) {
+    const renamed = interaction.kind === "renaming" ? interaction.id : undefined;
+    for (const { part, group, handle, pins } of parts) {
+      group.toggleAttribute("data-renaming", part.id === renamed);
       handle.setAttribute("aria-pressed", String(selectedIds.has(part.id)));
       for (const { descriptor: { id: pin }, port } of pins) port.setAttribute("aria-pressed", String(pinKey({ component: part.id, pin }) === anchor));
     }

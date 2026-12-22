@@ -1,29 +1,28 @@
 import { useLayoutEffect, useRef } from "react";
 import { Input } from "@/components/ui/input";
-import { HANDLE_TOP } from "../model/layout";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
 /** The longest component ID the engine accepts. */
 const MAX_ID_LENGTH = 32;
 
-/** Edits a component's ID on the canvas, over the component's label. */
+/** Edits a component's ID on the canvas, in place of the component's label. */
 export function RenameField() {
   const { model } = useEditorView();
   const renaming = useEditor((state) => (state.interaction.kind === "renaming" ? state.interaction : undefined));
   const form = useRef<HTMLFormElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
-  useOverlayPosition(form, renaming && (({ width }, project) => {
-    const { x, y } = project({ x: renaming.origin.x + renaming.centerX, y: renaming.origin.y + HANDLE_TOP });
-    return { x: x - width / 2, y: y - 3 };
+  useOverlayPosition(form, renaming && (({ width, height }, project) => {
+    const { x, y } = project(renaming.label);
+    return { x: x - width / 2, y: y + 3 - height };
   }));
   // Opening the field, or a rejected ID, selects the text so typing replaces it.
   useLayoutEffect(() => {
     if (!renaming) return;
     input.current?.focus();
     input.current?.select();
-  }, [renaming?.id, renaming?.origin, renaming?.rejections]);
+  }, [renaming?.id, renaming?.label, renaming?.rejections]);
 
   return (
     <form

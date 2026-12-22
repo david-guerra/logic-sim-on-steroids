@@ -482,6 +482,99 @@ test("Firefox keeps the picker and its placement in view near the sheet origin",
   assert.ok(distance(marker, await centerOf(await find('[data-component="A"] .component-handle'))) < 3);
 });
 
+test("Firefox shows every built-in part in the picker where the canvas has room, and keeps it inside a short one", { timeout: 45_000 }, async (t) => {
+  const { driver, find, type } = await openEditor(t);
+  const openPicker = async (height, fraction) => {
+    await driver.manage().window().setRect({ width: 1240, height });
+    await settle();
+    const area = await (await find("#canvas-scroll")).getRect();
+    await driver.actions().move({ x: Math.round(area.x + area.width / 5), y: Math.round(area.y + area.height * fraction) }).contextClick().perform();
+    const picker = await find("#component-picker");
+    await driver.wait(until.elementIsVisible(picker), 3000);
+    const { y, height: tall } = await picker.getRect();
+    assert.ok(y >= area.y && y + tall <= area.y + area.height, `the picker stays inside the canvas, opened ${fraction} down ${height} px`);
+    const inView = await driver.executeScript(`
+      const { top, bottom } = arguments[0].getBoundingClientRect();
+      return [...arguments[0].querySelectorAll("[data-place]")].map((part) => {
+        const rect = part.getBoundingClientRect();
+        return rect.top >= top && rect.bottom <= bottom;
+      });
+    `, picker);
+    return { picker, inView };
+  };
+  for (const fraction of [0.15, 0.5, 0.75]) {
+    const { inView } = await openPicker(900, fraction);
+    assert.equal(inView.length, 15);
+    assert.ok(inView.every(Boolean), `every part shows without scrolling, opened ${fraction} down the canvas`);
+    await type(Key.ESCAPE);
+  }
+  const { picker, inView } = await openPicker(420, 0.5);
+  assert.equal(inView.at(-1), false, "a short canvas has no room for all");
+  await driver.executeScript("arguments[0].scrollTop = arguments[0].scrollHeight", picker);
+  await expectReachable(driver, ['#component-picker [data-place="LOW"]']);
+});
+
+test("Firefox edits a name in place of its label, clear of the part, at any zoom", { timeout: 90_000 }, async (t) => {
+  const child = smallCircuit("child");
+  const kinds = ["INPUT", "OUTPUT", "CLOCK", "LOW", "AND", "OR", "NOT", "NAND", "NOR", "XOR", "DFF", "SPLIT", "JOIN", "BUS", "SUBCIRCUIT"];
+  const buses = { SPLIT: { width: 4 }, JOIN: { width: 4 }, BUS: { type: "INPUT", width: 4, initial: "0000" }, INPUT: { initial: 0 },
+    SUBCIRCUIT: { circuitId: child.id } };
+  const sheet = {
+    version: 3, id: randomUUID(), revision: randomUUID(),
+    netlist: { components: kinds.map((kind) => ({ id: `my_${kind}`, type: kind, ...buses[kind] })), wires: [] },
+    positions: Object.fromEntries(kinds.map((kind, index) => [`my_${kind}`, { x: 200 + index % 5 * 220, y: 200 + Math.floor(index / 5) * 180 }])),
+  };
+  const { driver, find, click, type, reopen } = await openSharedEditor(t, await writeDenseWorkspace(t, { child, sheet }), { library: false });
+  await reopen(sheet.id);
+  const field = await find("#component-id");
+  const measure = (id) => driver.executeScript(`
+    const group = document.querySelector('[data-component="' + arguments[0] + '"]');
+    const rect = (element) => (({ left, right, top, bottom }) => ({ left, right, top, bottom }))(element.getBoundingClientRect());
+    const label = group.querySelector(".id-label");
+    return { label: rect(label), shown: getComputedStyle(label).visibility === "visible", name: label.textContent,
+      body: rect(group.querySelector(".body, .bus-trunk")), field: rect(document.getElementById("component-id")) };
+  `, id);
+  const zoom = async () => parseInt(await (await find('[aria-label="Reset zoom to 100%"]')).getText());
+  const zoomTo = async (level) => {
+    for (let step = 0; step < 30 && Math.sign(level - await zoom()); step++) {
+      const before = await zoom();
+      await click(`[aria-label="Zoom ${level > before ? "in" : "out"}"]`);
+      if (Math.sign(level - await zoom()) !== Math.sign(level - before)) break;
+    }
+  };
+  const problems = [];
+  for (const level of [50, 100, 250]) {
+    await zoomTo(level);
+    for (const kind of kinds) {
+      const id = `my_${kind}`;
+      await driver.executeScript(`
+        const handle = document.querySelector('[data-component="' + arguments[0] + '"] .component-handle');
+        handle.scrollIntoView({ block: "center", inline: "center" });
+        handle.focus({ preventScroll: true });
+      `, id);
+      await type(Key.ENTER, Key.F2);
+      await driver.wait(until.elementIsVisible(field), 3000, `${id} can be renamed`);
+      const { label, shown, body, field: box } = await measure(id);
+      const at = `${kind} at ${await zoom()}%`;
+      if (shown) problems.push(`${at}: the label shows through`);
+      if (Math.abs((label.left + label.right - box.left - box.right) / 2) > 2) problems.push(`${at}: the field is not centred on the label`);
+      const middle = (label.top + label.bottom) / 2;
+      if (middle < box.top || middle > box.bottom) problems.push(`${at}: the field is off the label`);
+      if (box.bottom > body.top + 1) problems.push(`${at}: the field covers ${box.bottom - body.top} px of the part`);
+      await type(Key.ESCAPE);
+      await driver.wait(until.elementIsNotVisible(field), 3000);
+      if (!(await measure(id)).shown) problems.push(`${at}: the label stays away after Esc`);
+    }
+  }
+  assert.deepEqual(problems, []);
+  await type(Key.F2);
+  await driver.wait(until.elementIsVisible(field), 3000);
+  await type("renamed", Key.ENTER);
+  await driver.wait(until.elementLocated(By.css('[data-component="renamed"]')), 3000);
+  const { shown, name } = await measure("renamed");
+  assert.deepEqual({ shown, name }, { shown: true, name: "renamed" }, "the label is back with the new name after Enter");
+});
+
 test("Firefox pans over pins and edits a zoomed circuit without changing other positions", async (t) => {
   const { driver, find, click, type, place, pinCenter, distance, centerOf, drawWire, save, reopen, value } =
     await openSharedEditor(t);
@@ -606,7 +699,7 @@ test("Firefox runs and edits the half-adder example", { timeout: 45_000 }, async
   assert.deepEqual(await driver.executeScript(`
     return [...document.querySelectorAll('#signal-outputs .signal-unknown')].map(bit => bit.textContent);
   `), ["X"]);
-  assert.doesNotMatch(await (await find("#signals")).getText(), /Turn on A and B/);
+  assert.doesNotMatch(await (await find("#signals")).getText(), /Turn on A and B|Values update/);
   assert.equal(await warnsBeforeLeaving(), true, "editing a circuit marks the example draft dirty");
   const modifier = process.platform === "darwin" ? Key.COMMAND : Key.CONTROL;
   await chord("z", modifier);
@@ -4519,6 +4612,9 @@ test("Firefox lists the editing shortcuts in a dialog", { timeout: 45_000 }, asy
   assert.match(await dialog.getText(), /Ignore alignment guides[\s\S]*Alt[\s\S]*drag/);
   assert.match(await dialog.getText(), /Start a branch[\s\S]*Drag from a wire/);
   assert.match(await dialog.getText(), /Reconnect a wire/);
+  const modifier = process.platform === "darwin" ? "⌘" : "Ctrl";
+  assert.deepEqual((await dialog.getText()).match(/Copy, cut, paste([\s\S]*?)Duplicate/)[1].match(/[⌘\w]+/g),
+    ["C", "X", "V"].flatMap((key) => [modifier, key]), "each key comes with its modifier");
   assert.match(await dialog.getText(), /Add a part on a wire's end[\s\S]*Release the wire on empty canvas/);
   await click('#shortcuts [aria-label="Close"]');
   await driver.wait(async () => !await dialog.isDisplayed(), 2000, "Close closes the dialog");
@@ -5034,6 +5130,29 @@ test("Firefox explains a half-adder output and follows an unknown wire to its op
   await driver.wait(async () => await opacity("Sum", "in") === 1, 2000, "leaving Live clears the trace");
 });
 
+test("Firefox marks a reading in the history only among others, and hints only at an empty or example circuit", { timeout: 45_000 }, async (t) => {
+  const { driver, find, findAll, click, place } = await openEditor(t);
+  await showSignals(driver);
+  const panel = await find("#signals");
+  assert.match(await panel.getText(), /Add an input or output to see its live value here\./);
+  await place("INPUT", "data", 140, 150);
+  await place("CLOCK", "pulse", 140, 300);
+  await driver.wait(async () => !/Add an input/.test(await panel.getText()), 3000);
+  assert.doesNotMatch(await panel.getText(), /Values update|Select a part/);
+  await click("#signals-tab-history");
+  await driver.wait(until.elementLocated(By.css("#signal-history .wave")), 3000);
+  const axis = () => driver.executeScript(`
+    return [...document.querySelectorAll("#signals span")].filter((label) => label.childElementCount === 0).map((label) => label.textContent.trim());
+  `);
+  assert.ok((await axis()).includes("Start"), "the only reading is written out");
+  assert.equal((await findAll("#signal-history .wave")).length, 1);
+  assert.equal((await findAll("#signal-history .wave-cursor")).length, 0, "nothing marks the only reading");
+  await click("#step-clock");
+  await driver.wait(until.elementLocated(By.css("#signal-history .wave-cursor")), 3000, "the reading shown is marked among several");
+  const [cursor, wave] = await Promise.all([".wave-cursor", ".wave"].map(async (part) => (await find(`#signal-history ${part}`)).getRect()));
+  assert.ok(cursor.width <= wave.width / 2 + 1, "the marker is one reading wide");
+});
+
 test("Firefox watches a register, reviews a settled reading and plays from the live clock", { timeout: 60_000 }, async (t) => {
   const { driver, find, findAll, click, place, drawWire, value } = await openEditor(t);
   await place("INPUT", "data", 140, 150);
@@ -5144,6 +5263,12 @@ for (const connection of ["click", "reverse", "drag", "keyboard"]) {
   });
 }
 
+/** Which of the words that narrow windows leave to icons can be read beside the step count and on the Signals button. */
+const headerWords = (driver) => driver.executeScript(`
+  return ['button[title="Open signal history"]', "#signals-toggle"].flatMap((selector) =>
+    [...document.querySelectorAll(selector + " span")].filter((word) => word.getBoundingClientRect().width > 1).map((word) => word.textContent.trim()));
+`);
+
 test("clock actions stay separate from navigation across compact and intermediate widths", { timeout: 60_000 }, async (t) => {
   const { driver, find, tap, resize } = await openPhoneEditor(t, { example: false });
   await tap(await find('#dock [data-dock="library"]'));
@@ -5166,6 +5291,7 @@ test("clock actions stay separate from navigation across compact and intermediat
         return r.right <= navigation.left || r.left >= navigation.right || r.bottom <= navigation.top || r.top >= navigation.bottom;
       });
     `), true, `simulation and navigation hit areas are separate at ${width}px`);
+    assert.deepEqual(await headerWords(driver), width >= 1024 ? ["steps", "Signals"] : [], `words in the header at ${width}px`);
     if (width <= 390) assert.deepEqual(await smallTouchTargets(driver, 'header nav button, [aria-label="Canvas navigation"] button, [aria-label="Simulation"] button'), []);
   }
 });
@@ -5192,10 +5318,12 @@ test("a linked clocked CPU keeps its long name and workspace actions within inte
         const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight;
       });
     `, name), true, `clocked linked header fits at ${width}px`);
+    assert.deepEqual(await headerWords(driver), width >= 1024 ? ["steps", "Signals"] : [], `words in the header at ${width}px`);
     assert.ok(await (await find('#refresh-subcircuits')).isDisplayed());
     assert.ok(await driver.findElement(By.linkText('Setup')).isDisplayed());
     assert.ok(await (await find('#workspace-toggle')).isDisplayed());
     await driver.actions().sendKeys(Key.ESCAPE).perform();
+    await expectReachable(driver, ["header button:enabled"]);
   }
 });
 
@@ -5366,13 +5494,13 @@ test("a conflict that Save runs into and the New circuit prompt ask for a name a
   assert.equal(await dialog.isDisplayed(), true, "Circuit workspace stays open after a save");
   await (await find("#workspace-close")).click();
 
-  // "Save untitled draft" from another circuit opens that draft, then saves it like any first save.
+  // "Save first" from another circuit opens that draft, then saves it like any first save.
   await circuitAction(driver, "New circuit");
   await driver.wait(async () => (await driver.findElements(By.css("[data-component]"))).length === 0, 3000);
   await place("INPUT", "Untitled", 120, 120);
   await openSaved(driver, winner.id);
   await circuitAction(driver, "New circuit");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Save untitled draft"]')).click();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Save first"]')).click();
   await expectNameFocus(driver, "saving the untitled draft asks for its name");
   await type("fourth", Key.ENTER);
   await closed("saving the untitled draft closes the dialog");
@@ -5443,6 +5571,13 @@ test("New protects active and inactive untitled drafts and discards only the cho
   await circuitAction(driver, "New circuit");
   const guard = await find("#new-circuit-dialog");
   assert.ok(await guard.isDisplayed(), "active untitled draft requires an explicit choice");
+  const expectQuestion = async () => {
+    assert.equal(await guard.getAccessibleName(), "Replace your untitled circuit?");
+    assert.deepEqual(await Promise.all((await guard.findElements(By.css("button"))).map((button) => button.getText())),
+      ["Cancel", "Save first", "Replace"]);
+    assert.equal(await (await driver.switchTo().activeElement()).getText(), "Cancel", "Enter alone replaces nothing");
+  };
+  await expectQuestion();
   assert.deepEqual(await driver.executeScript(`${contrastScript}
     // Paints each button over the dialog, so a transparent or translucent one reads as the surface it shows.
     const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -5454,21 +5589,22 @@ test("New protects active and inactive untitled drafts and discards only the cho
     return [...arguments[0].querySelectorAll("button")]
       .filter((button) => contrast(painted(surface, getComputedStyle(button).backgroundColor), painted(surface)) >= 3)
       .map((button) => button.textContent.trim());
-  `, guard), ["Save untitled draft"], "keeping the work is the choice that stands out");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Keep draft"]')).click();
+  `, guard), ["Save first"], "keeping the work is the choice that stands out");
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Cancel"]')).click();
   assert.ok(await (await find('[data-component="KeepMe"]')).isDisplayed());
   await reopen(saved.id);
   await place("OUTPUT", "NamedDirty", 360, 240);
   await circuitAction(driver, "New circuit");
   assert.ok(await guard.isDisplayed(), "inactive untitled draft also requires a choice");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Save untitled draft"]')).click();
+  await expectQuestion();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Save first"]')).click();
   await driver.wait(until.elementIsVisible(await find("#circuit-name")), 3000);
   await click("#workspace-close");
   assert.ok(await (await find('[data-component="KeepMe"]')).isDisplayed(), "save choice activates the untitled draft without losing it");
   await reopen(saved.id);
   assert.ok(await (await find('[data-component="NamedDirty"]')).isDisplayed(), "named dirty draft survives visiting the untitled save");
   await circuitAction(driver, "New circuit");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Discard untitled and create new"]')).click();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Replace"]')).click();
   await driver.wait(async () => (await findAll('[data-component]')).length === 0, 3000);
   await expectIdentity(find, "Untitled circuit", "Unsaved draft");
   await reopen(saved.id);
@@ -5652,7 +5788,7 @@ test("New settles an in-progress component name before guarding the untitled dra
   await driver.actions().sendKeys("Renamed").perform();
   await click('header button[aria-label="New circuit"]');
   await driver.wait(until.elementIsVisible(await find("#new-circuit-dialog")), 3000);
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Keep draft"]')).click();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Cancel"]')).click();
   assert.equal((await findAll('[data-component="A"]')).length, 0);
   assert.ok(await (await find('[data-component="Renamed"]')).isDisplayed());
   await expectIdentity(find, "Untitled circuit", "Unsaved changes");
@@ -6128,7 +6264,7 @@ test("Firefox stops storing a draft once it is undone, emptied, replaced or save
   await expectNothingKept("undoing every change leaves nothing to store");
   await place("INPUT", "Replaced", 120, 120);
   await circuitAction(driver, "New circuit");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Discard untitled and create new"]')).click();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Replace"]')).click();
   await driver.wait(async () => (await findAll("[data-component]")).length === 0, 3000);
   await expectNothingKept("New circuit's discard removes the stored draft");
 
@@ -6140,7 +6276,7 @@ test("Firefox stops storing a draft once it is undone, emptied, replaced or save
   await place("INPUT", "Aside", 120, 120);
   await openListedDraft(driver, "first");
   await circuitAction(driver, "New circuit");
-  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Discard untitled and create new"]')).click();
+  await driver.findElement(By.xpath('//dialog[@id="new-circuit-dialog"]//button[normalize-space(.)="Replace"]')).click();
   await driver.wait(async () => (await findAll("[data-component]")).length === 0, 3000);
   await reloadEditor(driver);
   assert.equal(await placeOf(find, "firstIn"), movedFirst);

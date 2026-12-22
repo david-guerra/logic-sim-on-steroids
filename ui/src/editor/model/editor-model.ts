@@ -8,7 +8,7 @@ import {
 import { captureBundle, pasteBundle, type Bundle } from "./clipboard";
 import { createCommandQueue, type Follow } from "./command-queue";
 import {
-  bodyCenterX, canDrawDraft, clampOffset, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point,
+  bodyCenterX, canDrawDraft, clampOffset, clampPosition, HANDLE_TOP, labelOffset, placementCenter, placementOrigin, pinLocation, type Point,
 } from "./layout";
 import { componentSelection, sameSelection, selectedComponents, type Selection } from "./selection";
 import { recordReading, startHistory, type SignalHistory } from "./signal-history";
@@ -94,7 +94,7 @@ export type Interaction =
    * placed component passes the engine's check. `text` is what has been typed so far. `rejections` counts the typed
    * IDs the engine has refused, so the field can select the text again for correction.
    */
-  | { kind: "renaming"; id: string; origin: Point; centerX: number; text: string; rejections: number }
+  | { kind: "renaming"; id: string; /** Where the ID label is on the sheet. */ label: Point; text: string; rejections: number }
   | ({ kind: "wiring" } & Wiring)
   /**
    * A wire released on empty canvas waits at `at` for a part to end it. `anchor` is the pin it started from, with that
@@ -944,10 +944,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   function startRename(
     id: string,
     origin = state.draft.positions.get(id)!,
-    centerX = bodyCenterX(findComponent(state.draft, id)!.type),
+    type = findComponent(state.draft, id)!.type,
   ) {
+    const offset = labelOffset(type);
     update({
-      interaction: { kind: "renaming", id, origin, centerX, text: id, rejections: 0 }, selection: { kind: "component", id },
+      interaction: { kind: "renaming", id, label: { x: origin.x + offset.x, y: origin.y + offset.y }, text: id, rejections: 0 }, selection: { kind: "component", id },
     });
   }
 
@@ -1017,10 +1018,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   }
 
   async function placePart(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
-    const centerX = bodyCenterX(part.type);
     const origin = placementOrigin(part.type, at);
     // Naming opens before the engine answers, so typing can start at once.
-    startRename(part.id, origin, centerX);
+    startRename(part.id, origin, part.type);
     const reason = await commit(addComponent(state.draft, part, origin), undefined, context);
     if (reason === null) {
       if (renaming()?.id === part.id) naming = { id: part.id, step: undoSteps.at(-1)! };
