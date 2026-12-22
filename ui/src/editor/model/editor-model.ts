@@ -256,10 +256,10 @@ export interface EditorModel {
   /** Opens the component picker at a canvas point, ending any rename or wire first. */
   openPicker(at: Point): void;
   /**
-   * Opens the picker without a double-click: at the pointer when it is over the canvas, otherwise beside the
-   * selected component or at the center of the visible canvas. The spot moves down past components it would cover.
+   * Opens the picker without a double-click, beside the selected component or at the center of the visible canvas.
+   * The spot moves down past components it would cover.
    */
-  openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
+  openPickerNear(where: { viewCenter: Point }): void;
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
   /** Places the waiting part at a canvas point. With `again`, the same part and width wait to be placed again, unnamed. */
@@ -1222,11 +1222,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     openPicker(at) {
       void run(() => openPicker(at));
     },
-    openPickerNear({ pointer, viewCenter }) {
+    openPickerNear({ viewCenter }) {
       void run(() => {
         const { selection, draft } = state;
-        let at = pointer ?? viewCenter;
-        if (!pointer && selection?.kind === "component") {
+        let at = viewCenter;
+        if (selection?.kind === "component") {
           const { x, y } = draft.positions.get(selection.id)!;
           at = { x: x + bodyCenterX(findComponent(draft, selection.id)!.type) + 190, y };
         }
