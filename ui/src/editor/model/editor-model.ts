@@ -1,12 +1,38 @@
 import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Component, type Kind } from "../../../../engine/types";
-import { signalFromLevel, UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
+import { UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
+import { arrange, type Arrangement } from "./arrangement";
 import {
-  addComponent, connect, defaultId, disconnect, findComponent, pinKey, removeComponent, renameComponent,
-  wireKey, type Draft, type PinRef,
+  addComponent, connect, defaultId, disconnect, findComponent, moveComponents, pinKey, reconnect, removeComponents,
+  renameComponent, wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
+import { captureBundle, pasteBundle, type Bundle } from "./clipboard";
 import { createCommandQueue, type Follow } from "./command-queue";
-import { bodyCenterX, canDrawDraft, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point } from "./layout";
+import {
+  bodyCenterX, canDrawDraft, clampOffset, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point,
+} from "./layout";
+import { componentSelection, sameSelection, selectedComponents, type Selection } from "./selection";
+import { recordReading, startHistory, type SignalHistory } from "./signal-history";
+import { componentValue, outputValue, sameSignal, signalWidth, withBit, type SignalRef } from "./signals";
 import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
+
+export { componentValue, outputValue } from "./signals";
+export type { Arrangement } from "./arrangement";
+export type { Selection } from "./selection";
+
+/**
+ * The component at another width, keeping its ID, or undefined when it cannot take that width. An INPUT or OUTPUT of
+ * one bit is an ordinary one. A bus INPUT starts at zero.
+ */
+export function atWidth(part: Pick<AuthoringComponent, "id" | "type">, width: number): AuthoringComponent | undefined {
+  const { id, type } = part;
+  if (type !== "INPUT" && type !== "OUTPUT" && type !== "SPLIT" && type !== "JOIN") return;
+  if (width === 1 && (type === "INPUT" || type === "OUTPUT")) return type === "INPUT" ? { id, type, initial: 0 } : { id, type };
+  if (!validBusWidth(width)) return;
+  return type === "INPUT" ? { id, type, width, initial: "0".repeat(width) } : { id, type, width };
+}
+
+/** The bits a component carries: its width, or one for an ordinary component. */
+export const widthOf = (part: AuthoringComponent) => "width" in part ? part.width : 1;
 
 const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
 const busValueError = (width: number) => `Enter ${width} bits using 0, 1, or X.`;
@@ -21,6 +47,9 @@ export interface WireTarget {
  * A wire being drawn from its anchor pin. A pointer wire follows the pointer. A keyboard wire follows the focused
  * pin. `end` is its loose end, `over` the pin under that end, and `targets` the engine's verdict on each other pin,
  * keyed by pin key. Targets stay empty until the engine answers.
+ *
+ * A wire picked up by one end `replaces` that wire: its anchor is the end that stays, and the engine checks targets
+ * without it. A branch drawn from the middle of a wire starts at `start`, where it left that wire.
  */
 export interface Wiring {
   anchor: PinRef;
@@ -30,6 +59,28 @@ export interface Wiring {
   over?: PinRef;
   targets: Map<string, WireTarget>;
   snapped?: WireTarget;
+  replaces?: AuthoringWire;
+  start?: Point;
+}
+
+/** A pin or wire that the pointer or keyboard focus rests on, shown with its live value beside `at`. */
+export interface Inspection {
+  target: { kind: "pin"; pin: PinRef } | { kind: "wire"; wire: AuthoringWire };
+  at: Point;
+}
+
+/** The parts that can end a wire released on empty canvas, taking the wire's width. */
+export type AttachType = "INPUT" | "OUTPUT" | "SPLIT" | "JOIN";
+
+/** A part to end a waiting wire: a port or bus part at the wire's width, or a saved circuit at one of its pins. */
+export type AttachChoice =
+  | { type: AttachType }
+  | { type: "SUBCIRCUIT"; circuitId: string; pin: string; definitions: Definitions; rootId?: string };
+
+/** The built-in parts that can end a waiting wire: an Output or Split after an output pin, an Input or Join before an input. */
+export function attachTypes({ direction, width }: Pick<Extract<Interaction, { kind: "attaching" }>, "direction" | "width">): AttachType[] {
+  const types: AttachType[] = direction === "output" ? ["OUTPUT", "SPLIT"] : ["INPUT", "JOIN"];
+  return width > 1 ? types : types.slice(0, 1);
 }
 
 /** What the user is doing on the canvas right now. */
@@ -45,10 +96,18 @@ export type Interaction =
    */
   | { kind: "renaming"; id: string; origin: Point; centerX: number; text: string; rejections: number }
   | ({ kind: "wiring" } & Wiring)
-  /** A component is being dragged. The drag becomes one step in the edit history when it ends. */
-  | { kind: "moving"; id: string };
-
-export type Selection = { kind: "component"; id: string } | { kind: "wire"; wire: AuthoringWire };
+  /**
+   * A wire released on empty canvas waits at `at` for a part to end it. `anchor` is the pin it started from, with that
+   * pin's direction and width.
+   */
+  | { kind: "attaching"; anchor: PinRef; direction: PinDescriptor["direction"]; width: number; at: Point }
+  /**
+   * A component is being dragged, with the rest of the selection when it is part of one. The drag becomes one step in
+   * the edit history when it ends.
+   */
+  | { kind: "moving"; id: string }
+  /** Copied components wait at `at` to be placed together, keeping the IDs they can. */
+  | { kind: "pasting"; bundle: Bundle; at: Point; context: DefinitionContext };
 
 /** Feedback shown beside the interaction that caused it. Each notice has a new `id`. */
 export interface Notice {
@@ -60,7 +119,7 @@ export interface Notice {
 
 /** Where keyboard focus should go after a command, such as onto the wire just connected. */
 export type FocusTarget = { kind: "canvas" } | { kind: "component"; id: string } | { kind: "input"; id: string }
-  | { kind: "wire"; wire: AuthoringWire };
+  | { kind: "wire"; wire: AuthoringWire } | { kind: "pin"; pin: PinRef };
 
 export interface DefinitionContext {
   definitions: Definitions;
@@ -85,24 +144,24 @@ export interface EditorState extends DefinitionContext {
   announcement: string | undefined;
   /** The latest request to move keyboard focus. Each request has a new `id`. */
   focus: { id: number; target: FocusTarget } | undefined;
+  /** The pin or wire the pointer or keyboard focus rests on, if any. */
+  inspected: Inspection | undefined;
+  /** The settled readings of the current simulation run. A new run, such as after Reset or an edit, starts afresh. */
+  history: SignalHistory;
+  /** Signals the user pinned to watch in the Signals panel, in the order pinned. */
+  pinned: readonly SignalRef[];
+  /** The signal whose value the user asked to explain. It closes when the selection moves to something else. */
+  explaining: SignalRef | undefined;
+  /** Milliseconds between clock steps during playback. */
+  clockInterval: number;
 }
 
-/** The level carried by this output pin. */
-export function outputLevel(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef) {
-  return part.type === "SUBCIRCUIT" || part.type === "SPLIT" || part.type === "JOIN"
-    ? levels.pins[pinKey(pin)] : levels.components[index];
-}
-
-export function componentValue(levels: Levels, part: AuthoringComponent, index: number): CircuitValue {
-  if (!("width" in part)) return signalFromLevel(levels.components[index]);
-  const value = part.type === "JOIN" ? levels.buses?.pins[`${part.id}.out`] : levels.buses?.components[part.id];
-  return typeof value === "string" ? value : "X".repeat(part.width);
-}
-
-export function outputValue(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef, width = 1): CircuitValue {
-  if (width === 1) return signalFromLevel(outputLevel(levels, part, index, pin));
-  if (part.type === "INPUT") return componentValue(levels, part, index);
-  return levels.buses?.pins[pinKey(pin)] ?? "X".repeat(width);
+/** The value a wire carries from its source pin, and that pin's width. */
+export function wireValue({ draft, definitions, levels }: EditorState, { from }: AuthoringWire): { value: CircuitValue; width: number } {
+  const index = draft.netlist.components.findIndex(({ id }) => id === from.component);
+  const part = draft.netlist.components[index];
+  const width = pinsFor(part, definitionOf(part, definitions)).find(({ id, direction }) => id === from.pin && direction === "output")?.width ?? 1;
+  return { value: outputValue(levels, part, index, from, width), width };
 }
 
 /** Whether the draft has a CLOCK, so it can use clock steps and clock playback. */
@@ -119,6 +178,9 @@ export function canResetSimulation({ draft, simulationProblem }: EditorState): b
   return simulationProblem === undefined && draft.netlist.components.some(({ type }) => type === "INPUT" || type === "CLOCK");
 }
 
+/** "1 component", "3 components". */
+export const componentCount = (count: number) => `${count} component${count === 1 ? "" : "s"}`;
+
 export function placementLabel({ part, context }: Extract<Interaction, { kind: "placing" }>) {
   if ("width" in part) return `${part.width}-bit ${part.type}`;
   if (part.type === "SUBCIRCUIT") return context?.definitions[part.circuitId]?.name ?? part.type;
@@ -126,23 +188,28 @@ export function placementLabel({ part, context }: Extract<Interaction, { kind: "
 }
 
 /** A sentence for the status line describing what the user can do next. */
-export function statusText({ draft, definitions, levels, interaction, selection, announcement, simulationProblem, simulationError }: EditorState): string {
+export function statusText(state: EditorState): string {
+  const { draft, interaction, selection, announcement, simulationProblem, simulationError } = state;
   if (simulationProblem) return `Simulation paused. ${simulationProblem}${announcement ? ` · ${announcement}` : ""}`;
   if (simulationError) return simulationError;
   if (interaction.kind === "placing") return `Click or tap to place ${placementLabel(interaction)}. Press Esc to cancel.`;
+  if (interaction.kind === "pasting") {
+    return `Click or tap to place ${componentCount(interaction.bundle.components.length)}. Press Esc to cancel.`;
+  }
   if (interaction.kind === "picking") return "Choose a component to place it at the pointer.";
   if (interaction.kind === "renaming") return "Type an ID, then press Enter. Press Esc to keep the current ID.";
+  if (interaction.kind === "wiring" && interaction.replaces) {
+    return "Drop the wire’s loose end on a highlighted pin to reconnect it. Press Esc to keep the wire as it was.";
+  }
   if (interaction.kind === "wiring") return `Connect ${pinKey(interaction.anchor)} to a highlighted pin. Press Esc to cancel.`;
+  if (interaction.kind === "attaching") return "Choose a part to end the wire. Press Esc to cancel.";
   if (announcement) return announcement;
   if (selection?.kind === "wire") {
-    const { from } = selection.wire;
-    const index = draft.netlist.components.findIndex(({ id }) => id === from.component);
-    const part = draft.netlist.components[index];
-    const width = pinsFor(part, definitionOf(part, definitions)).find(({ id, direction }) => id === from.pin && direction === "output")?.width;
-    return `${pinKey(from)} → ${wireKey(selection.wire)} carries ${outputValue(levels, part, index, from, width)}.`;
+    return `${pinKey(selection.wire.from)} → ${wireKey(selection.wire)} carries ${wireValue(state, selection.wire).value}.`;
   }
   if (selection?.kind === "component") return `${selection.id} selected.`;
-  if (draft.netlist.components.length === 0) return "Double-click the canvas or press A to add a component.";
+  if (selection?.kind === "components") return `${selection.ids.length} components selected.`;
+  if (draft.netlist.components.length === 0) return "Choose a part from the dock, or press A to find one.";
   return "Drag a component to move it. Drag from a pin to wire it.";
 }
 
@@ -162,8 +229,11 @@ export interface EditorModel {
   signalOf(id: string): CircuitValue;
   /** Resolves once every command issued so far has finished and the engine has answered every question. */
   settled(): Promise<void>;
-  /** Opens a saved draft in a fresh simulation and starts a new edit history. */
-  openDraft(draft: Draft, context?: DefinitionContext): Promise<void>;
+  /**
+   * Opens a saved draft in a fresh simulation and starts a new edit history. With `keepParents`, it takes the place of
+   * the open circuit, and Back still returns to that circuit's parent.
+   */
+  openDraft(draft: Draft, context?: DefinitionContext, keepParents?: boolean): Promise<void>;
   /** Keeps the current circuit edits and history after leaving the canvas. */
   captureDraft(): Promise<DraftSession>;
   /** Reopens a retained draft with the latest saved definitions and a fresh paused simulation. */
@@ -193,10 +263,13 @@ export interface EditorModel {
   openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
-  placePreview(at: Point): Promise<void>;
+  /** Places the waiting part at a canvas point. With `again`, the same part and width wait to be placed again, unnamed. */
+  placePreview(at: Point, again?: boolean): Promise<void>;
   /** Preview at the supplied point, or commit at the open picker when omitted. */
   place(kind: Kind | "LOW", previewAt?: Point): Promise<void>;
   placeBus(kind: BusComponent["type"], width: number, previewAt?: Point): Promise<void>;
+  /** Changes the width of the INPUT, OUTPUT, SPLIT, or JOIN being placed. One bit makes an ordinary input or output. */
+  setPlacementWidth(width: number): Promise<void>;
   /** Places a saved circuit using the definitions resolved for this draft. */
   placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string, previewAt?: Point): Promise<void>;
 
@@ -213,34 +286,93 @@ export interface EditorModel {
    */
   settleRename(): Promise<void>;
 
-  /** Starts a wire from a pin and asks the engine which other pins could take it. */
+  /**
+   * Starts a wire from a pin and asks the engine which other pins could take it. A connected input pin, or the output
+   * pin of a wire the user selected, picks up that wire's end instead, so the wire can move to another pin. A wire
+   * selected because it was just drawn does not count, so the next wire from its output pin fans the signal out.
+   */
   startWiring(anchor: PinRef, source: Wiring["source"]): Promise<void>;
+  /**
+   * Starts a new wire from the output pin that drives `wire`, so it joins the same signal. `start` is where a drag
+   * left the wire, which the pending wire is drawn from.
+   */
+  branchFrom(wire: AuthoringWire, source: Wiring["source"], start?: Point): Promise<void>;
   /** Moves the loose end of the pending wire, over a pin or empty canvas. */
   aimWiring(end: Point, over?: PinRef): void;
-  /** Connects the pending wire to a pin. Without a pin, or on a pin the engine rejects, the circuit stays as it was. */
+  /**
+   * Connects the pending wire to a pin, or moves a picked-up wire's end there, as one step in the edit history.
+   * Without a pin, or on a pin the engine rejects, the circuit stays as it was.
+   */
   finishWiring(target: PinRef | undefined, at: Point): Promise<void>;
+  /**
+   * Ends the pending wire on empty canvas. A new wire waits there for a part to end it. A picked-up wire keeps the
+   * end it had.
+   */
+  dropWire(at: Point): Promise<void>;
+  /**
+   * Ends the waiting wire on a new part, as one step in the edit history that the engine checks. The part's pin sits
+   * where the wire was released, on the anchor's row when that is close, and the part takes the wire's width. It
+   * becomes the selection.
+   */
+  attach(choice: AttachChoice): Promise<void>;
   /** Starts a keyboard wire from a pin, finishes the pending wire there, or cancels it on its own anchor. */
   activatePin(pin: PinRef): Promise<void>;
+  /** Shows a pin or wire with its live value, or hides it. */
+  inspect(inspection: Inspection | undefined): void;
 
-  /** Moves a component during a drag. The layout needs no engine check, so the move shows at once. */
+  /**
+   * Moves a component during a drag. A component that is part of the selection takes the rest of the selection with
+   * it. Any other becomes the selection. The layout needs no engine check, so the move shows at once.
+   */
   dragComponent(id: string, to: Point): void;
   /** Ends a drag. */
   dropComponent(): void;
   /** Moves a component by whole grid steps, as one step in the edit history. */
   nudgeComponent(id: string, steps: Point): void;
+  /** Moves the selected components by whole grid steps, as one step in the edit history. */
+  nudgeSelection(steps: Point): void;
+  /** Lines the selected components up, or spaces them evenly, as one step in the edit history. */
+  arrangeSelection(arrangement: Arrangement): void;
 
   undo(): Promise<void>;
   redo(): Promise<void>;
 
   select(selection: Selection | undefined): void;
-  /** Removes the selected component with its wires, or the selected wire. */
+  /** Selects these components: one as a single selection, more together, or none to clear the selection. */
+  selectComponents(ids: readonly string[]): void;
+  /** Adds a component to the selection, or takes it out when it is already selected. */
+  toggleSelected(id: string): void;
+  /** Selects every component while nothing else is under way. */
+  selectAll(): void;
+  /** Removes the selected components with their wires, or the selected wire, as one step in the edit history. */
   removeSelection(): Promise<void>;
+
+  /** Copies the selected components and the wires between them to the editor's clipboard. */
+  copySelection(): void;
+  /** Copies the selected components, then removes them as one step in the edit history. */
+  cutSelection(): Promise<void>;
+  /** Starts placing the copied components, waiting at a canvas point. */
+  paste(at: Point): void;
+  /** Starts placing a copy of the selected components, leaving the clipboard as it is. */
+  duplicateSelection(at: Point): void;
+  /**
+   * Places the components waiting to be pasted, centered at a canvas point, as one step in the edit history that the
+   * engine checks. They become the selection. With `again`, another copy waits to be placed.
+   */
+  placePaste(at: Point, again?: boolean): Promise<void>;
 
   /** Flips an INPUT between 0 and 1. An unknown input becomes 1. */
   toggleInput(id: string): Promise<void>;
   /** Changes the declared initial signal of an INPUT or DFF and records the edit. */
   setInitial(id: string, initial: CircuitValue): Promise<void>;
+  /** Sets an INPUT's live value from its bits, such as "10X1" on a bus, or "0", "1", or "X" on a single bit. */
   setInputValue(id: string, value: string): Promise<void>;
+  /** Sets one live input bit without overwriting other pending bit edits. */
+  setInputBit(id: string, bit: number, level: "0" | "1" | "X"): Promise<void>;
+  /**
+   * Changes the width of an unconnected INPUT, OUTPUT, SPLIT, or JOIN. An INPUT or OUTPUT can become one bit, which
+   * makes it an ordinary input or output. A connected component keeps its width and the notice says why.
+   */
   setWidth(id: string, width: number): Promise<void>;
   /** Toggles every CLOCK once and settles the running circuit. */
   stepClock(): Promise<void>;
@@ -252,8 +384,15 @@ export interface EditorModel {
   toggleClockPlayback(): void;
   /** Pauses playback and starts a fresh simulation from the draft's declared signals when Reset applies. */
   resetSimulation(): Promise<void>;
+  /** Sets the time between clock steps during playback. Playback that is running keeps going at the new pace. */
+  setClockInterval(milliseconds: number): void;
 
-  /** Backs out of one thing at a time: the picker, a rename, a pending wire, then the selection. */
+  /** Pins a signal to watch it in the Signals panel, or unpins it. */
+  togglePinned(signal: SignalRef): void;
+  /** Explains why a signal of the selection has its value, or closes the explanation. */
+  explain(signal: SignalRef | undefined): void;
+
+  /** Backs out of one thing at a time: the picker, a placement or paste, a rename, a pending wire, then the selection. */
   backOut(): void;
   /** Hides a notice once it has been shown long enough. A newer notice stays. */
   dismissNotice(id: number): void;
@@ -262,6 +401,10 @@ export interface EditorModel {
 /** The distance one arrow key moves a component. */
 export const GRID_STEP = 12;
 
+/** How far from its anchor's row a part attached to a wire may land and still take that row, in canvas units. */
+const ROW_REACH = 12;
+
+/** The time between clock steps during playback, unless the user picks another pace. */
 const CLOCK_STEP_INTERVAL_MS = 500;
 const EMPTY: Draft = { netlist: { components: [], wires: [] }, positions: new Map() };
 
@@ -299,6 +442,9 @@ interface ParentDraft {
 }
 
 const followPin = (follow: Follow, pin: PinRef): PinRef => ({ ...pin, component: follow(pin.component) });
+/** What a selection is about: one component, one wire, or several components. */
+const selectionTarget = (selection: Selection | undefined) => selection?.kind === "component" ? selection.id
+  : selection?.kind === "wire" ? `${pinKey(selection.wire.from)}>${wireKey(selection.wire)}` : selection?.kind;
 const samePoint = (a: Point | undefined, b: Point | undefined) => a?.x === b?.x && a?.y === b?.y;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 const linkedCircuitIds = (netlist: AuthoringCircuit) => netlist.components.flatMap((part) =>
@@ -311,9 +457,12 @@ function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], red
 
 /** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
 export function createEditorModel(engine: CircuitEngine): EditorModel {
+  const initialLevels = { components: new Uint8Array(), pins: {} };
   let state: EditorState = {
-    draft: EMPTY, definitions: {}, levels: { components: new Uint8Array(), pins: {} }, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
-    playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined,
+    draft: EMPTY, definitions: {}, levels: initialLevels, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
+    playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined, inspected: undefined,
+    history: startHistory(initialLevels), pinned: [], explaining: undefined,
+    clockInterval: CLOCK_STEP_INTERVAL_MS,
   };
   const listeners = new Set<() => void>();
   const queue = createCommandQueue();
@@ -334,6 +483,13 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   let refreshRequests = 0;
   /** Keep live inputs available for repair while the paused canvas displays unknown values. */
   let pausedInputs: CircuitValues | undefined;
+  /** The components last copied or cut. It outlasts the draft, so they can be pasted into another circuit. */
+  let clipboard: Bundle | undefined;
+  /**
+   * The wire selection the user chose by clicking or pressing on a wire. Only that selection lets its output pin pick
+   * up the wire's source end, so a wire selected just after it was drawn still fans out from the same pin.
+   */
+  let chosenWire: Selection | undefined;
 
   function update(changes: Partial<EditorState>) {
     if (changes.draft) draftVersion++;
@@ -343,9 +499,12 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     // A wire's pending target lookup can update the interaction after a clock step fails.
     const newInteraction = nextInteraction !== undefined && nextInteraction !== "moving" && nextInteraction !== state.interaction.kind;
     const newSelection = "selection" in changes && changes.selection !== state.selection;
+    // An explanation belongs to the selected component or wire, and closes when the selection moves on.
+    const retarget = newSelection && !("explaining" in changes) && selectionTarget(changes.selection) !== selectionTarget(state.selection);
     state = {
       ...state,
       ...(moveOn && { announcement: undefined }),
+      ...(retarget && { explaining: undefined }),
       ...((newInteraction || newSelection || changes.announcement !== undefined) && { simulationError: undefined }),
       ...changes,
     };
@@ -374,13 +533,23 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (playback === session) return advanceClock();
       });
       if (playback === session) scheduleClockStep(session);
-    }, CLOCK_STEP_INTERVAL_MS);
+    }, state.clockInterval);
   }
 
-  async function simulate(action: () => Promise<Levels>, announcement: string | undefined, failure: string) {
+  /**
+   * Runs a simulation action and shows its settled levels. `reading` adds them to the history: a clock step or an
+   * input change with its label, or a fresh history after Reset.
+   */
+  async function simulate(
+    action: () => Promise<Levels>, announcement: string | undefined, failure: string,
+    reading: { kind: "clock" | "input"; label: string } | "reset",
+  ) {
     if (state.simulationProblem) return;
     try {
-      update({ levels: await action(), simulationError: undefined, ...(announcement !== undefined && { announcement }) });
+      const levels = await action();
+      const history = reading === "reset" ? startHistory(levels, "Reset")
+        : recordReading(state.history, state.draft.netlist, levels, reading.kind, reading.label);
+      update({ levels, history, simulationError: undefined, ...(announcement !== undefined && { announcement }) });
     } catch (error) {
       pauseClock();
       update({ simulationError: `${failure}: ${messageOf(error)}` });
@@ -388,7 +557,27 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   }
 
   function advanceClock(announcement?: string) {
-    return simulate(() => engine.stepClock(), announcement, "Clock step failed");
+    return simulate(() => engine.stepClock(), announcement, "Clock step failed", { kind: "clock", label: "" });
+  }
+
+  /** Apply each edit to the settled input, including any earlier bit edits still queued when it was made. */
+  function changeInput(id: string, edit: (current: string) => string, failure = "Could not set") {
+    return run((follow) => {
+      const current = follow(id);
+      const index = state.draft.netlist.components.findIndex((part) => part.id === current);
+      const part = state.draft.netlist.components[index];
+      if (part?.type !== "INPUT") return;
+      const before = String(componentValue(state.levels, part, index));
+      const bits = edit(before);
+      if (bits === before) return;
+      if (!validBusValue(bits, widthOf(part))) {
+        notify(busValueError(widthOf(part)), belowNameField(current));
+        return;
+      }
+      const value = bits === "1" ? 1 : bits === "0" ? 0 : bits;
+      return simulate(() => engine.setInputs({ [current]: value }), `${current} is ${value}.`, `${failure} ${current}`,
+        { kind: "input", label: `${current} = ${value}` });
+    });
   }
 
   function carriedInputs(next: AuthoringCircuit, renamed?: Rename): CircuitValues {
@@ -410,7 +599,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     context: DefinitionContext,
     inputs: CircuitValues,
     { allowPaused = false, preserveRun = false } = {},
-  ): Promise<Pick<EditorState, "levels" | "simulationProblem" | "simulationError">> {
+  ): Promise<Pick<EditorState, "levels" | "simulationProblem" | "simulationError"> & Partial<Pick<EditorState, "history">>> {
     const resolution = resolvedFor(netlist, context);
     try {
       const { levels, preservedRun } = preserveRun
@@ -418,18 +607,33 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         : { levels: await engine.load(netlist, inputs, resolution), preservedRun: false };
       if (!preservedRun) pauseClock();
       pausedInputs = undefined;
-      return { levels, simulationProblem: undefined, simulationError: undefined };
+      // A run that carries on keeps its history. A new run starts one.
+      return { levels, simulationProblem: undefined, simulationError: undefined, ...(!preservedRun && { history: startHistory(levels) }) };
     } catch (error) {
       const keepDraft = allowPaused && resolution !== undefined;
       if (preserveRun || keepDraft) pauseClock();
       if (!keepDraft) throw error;
       pausedInputs = inputs;
-      return {
-        levels: { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} },
-        simulationProblem: messageOf(error),
-        simulationError: undefined,
-      };
+      const levels = { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} };
+      return { levels, simulationProblem: messageOf(error), simulationError: undefined, history: startHistory(levels) };
     }
+  }
+
+  /**
+   * The pinned signals and the explained signal once `next` is the draft: they follow a renamed component, and a
+   * signal whose component or pin is gone drops out.
+   */
+  function keptSignals(next: Draft, definitions: Definitions, renamed?: Rename): Partial<Pick<EditorState, "pinned" | "explaining">> {
+    const keep = (signal: SignalRef) => {
+      const moved = signal.component === renamed?.from ? { ...signal, component: renamed.to } : signal;
+      return signalWidth(next, definitions, moved) === undefined ? undefined : moved;
+    };
+    const pinned = state.pinned.flatMap((signal) => keep(signal) ?? []);
+    const explaining = state.explaining && keep(state.explaining);
+    return {
+      pinned,
+      ...(explaining !== state.explaining && { explaining }),
+    };
   }
 
   function resolvedFor(netlist: AuthoringCircuit, { definitions, rootId }: DefinitionContext): Resolution | undefined {
@@ -468,7 +672,10 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     if (renamed) queue.renamed(renamed.from, renamed.to);
     const selection = keptSelection(next, renamed);
     const { definitions, rootId } = context;
-    update({ draft: next, ...simulation, definitions, rootId, ...(selection !== state.selection && { selection }) });
+    update({
+      draft: next, ...simulation, definitions, rootId, ...keptSignals(next, definitions, renamed),
+      ...(selection !== state.selection && { selection }),
+    });
     return null;
   }
 
@@ -510,6 +717,10 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       const id = rename(selection.id);
       if (!findComponent(draft, id)) return undefined;
       return id === selection.id ? selection : { kind: "component", id };
+    }
+    if (selection?.kind === "components") {
+      const kept = componentSelection(selection.ids.map(rename).filter((id) => findComponent(draft, id)));
+      return sameSelection(kept, selection) ? selection : kept;
     }
     if (selection?.kind === "wire") {
       const from = rename(selection.wire.from.component);
@@ -575,7 +786,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     return part && pinsOf(part).find(({ id }) => id === pin);
   }
 
-  function wireBetween({ anchor, direction }: Wiring, target: PinRef): AuthoringWire {
+  function wireBetween({ anchor, direction }: Pick<Wiring, "anchor" | "direction">, target: PinRef): AuthoringWire {
     return direction === "output" ? { from: anchor, to: target } : { from: target, to: anchor };
   }
 
@@ -599,26 +810,40 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     }
     const { pin, reason } = snapped;
     const { from, to } = wireBetween(current, pin);
-    notify(reason ?? `Connect ${pinKey(from)} to ${pinKey(to)}`, locate(pin), reason ? "error" : "info");
+    notify(reason ?? `${current.replaces ? "Reconnect" : "Connect"} ${pinKey(from)} to ${pinKey(to)}`, locate(pin), reason ? "error" : "info");
   }
 
-  /** Starts a wire from a pin. */
-  function startWiring(anchor: PinRef, source: Wiring["source"]) {
-    const descriptor = pinFor(anchor);
+  /**
+   * Starts a wire from a pin. Unless `fresh`, a press on a connected input pin, or on the output pin of a wire the user
+   * selected, picks up that wire's end: the other end stays as the anchor.
+   */
+  function startWiring(pressed: PinRef, source: Wiring["source"], { fresh = false, start }: { fresh?: boolean; start?: Point } = {}) {
+    const descriptor = pinFor(pressed);
     if (!descriptor || state.simulationProblem) return;
-    const started: Interaction = { kind: "wiring", anchor, direction: descriptor.direction, source, end: locate(anchor), targets: new Map() };
+    const { selection, draft } = state;
+    const replaces = fresh ? undefined : descriptor.direction === "input"
+      ? draft.netlist.wires.find((wire) => wireKey(wire) === pinKey(pressed))
+      : selection?.kind === "wire" && selection === chosenWire && pinKey(selection.wire.from) === pinKey(pressed) ? selection.wire : undefined;
+    const started: Interaction = {
+      kind: "wiring", source, end: locate(pressed), targets: new Map(), start,
+      ...(replaces
+        ? { anchor: descriptor.direction === "input" ? replaces.from : replaces.to, direction: descriptor.direction === "input" ? "output" : "input", replaces }
+        : { anchor: pressed, direction: descriptor.direction }),
+    };
     update({ interaction: started, selection: undefined, notice: undefined });
     checkTargets(started);
   }
 
   function checkTargets(started: Wiring) {
     const { draft } = state;
-    const { anchor } = started;
+    const { anchor, replaces } = started;
+    // A picked-up wire's targets are checked as if it were gone, so its own pins and its feedback do not count.
+    const netlist = replaces ? disconnect(draft, replaces).netlist : draft.netlist;
     const pins = draft.netlist.components.flatMap((part) => pinsOf(part)
       .map(({ id: pin }) => ({ component: part.id, pin }))
       .filter((pin) => pinKey(pin) !== pinKey(anchor)));
     // The verdicts only decorate the pins, so other commands need not wait for them.
-    const lookup = engine.checkWires(draft.netlist, pins.map((pin) => wireBetween(started, pin)), resolvedFor(draft.netlist, state)).then((reasons) => {
+    const lookup = engine.checkWires(netlist, pins.map((pin) => wireBetween(started, pin)), resolvedFor(netlist, state)).then((reasons) => {
       const current = wiring();
       if (current?.anchor !== anchor || state.draft.netlist !== draft.netlist) return;
       const targets = new Map(pins.map((pin, index) => [pinKey(pin), { pin, reason: reasons[index] }]));
@@ -631,7 +856,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   function applyRefreshedDefinitions(context: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>) {
     let interaction = state.interaction;
     const wasWiring = interaction.kind === "wiring";
-    if (interaction.kind === "placing" && interaction.context) {
+    if ((interaction.kind === "placing" || interaction.kind === "pasting") && interaction.context) {
       interaction = { ...interaction, context: { ...context, definitions: { ...interaction.context.definitions, ...context.definitions } } };
     }
     if (interaction.kind === "wiring") {
@@ -644,30 +869,76 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         : { ...interaction, anchor: { ...anchor }, targets: new Map(), snapped: undefined };
     }
     update({
-      ...context, ...simulation, interaction, ...(wasWiring && { notice: undefined }),
+      ...context, ...simulation, ...keptSignals(state.draft, context.definitions), interaction, ...(wasWiring && { notice: undefined }),
       announcement: simulation.simulationProblem ? undefined : "Subcircuits refreshed.",
     });
     if (interaction.kind === "wiring") checkTargets(interaction);
   }
 
-  /** Ends the pending wire on a pin. Without a valid pin the wire is canceled and the circuit stays as it was. */
+  /**
+   * Ends the pending wire on a pin. Without a valid pin the wire is canceled, or a picked-up wire keeps its old end,
+   * and the circuit stays as it was.
+   */
   async function finishWiring(end: PinRef | undefined, at: Point) {
     const current = wiring();
     if (!current) return;
-    const { anchor } = current;
+    const { anchor, replaces } = current;
     update({ interaction: { kind: "idle" } });
     if (!end || !pinFor(end) || pinKey(end) === pinKey(anchor)) {
-      notify("Wire canceled. Release on a highlighted pin to connect.", at, "info");
+      notify(replaces ? "Wire kept as it was. Release on a highlighted pin to reconnect it."
+        : "Wire canceled. Release on a highlighted pin to connect.", at, "info");
       return;
     }
     const wire = wireBetween(current, end);
-    const reason = await commit(connect(state.draft, wire));
+    const unchanged = replaces && pinKey(replaces.from) === pinKey(wire.from) && wireKey(replaces) === wireKey(wire);
+    if (!unchanged) {
+      const reason = await commit(replaces ? reconnect(state.draft, replaces, wire) : connect(state.draft, wire));
+      if (reason !== null) {
+        notify(reason, locate(end));
+        return;
+      }
+    }
+    const kept = state.draft.netlist.wires.find((candidate) => wireKey(candidate) === wireKey(wire)) ?? wire;
+    update({ selection: { kind: "wire", wire: kept }, notice: undefined });
+    focus({ kind: "wire", wire: kept });
+  }
+
+  /** Waits for a part to end the pending wire where it was released on empty canvas. */
+  function dropWire(at: Point) {
+    const current = wiring();
+    if (!current) return;
+    const width = pinFor(current.anchor)?.width;
+    if (current.replaces || width === undefined) return finishWiring(undefined, at);
+    const { anchor, direction } = current;
+    update({ interaction: { kind: "attaching", anchor, direction, width, at }, notice: undefined });
+  }
+
+  /** Adds the chosen part with its pin where the waiting wire was released, connected to the wire's anchor. */
+  async function attach(choice: AttachChoice) {
+    const attaching = state.interaction.kind === "attaching" ? state.interaction : undefined;
+    if (!attaching || !pinFor(attaching.anchor)) return;
+    const { anchor, direction, width, at } = attaching;
+    // Keep every placement of a saved circuit on the revision already loaded in this draft.
+    const context = choice.type === "SUBCIRCUIT"
+      ? { definitions: { ...choice.definitions, ...state.definitions }, rootId: choice.rootId ?? state.rootId } : state;
+    const id = defaultId(state.draft, choice.type);
+    const part = choice.type === "SUBCIRCUIT" ? { id, type: choice.type, circuitId: choice.circuitId } : atWidth({ id, type: choice.type }, width);
+    const descriptor = part && pinsFor(part, definitionOf(part, context.definitions)).find((pin) => pin.direction !== direction
+      && pin.width === width && !pin.unavailable && (choice.type !== "SUBCIRCUIT" || pin.id === choice.pin));
+    if (!part || !descriptor) return;
+    // A pin released close to the anchor's row takes that row, so the wire runs straight.
+    const row = locate(anchor).y;
+    const y = Math.abs(at.y - row) <= ROW_REACH ? row : at.y;
+    const origin = clampPosition({ x: at.x - descriptor.offset.x, y: y - descriptor.offset.y });
+    const wire = wireBetween(attaching, { component: id, pin: descriptor.id });
+    const reason = await commit(connect(addComponent(state.draft, part, origin), wire), undefined, context);
+    update({ interaction: { kind: "idle" } });
     if (reason !== null) {
-      notify(reason, locate(end));
+      notify(reason, at);
       return;
     }
-    update({ selection: { kind: "wire", wire }, notice: undefined });
-    focus({ kind: "wire", wire });
+    update({ selection: { kind: "component", id }, notice: undefined });
+    focus({ kind: "component", id });
   }
 
   function startRename(
@@ -760,6 +1031,49 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     focus({ kind: "canvas" });
   }
 
+  /** Places a part without naming it, and leaves the same part, with a fresh ID, waiting to be placed again. */
+  async function placeAnother(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
+    const reason = await commit(addComponent(state.draft, part, placementOrigin(part.type, at)), undefined, context);
+    if (reason !== null) {
+      update({ interaction: { kind: "idle" } });
+      notify(reason, at);
+    } else {
+      update({ interaction: { kind: "placing", part: { ...part, id: defaultId(state.draft, part.type) }, at, context } });
+    }
+    focus({ kind: "canvas" });
+  }
+
+  /** Selects existing components. The state changes only when the selection does. */
+  function selectIds(ids: Iterable<string>) {
+    const next = componentSelection([...ids].filter((id) => findComponent(state.draft, id)));
+    if (!sameSelection(next, state.selection)) update({ selection: next });
+  }
+
+  /** Moves components by a canvas offset from where they were in `from`, keeping all of them on the canvas. */
+  function moveFrom(from: Draft, ids: readonly string[], offset: Point) {
+    const present = ids.filter((id) => from.positions.has(id));
+    const { x, y } = clampOffset(present.map((id) => from.positions.get(id)!), offset);
+    return moveComponents(state.draft, new Map(present.map((id) => {
+      const at = from.positions.get(id)!;
+      return [id, { x: at.x + x, y: at.y + y }];
+    })));
+  }
+
+  /** Records a change of layout alone, which needs no engine check. */
+  function relayout(next: Draft) {
+    const before = state.draft;
+    if ([...next.positions].every(([id, at]) => samePoint(at, before.positions.get(id)))) return;
+    update({ draft: next });
+    record({ before, after: next });
+  }
+
+  function startPasting(bundle: Bundle, at: Point) {
+    // Keep every placement of a saved circuit on the revision already loaded in this draft.
+    const context = { definitions: { ...bundle.definitions, ...state.definitions }, rootId: state.rootId };
+    update({ interaction: { kind: "pasting", bundle, at, context }, selection: undefined, notice: undefined });
+    focus({ kind: "canvas" });
+  }
+
   function showOpenedDraft(
     draft: Draft, { definitions, rootId }: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>,
     session?: DraftSession,
@@ -770,15 +1084,17 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     naming = undefined;
     update({
       draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: session?.selection, notice: undefined,
-      canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0, focus: undefined,
+      canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0, focus: undefined, pinned: [], explaining: undefined,
     });
   }
 
-  async function openCircuit(draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession) {
+  async function openCircuit(
+    draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession, keepParents = false,
+  ) {
     const load = () => simulateDraft(draft.netlist, context, session?.inputs ?? {}, { allowPaused: canDrawDraft(draft) });
     if (placementId === undefined) {
       const simulation = await load();
-      if (parents.length) {
+      if (parents.length && !keepParents) {
         await engine.clearSuspendedRuns();
         parents.length = 0;
       }
@@ -812,8 +1128,8 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index], index);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
-    openDraft(draft, context = { definitions: {} }) {
-      return run(() => openCircuit(draft, context));
+    openDraft(draft, context = { definitions: {} }, keepParents) {
+      return run(() => openCircuit(draft, context, undefined, undefined, keepParents));
     },
     captureDraft() {
       pauseClock();
@@ -861,15 +1177,18 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         dragStart = undefined;
         naming = undefined;
         update({
-          ...parent.state, ...context, ...simulation, playing: false, interaction: { kind: "idle" },
+          ...parent.state, ...context, ...simulation,
+          pinned: parent.state.pinned.filter((pin) => signalWidth(draft, definitions, pin) !== undefined),
+          playing: false, interaction: { kind: "idle" },
           selection: { kind: "component", id: parent.placementId }, notice: undefined, focus: undefined,
-          announcement: undefined,
+          announcement: undefined, explaining: undefined,
         });
       });
     },
     focusCanvas() { focus({ kind: "canvas" }); },
     focusSelection() {
-      focus(state.selection ?? { kind: "canvas" });
+      const { selection } = state;
+      focus(!selection || selection.kind === "components" ? { kind: "canvas" } : selection);
     },
     focusInput(id) {
       focus({ kind: "input", id });
@@ -929,9 +1248,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (returnFocus) focus({ kind: "canvas" });
       });
     },
-    placePreview(at) {
+    placePreview(at, again = false) {
       return run(() => {
-        if (state.interaction.kind === "placing") return placePart(state.interaction.part, at, state.interaction.context);
+        if (state.interaction.kind !== "placing") return;
+        const { part, context } = state.interaction;
+        return again ? placeAnother(part, at, context) : placePart(part, at, context);
       });
     },
     place(kind, previewAt) {
@@ -946,6 +1267,14 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const id = defaultId(state.draft, kind);
         const part = kind === "INPUT" ? { id, type: kind, width, initial: "0".repeat(width) } : { id, type: kind, width };
         return offerPart(part, previewAt);
+      });
+    },
+    setPlacementWidth(width) {
+      return run(() => {
+        const { interaction } = state;
+        if (interaction.kind !== "placing" || widthOf(interaction.part) === width) return;
+        const part = atWidth(interaction.part, width);
+        if (part) update({ interaction: { ...interaction, part } });
       });
     },
     placeSubcircuit(circuitId, definitions, rootId, previewAt) {
@@ -978,11 +1307,30 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     startWiring(anchor, source) {
       return run((follow) => afterRename(() => startWiring(followPin(follow, anchor), source)));
     },
+    branchFrom(wire, source, start) {
+      return run((follow) => afterRename(() => {
+        const anchor = followPin(follow, wire.from);
+        startWiring(anchor, source, { fresh: true, start });
+        if (source === "keyboard" && wiring()) focus({ kind: "pin", pin: anchor });
+      }));
+    },
     aimWiring(end, over) {
       void run((follow) => aim(end, over && followPin(follow, over)));
     },
     finishWiring(target, at) {
       return run((follow) => finishWiring(target && followPin(follow, target), at));
+    },
+    dropWire(at) {
+      return run(() => dropWire(at));
+    },
+    attach(choice) {
+      return run(() => attach(choice));
+    },
+    inspect(inspection) {
+      const { inspected } = state;
+      const key = (shown: Inspection | undefined) => shown && `${shown.target.kind === "pin" ? pinKey(shown.target.pin)
+        : `${pinKey(shown.target.wire.from)}>${wireKey(shown.target.wire)}`}@${shown.at.x},${shown.at.y}`;
+      if (key(inspected) !== key(inspection)) update({ inspected: inspection });
     },
     activatePin(pin) {
       return run((follow) => {
@@ -1001,10 +1349,12 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (state.interaction.kind !== "moving" || state.interaction.id !== current) {
           drop();
           dragStart = state.draft;
-          update({ interaction: { kind: "moving", id: current } });
+          const selected = selectedComponents(state.selection).includes(current);
+          update({ interaction: { kind: "moving", id: current }, ...(!selected && { selection: { kind: "component", id: current } }) });
         }
-        const { draft } = state;
-        update({ draft: { ...draft, positions: new Map(draft.positions).set(current, clampPosition(to)) } });
+        const from = dragStart!.positions.get(current)!;
+        const offset = { x: to.x - from.x, y: to.y - from.y };
+        update({ draft: moveFrom(dragStart!, selectedComponents(state.selection), offset) });
       });
     },
     dropComponent() {
@@ -1023,6 +1373,18 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         record({ before, after: state.draft });
       });
     },
+    nudgeSelection(steps) {
+      void run(() => {
+        drop();
+        relayout(moveFrom(state.draft, selectedComponents(state.selection), { x: steps.x * GRID_STEP, y: steps.y * GRID_STEP }));
+      });
+    },
+    arrangeSelection(arrangement) {
+      void run(() => {
+        drop();
+        relayout(moveComponents(state.draft, arrange(state.draft, state.definitions, selectedComponents(state.selection), arrangement)));
+      });
+    },
 
     undo: () => run(() => travel(undoSteps, redoSteps, "before")),
     redo: () => run(() => travel(redoSteps, undoSteps, "after")),
@@ -1036,34 +1398,97 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         if (selection?.kind === "wire") {
           const key = pinKey(followPin(follow, selection.wire.to));
           const wire = state.draft.netlist.wires.find((candidate) => wireKey(candidate) === key);
-          update({ selection: wire && { kind: "wire", wire } });
+          chosenWire = wire && { kind: "wire", wire };
+          update({ selection: chosenWire });
+          return;
+        }
+        if (selection?.kind === "components") {
+          selectIds(selection.ids.map(follow));
           return;
         }
         update({ selection: undefined });
+      });
+    },
+    selectComponents(ids) {
+      void run((follow) => selectIds(ids.map(follow)));
+    },
+    toggleSelected(id) {
+      void run((follow) => {
+        const current = follow(id);
+        const selected = selectedComponents(state.selection);
+        selectIds(selected.includes(current) ? selected.filter((other) => other !== current) : [...selected, current]);
+      });
+    },
+    selectAll() {
+      void run(() => {
+        if (state.interaction.kind === "idle") selectIds(state.draft.netlist.components.map(({ id }) => id));
       });
     },
     removeSelection() {
       return run(async () => {
         const { selection } = state;
         if (!selection) return;
-        const next = selection.kind === "component"
-          ? removeComponent(state.draft, selection.id)
-          : disconnect(state.draft, selection.wire);
+        const next = selection.kind === "wire"
+          ? disconnect(state.draft, selection.wire)
+          : removeComponents(state.draft, selectedComponents(selection));
         if (await commit(next, undefined, state, state.simulationProblem !== undefined) !== null) return;
         update({ selection: undefined });
         focus({ kind: "canvas" });
       });
     },
 
-    toggleInput(id) {
-      return run((follow) => {
-        const current = follow(id);
-        const index = state.draft.netlist.components.findIndex((part) => part.id === current);
-        const part = state.draft.netlist.components[index];
-        if (part?.type !== "INPUT" || "width" in part) return;
-        const next = state.levels.components[index] === 1 ? 0 : 1;
-        return simulate(() => engine.setInputs({ [current]: next }), `${current} is ${next}.`, `Could not toggle ${current}`);
+    copySelection() {
+      void run(() => {
+        const bundle = captureBundle(state.draft, state.definitions, selectedComponents(state.selection));
+        if (!bundle) return;
+        clipboard = bundle;
+        update({ announcement: `Copied ${componentCount(bundle.components.length)}.` });
       });
+    },
+    cutSelection() {
+      return run(async () => {
+        const ids = selectedComponents(state.selection);
+        const bundle = captureBundle(state.draft, state.definitions, ids);
+        if (!bundle) return;
+        if (await commit(removeComponents(state.draft, ids), undefined, state, state.simulationProblem !== undefined) !== null) return;
+        clipboard = bundle;
+        update({ selection: undefined });
+        update({ announcement: `Cut ${componentCount(bundle.components.length)}.` });
+        focus({ kind: "canvas" });
+      });
+    },
+    paste(at) {
+      void run(() => afterRename(() => {
+        if (clipboard) startPasting(clipboard, at);
+        else update({ announcement: "Copy components first, then paste them." });
+      }));
+    },
+    duplicateSelection(at) {
+      void run(() => afterRename(() => {
+        const bundle = captureBundle(state.draft, state.definitions, selectedComponents(state.selection));
+        if (bundle) startPasting(bundle, at);
+      }));
+    },
+    placePaste(at, again = false) {
+      return run(async () => {
+        const pasting = state.interaction.kind === "pasting" ? state.interaction : undefined;
+        if (!pasting) return;
+        const { draft, ids } = pasteBundle(state.draft, pasting.bundle, at);
+        const reason = await commit(draft, undefined, pasting.context);
+        if (reason !== null) {
+          update({ interaction: { kind: "idle" } });
+          notify(reason, at);
+        } else if (again) {
+          update({ interaction: { ...pasting, at } });
+        } else {
+          update({ interaction: { kind: "idle" }, selection: componentSelection(ids) });
+        }
+        focus({ kind: "canvas" });
+      });
+    },
+
+    toggleInput(id) {
+      return changeInput(id, (value) => value.length > 1 ? value : value === "1" ? "0" : "1", "Could not toggle");
     },
     setInitial(id, initial) {
       return run((follow) => afterRename(async () => {
@@ -1095,27 +1520,22 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       }));
     },
     setInputValue(id, value) {
-      return run((follow) => {
-        const part = findComponent(state.draft, follow(id));
-        if (part?.type !== "INPUT" || !("width" in part)) return;
-        if (!validBusValue(value, part.width)) {
-          notify(busValueError(part.width), belowNameField(part.id));
-          return;
-        }
-        return simulate(() => engine.setInputs({ [part.id]: value }), `${part.id} is ${value}.`, `Could not set ${part.id}`);
-      });
+      return changeInput(id, () => value);
+    },
+    setInputBit(id, bit, level) {
+      return changeInput(id, (value) => withBit(value, bit, level));
     },
     setWidth(id, width) {
       return run((follow) => afterRename(async () => {
         const { draft } = state;
         const part = findComponent(draft, follow(id));
-        if (!part || !("width" in part) || part.width === width || !validBusWidth(width)) return;
+        const replacement = part && widthOf(part) !== width ? atWidth(part, width) : undefined;
+        if (!part || !replacement) return;
         const at = belowNameField(part.id);
         if (draft.netlist.wires.some(({ from, to }) => from.component === part.id || to.component === part.id)) {
           notify("Disconnect the component’s wires before changing its width.", at);
           return;
         }
-        const replacement = part.type === "INPUT" ? { ...part, width, initial: "0".repeat(width) } : { ...part, width };
         const components = draft.netlist.components.map((candidate) => candidate === part ? replacement : candidate);
         const reason = await commit({ ...draft, netlist: { ...draft.netlist, components } });
         if (reason !== null) notify(reason, at);
@@ -1138,21 +1558,50 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run(() => {
         if (!canResetSimulation(state)) return;
         const { netlist } = state.draft;
-        return simulate(async () => (await simulateDraft(netlist, state, {})).levels, "Simulation reset.", "Simulation reset failed");
+        return simulate(async () => (await simulateDraft(netlist, state, {})).levels, "Simulation reset.", "Simulation reset failed", "reset");
+      });
+    },
+    setClockInterval(milliseconds) {
+      if (!Number.isFinite(milliseconds) || milliseconds <= 0 || milliseconds === state.clockInterval) return;
+      update({ clockInterval: milliseconds });
+      if (!playback) return;
+      // A new session takes over at once. A step still running for the old one ends without scheduling another.
+      clearTimeout(playback.timer);
+      const session: Playback = {};
+      playback = session;
+      scheduleClockStep(session);
+    },
+    togglePinned(signal) {
+      void run((follow) => {
+        const followed = followPin(follow, signal);
+        const pinned = state.pinned.filter((candidate) => !sameSignal(candidate, followed));
+        if (pinned.length < state.pinned.length) update({ pinned });
+        else if (signalWidth(state.draft, state.definitions, followed) !== undefined) update({ pinned: [...state.pinned, followed] });
+      });
+    },
+    explain(signal) {
+      void run((follow) => {
+        const followed = signal && followPin(follow, signal);
+        if (followed && signalWidth(state.draft, state.definitions, followed) === undefined) return;
+        if (!sameSignal(followed, state.explaining)) update({ explaining: followed });
       });
     },
 
     backOut() {
       void run(() => {
         const { interaction } = state;
-        if (interaction.kind === "picking" || interaction.kind === "placing") {
+        if (interaction.kind === "picking" || interaction.kind === "placing" || interaction.kind === "pasting") {
           update({ interaction: { kind: "idle" } });
           focus({ kind: "canvas" });
         } else if (interaction.kind === "renaming") {
           closeRename(interaction.id);
         } else if (interaction.kind === "wiring") {
           update({ interaction: { kind: "idle" } });
-          notify("Wire canceled.", locate(interaction.anchor), "info");
+          notify(interaction.replaces ? "Wire kept as it was." : "Wire canceled.",
+            interaction.replaces ? interaction.end : locate(interaction.anchor), "info");
+        } else if (interaction.kind === "attaching") {
+          update({ interaction: { kind: "idle" } });
+          notify("Wire canceled.", interaction.at, "info");
         } else {
           update({ selection: undefined, notice: undefined });
         }

@@ -39,11 +39,11 @@ A committed version of a saved circuit.
 
 **Browser draft**
 
-The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision.
+The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision. With unsaved changes, it survives a reload of its tab but not closing it.
 
 **Example circuit**
 
-A circuit provided with the editor to demonstrate how it works. Opening it starts a fresh browser draft that can be edited and saved as a new circuit.
+A circuit provided with the editor to demonstrate how it works. Opening it starts a fresh browser draft that can be edited and saved as a new circuit, unless the tab holds an untitled draft with unsaved changes. That draft opens instead.
 
 **Save conflict**
 
@@ -68,3 +68,7 @@ One simulation action that toggles every CLOCK component once and settles the ci
 **Clock playback**
 
 Automatic repetition of clock steps that can be paused and resumed from the current simulation state.
+
+**Signal history**
+
+The settled readings of the current simulation run in the browser editor, one for each clock step or input change. Reset and every new run start a new history. It is not saved.

@@ -99,3 +99,40 @@ describe("two fingers", () => {
     expect(touches.move(2, { x: 200, y: 200 })).toEqual({ scrollBy: { x: 0, y: 0 }, zoom: 1, anchor: { x: 260, y: 250 } });
   });
 });
+
+describe("holding a finger still", () => {
+  test("a finger held still on empty canvas can pass to the editor, which then follows it without panning", () => {
+    const touches = new TouchGestures(TAP_SLOP);
+    touches.press(1, { x: 100, y: 100 }, "canvas");
+    touches.move(1, { x: 102, y: 101 });
+
+    expect(touches.claim(1)).toBe(true);
+    expect(touches.handles(1)).toBe(false);
+    expect(touches.move(1, { x: 160, y: 140 })).toBeUndefined();
+    expect(touches.release(1)).toBe(false);
+  });
+
+  test("a finger that already panned, or joined a pinch, stays with the view", () => {
+    const panned = new TouchGestures(TAP_SLOP);
+    panned.press(1, { x: 100, y: 100 }, "canvas");
+    panned.move(1, { x: 120, y: 100 });
+    expect(panned.claim(1)).toBe(false);
+    expect(panned.handles(1)).toBe(true);
+
+    const pinched = new TouchGestures(TAP_SLOP);
+    pinched.press(1, { x: 100, y: 100 }, "canvas");
+    pinched.press(2, { x: 200, y: 100 }, "canvas");
+    pinched.release(2);
+    expect(pinched.claim(1)).toBe(false);
+    expect(pinched.claim(3)).toBe(false);
+  });
+
+  test("a second finger takes a claimed finger back for a pinch", () => {
+    const touches = new TouchGestures(TAP_SLOP);
+    touches.press(1, { x: 100, y: 100 }, "canvas");
+    touches.claim(1);
+
+    expect(touches.press(2, { x: 200, y: 100 }, "canvas")).toBe("pinch");
+    expect(touches.handles(1)).toBe(true);
+  });
+});

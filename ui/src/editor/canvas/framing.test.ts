@@ -14,6 +14,15 @@ describe("fitting a circuit", () => {
       .toEqual({ center: { x: 250, y: 170 }, scale: 2 });
   });
 
+  test("controls floating over the top and bottom of the view leave the circuit in the clear space between them", () => {
+    const framing = fitFraming({ x: 40, y: 100, width: 600, height: 250 }, { width: 1000, height: 400 }, { top: 48, bottom: 96 });
+
+    expect(framing.scale).toBeCloseTo(0.832);
+    // The circuit's middle shows halfway between the controls: at y 176 of the 400 px view.
+    expect(200 + (225 - framing.center.y) * framing.scale).toBeCloseTo(176);
+    expect(framing.center.x).toBe(340);
+  });
+
   test("an empty sheet opens at 100% with its origin in the top-left corner", () => {
     expect(fitFraming({ x: 0, y: 0, width: 0, height: 0 }, { width: 1000, height: 800 }))
       .toEqual({ center: { x: 500, y: 400 }, scale: 1 });

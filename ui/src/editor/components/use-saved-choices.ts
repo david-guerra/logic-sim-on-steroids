@@ -6,11 +6,11 @@ import { useEditor, useEditorView } from "./editor-context";
 
 /** Each picker opening and each library refresh gets its own eligibility check. */
 export function useSavedChoices(source: Point | "library" | undefined) {
-  const { model, workspace: { companion, saved, camera } } = useEditorView();
+  const { model, workspace: { companion, saved, camera, savedGeneration } } = useEditorView();
   const draftRootId = useEditor(state => state.rootId);
   const rootId = saved?.id ?? draftRootId;
   const [revision, setRevision] = useState(0);
-  const request = useMemo(() => ({ companion, rootId, source, revision }), [companion, rootId, source, revision]);
+  const request = useMemo(() => ({ companion, rootId, source, revision, savedGeneration }), [companion, rootId, source, revision, savedGeneration]);
   const [list, setList] = useState<{
     request: typeof request;
     circuits?: SavedCircuitSummary[];
@@ -70,7 +70,7 @@ export function useSavedChoices(source: Point | "library" | undefined) {
 
   return {
     circuits: current?.circuits ?? [], error: current?.error, opening: current?.opening,
-    offline: !companion, loading: companion && !current,
+    offline: !companion, loading: companion && !current, rootId,
     reload: () => setRevision(value => value + 1), placeSaved,
   };
 }

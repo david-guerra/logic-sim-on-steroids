@@ -1,9 +1,11 @@
-import type { AuthoringComponent } from "../../../../engine/types";
+import type { AuthoringComponent, AuthoringWire } from "../../../../engine/types";
+import type { CircuitDefinition } from "../../../../server/src/companion-protocol";
 import type { Point } from "../../circuit-pins";
-import { PINS } from "../../circuit-pins";
-import { findComponent, type Draft, type PinRef } from "./circuit-edits";
-import type { Selection } from "./editor-model";
+import { PINS, PORT_OUT } from "../../circuit-pins";
+import { findComponent, pinKey, wireKey, type Draft, type PinRef } from "./circuit-edits";
+import type { Selection } from "./selection";
 import { definitionOf, pinsFor, SUBCIRCUIT_WIDTH, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
+import { routeMidpoint, routeNets, type Facing, type NetRequest, type RouteEnd } from "./wire-routes";
 
 export type { Point };
 
@@ -64,9 +66,65 @@ export function pinNear(draft: Draft, definitions: Definitions, point: Point, re
   return nearest;
 }
 
+/** The top-left limit for a component's origin, which keeps its body and label inside the canvas. */
+const ORIGIN_MIN: Point = { x: 12, y: 48 };
+
 /** Keeps a component's origin far enough inside the canvas for its body and label to show. */
 export function clampPosition({ x, y }: Point): Point {
-  return { x: Math.max(12, x), y: Math.max(48, y) };
+  return { x: Math.max(ORIGIN_MIN.x, x), y: Math.max(ORIGIN_MIN.y, y) };
+}
+
+/**
+ * Limits a move shared by several components so that each stays inside the canvas. The group keeps its shape: at the
+ * edge it stops, instead of the components bunching up.
+ */
+export function clampOffset(origins: Iterable<Point>, offset: Point): Point {
+  let { x, y } = offset;
+  for (const origin of origins) {
+    x = Math.max(x, ORIGIN_MIN.x - origin.x);
+    y = Math.max(y, ORIGIN_MIN.y - origin.y);
+  }
+  return { x, y };
+}
+
+/**
+ * The area a component covers, relative to its origin: from its input pins to its output pins, and from its ID label
+ * to the bottom of its body. It matches the drag handle, widened to the pins.
+ */
+export function footprint(part: AuthoringComponent, definition?: CircuitDefinition, wires?: AuthoringWire[]): Point & Size {
+  const primitive = part.type !== "SUBCIRCUIT" && part.type !== "LOW" && !("width" in part);
+  const rows = primitive ? [] : pinsFor(part, definition, wires).map(({ offset }) => offset.y);
+  const bottom = primitive ? 45 : Math.max(0, ...rows) + 15;
+  return { x: 0, y: HANDLE_TOP, width: part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH : PORT_OUT, height: bottom - HANDLE_TOP };
+}
+
+/** Where a component's footprint sits on the canvas. */
+export function placedFootprint(draft: Draft, definitions: Definitions, id: string): Point & Size {
+  const part = findComponent(draft, id)!;
+  const box = footprint(part, definitionOf(part, definitions), draft.netlist.wires);
+  const { x, y } = draft.positions.get(id)!;
+  return { ...box, x: x + box.x, y: y + box.y };
+}
+
+/** The smallest box around several boxes. */
+export function boxAround(boxes: Iterable<Point & Size>): Point & Size {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const { x, y, width, height } of boxes) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x + width);
+    bottom = Math.max(bottom, y + height);
+  }
+  return left === Infinity ? { x: 0, y: 0, width: 0, height: 0 } : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** The components whose footprints meet a box on the canvas, in netlist order. */
+export function componentsInBox(draft: Draft, definitions: Definitions, box: Point & Size): string[] {
+  return draft.netlist.components.filter(({ id }) => {
+    const area = placedFootprint(draft, definitions, id);
+    return area.x <= box.x + box.width && box.x <= area.x + area.width
+      && area.y <= box.y + box.height && box.y <= area.y + area.height;
+  }).map(({ id }) => id);
 }
 
 export function placementOrigin(type: AuthoringComponent["type"], at: Point) {
@@ -93,26 +151,93 @@ export function canvasSize(draft: Draft, definitions: Definitions, viewport: Siz
   return { width: Math.max(viewport.width, right), height: Math.max(viewport.height, bottom) };
 }
 
+/** The direction a wire leaves a pin in. Every pin faces its usual way until parts can turn: inputs left, outputs right. */
+export function pinFacing({ direction }: Pick<PinDescriptor, "direction">): Facing {
+  return direction === "output" ? "right" : "left";
+}
+
+/** Identifies a wire's route by both of its pins. */
+export const routeKey = (wire: AuthoringWire) => `${pinKey(wire.from)}>${wireKey(wire)}`;
+
+/** Every wire's right-angled route, keyed by `routeKey`, and the junctions of each net, keyed by its source pin. */
+export interface WireRoutes {
+  paths: ReadonlyMap<string, Point[]>;
+  junctions: ReadonlyMap<string, Point[]>;
+}
+
 /**
- * The cubic Bézier curve a wire follows from an output pin to an input pin: its start, two control points, and end.
- * It leaves and enters the pins horizontally.
+ * Routes the wires among components at the given origins. Wires whose pins cannot be found, as in a draft paused on a
+ * missing saved circuit, are left out.
  */
-export function wireCurve(start: Point, end: Point): [Point, Point, Point, Point] {
-  const reach = Math.max(32, (end.x - start.x) / 2);
-  return [start, { x: start.x + reach, y: start.y }, { x: end.x - reach, y: end.y }, end];
+export function routeLayout(
+  { components, wires }: { components: readonly AuthoringComponent[]; wires: readonly AuthoringWire[] },
+  positions: ReadonlyMap<string, Point>, definitions: Definitions,
+): WireRoutes {
+  const placed = new Map<string, { pins: PinDescriptor[]; box: Point & Size; at: Point }>();
+  for (const part of components) {
+    const at = positions.get(part.id);
+    if (!at) continue;
+    const definition = definitionOf(part, definitions);
+    const pins = pinsFor(part, definition, wires);
+    // Keep wires clear of the ID above the body and the last row of pins below it.
+    const bottom = Math.max(part.type === "SUBCIRCUIT" ? 14 : 22, ...pins.map(({ offset }) => offset.y + 14));
+    const width = part.type === "SUBCIRCUIT" ? SUBCIRCUIT_WIDTH : PORT_OUT;
+    const box = { x: at.x, y: at.y + HANDLE_TOP, width, height: bottom - HANDLE_TOP };
+    placed.set(part.id, { pins, box, at });
+  }
+  const end = ({ component, pin }: PinRef, direction: PinDescriptor["direction"]): RouteEnd | undefined => {
+    const layout = placed.get(component);
+    const descriptor = layout?.pins.find((candidate) => candidate.id === pin && candidate.direction === direction);
+    return layout && descriptor && { x: layout.at.x + descriptor.offset.x, y: layout.at.y + descriptor.offset.y, facing: pinFacing(descriptor) };
+  };
+  const nets = new Map<string, NetRequest & { targets: NetRequest["targets"][number][] }>();
+  for (const wire of wires) {
+    const source = end(wire.from, "output");
+    const target = end(wire.to, "input");
+    if (!source || !target) continue;
+    const key = pinKey(wire.from);
+    let net = nets.get(key);
+    if (!net) nets.set(key, net = { source, sourceBox: placed.get(wire.from.component)!.box, targets: [] });
+    net.targets.push({ key: routeKey(wire), end: target, box: placed.get(wire.to.component)!.box });
+  }
+  const routed = routeNets([...nets.values()], [...placed.values()].map(({ box }) => box));
+  const paths = new Map<string, Point[]>();
+  const junctions = new Map<string, Point[]>();
+  [...nets.keys()].forEach((key, index) => {
+    for (const [wire, points] of routed[index].paths) paths.set(wire, points);
+    junctions.set(key, routed[index].junctions);
+  });
+  return { paths, junctions };
 }
 
-/** The middle of a wire's curve. The curve is symmetric about this point, so it also halves the wire's length. */
-export function wireMidpoint(start: Point, end: Point): Point {
-  const [p0, p1, p2, p3] = wireCurve(start, end);
-  return { x: (p0.x + 3 * p1.x + 3 * p2.x + p3.x) / 8, y: (p0.y + 3 * p1.y + 3 * p2.y + p3.y) / 8 };
+/** The routes last computed for each layout, so the renderer and the selection point share one routing pass. */
+const routed = new WeakMap<Draft["positions"], { netlist: Draft["netlist"]; definitions: Definitions; routes: WireRoutes }>();
+
+/** The draft's wire routes. They change only when the layout, the netlist or the saved definitions do. */
+export function wireRoutes(draft: Draft, definitions: Definitions): WireRoutes {
+  const cached = routed.get(draft.positions);
+  if (cached?.netlist === draft.netlist && cached.definitions === definitions) return cached.routes;
+  const routes = routeLayout(draft.netlist, draft.positions, definitions);
+  routed.set(draft.positions, { netlist: draft.netlist, definitions, routes });
+  return routes;
 }
 
-/** Where a selection sits: where the component's first pin row crosses its handle, or halfway along the wire. */
+/** The point halfway along a wire's route. */
+export function wireMidpoint(draft: Draft, definitions: Definitions, wire: AuthoringWire): Point | undefined {
+  const points = wireRoutes(draft, definitions).paths.get(routeKey(wire));
+  return points && routeMidpoint(points);
+}
+
+/**
+ * Where a selection sits: where the component's first pin row crosses its handle, halfway along the wire's route, or the
+ * middle of several components.
+ */
 export function selectionPoint(draft: Draft, definitions: Definitions, selection: Selection | undefined): Point | undefined {
-  if (selection?.kind === "wire") {
-    const { from, to } = selection.wire;
-    return wireMidpoint(pinLocation(draft, definitions, from, "output"), pinLocation(draft, definitions, to, "input"));
+  if (selection?.kind === "wire") return wireMidpoint(draft, definitions, selection.wire);
+  if (selection?.kind === "components") {
+    const { x, y, width, height } = boxAround(selection.ids.filter((id) => findComponent(draft, id))
+      .map((id) => placedFootprint(draft, definitions, id)));
+    return width ? { x: x + width / 2, y: y + height / 2 } : undefined;
   }
   const part = selection && findComponent(draft, selection.id);
   const at = part && draft.positions.get(part.id);

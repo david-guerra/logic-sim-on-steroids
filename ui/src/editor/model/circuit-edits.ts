@@ -55,21 +55,31 @@ export function renameComponent({ netlist, positions }: Draft, from: string, to:
   };
 }
 
-/** Removes a component together with the wires attached to it. */
-export function removeComponent({ netlist, positions }: Draft, id: string): Draft {
-  const nextPositions = new Map(positions);
-  nextPositions.delete(id);
+/** Removes several components together with every wire attached to any of them. */
+export function removeComponents({ netlist, positions }: Draft, ids: Iterable<string>): Draft {
+  const gone = new Set(ids);
   return {
     netlist: {
-      components: netlist.components.filter((part) => part.id !== id),
-      wires: netlist.wires.filter(({ from, to }) => from.component !== id && to.component !== id),
+      components: netlist.components.filter((part) => !gone.has(part.id)),
+      wires: netlist.wires.filter(({ from, to }) => !gone.has(from.component) && !gone.has(to.component)),
     },
-    positions: nextPositions,
+    positions: new Map([...positions].filter(([id]) => !gone.has(id))),
   };
+}
+
+/** Puts components at new positions, keeping the netlist. */
+export function moveComponents(draft: Draft, moves: ReadonlyMap<string, Point>): Draft {
+  return { ...draft, positions: new Map([...draft.positions, ...moves]) };
 }
 
 export function connect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {
   return { netlist: { ...netlist, wires: [...netlist.wires, wire] }, positions };
+}
+
+/** Moves an end of the wire that drives `old`'s input pin, keeping the wire's place among the others. */
+export function reconnect({ netlist, positions }: Draft, old: AuthoringWire, wire: AuthoringWire): Draft {
+  const key = wireKey(old);
+  return { netlist: { ...netlist, wires: netlist.wires.map((candidate) => (wireKey(candidate) === key ? wire : candidate)) }, positions };
 }
 
 export function disconnect({ netlist, positions }: Draft, wire: AuthoringWire): Draft {

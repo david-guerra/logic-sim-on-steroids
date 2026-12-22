@@ -42,6 +42,16 @@ export class TouchGestures {
     return "editor";
   }
 
+  /**
+   * Hands a lone finger that has not moved the view to the editor, such as one held still to draw a selection box.
+   * The editor then follows it as one that landed on the circuit. Returns whether the editor took it.
+   */
+  claim(id: number) {
+    if (!this.fingers.has(id) || this.fingers.size > 1 || this.gesture || this.editorFinger !== undefined) return false;
+    this.editorFinger = id;
+    return true;
+  }
+
   /** Whether the view handles this finger, so the editor must leave it alone. */
   handles(id: number) {
     return this.fingers.has(id) && id !== this.editorFinger;

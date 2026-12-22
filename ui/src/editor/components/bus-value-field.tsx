@@ -19,10 +19,10 @@ export function BusValueField({ label, value, onCommit, onClose }: Props) {
       onClose?.(true);
     }}>
       <label className="flex items-center gap-1 text-xs font-medium">
-        <span className={onClose ? "sr-only" : "text-background"}>{label}</span>
+        <span className={onClose ? "sr-only" : "text-muted-foreground"}>{label}</span>
         <input type="text" spellCheck={false} autoComplete="off" value={edit ?? value}
           aria-label={label} autoFocus={Boolean(onClose)} onFocus={event => event.currentTarget.select()}
-          className="h-6 w-20 rounded-sm border border-current bg-primary px-1 font-mono text-background focus-visible:outline-background"
+          className="touch-target h-7 w-20 rounded-md border border-input bg-background px-1.5 font-mono text-foreground"
           onChange={event => setEdit(event.currentTarget.value.toUpperCase())}
           onKeyDown={event => {
             if (event.key !== "Escape") return;

@@ -192,32 +192,43 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     content.requestAnimationFrame(zoom);
   `));
   const zoomSamples = await driver.executeAsyncScript("window.zoomIntervals.then(arguments[0]);");
-  const wheelSamples = await driver.executeAsyncScript(`
-    const done = arguments[0];
+  const wheel = await driver.executeAsyncScript(`
+    const [updates, done] = arguments;
     const canvas = document.querySelector('#circuit');
     const zoom = document.querySelector('[aria-label="Reset zoom to 100%"]');
-    if (!zoom) return done([]);
+    // Both historical comparison builds predate editor zoom, including df261d4 in target mode.
+    if (!zoom && !document.querySelector('[aria-label="Zoom in"], [aria-label="Zoom out"], #hand-tool')) return done(null);
+    if (!zoom) throw new Error("Editor zoom controls are missing the scale readout");
     const intervals = [];
-    const initialZoom = zoom.textContent;
+    const scales = [];
     let last;
     function frame(now) {
+      // Check the previous update without forcing a layout during the measurement.
+      scales.push(parseInt(zoom.textContent, 10));
+      if (scales.length > updates) return done({ intervals, scales });
       if (last !== undefined) intervals.push(now - last);
-      if (intervals.length === 1 && zoom.textContent === initialZoom) return done(null);
       last = now;
       const deltaY = intervals.length % 24 < 12 ? -11 : 11;
       canvas.dispatchEvent(new WheelEvent('wheel', { clientX: 400, clientY: 400, deltaY, cancelable: true }));
-
-      if (intervals.length < 119) requestAnimationFrame(frame);
-      else done(intervals);
+      requestAnimationFrame(frame);
     }
     requestAnimationFrame(frame);
-  `);
+  `, zoomUpdates);
   await click(play);
-  assert.ok(wheelSamples, "editor wheel zoom should change the displayed scale");
   assert.equal(zoomSamples.length, zoomUpdates - 1, "measure every zoom frame interval");
   const results = {};
   const measurements = { wire: wireSamples, pause: pauseSamples, pan: panSamples, zoom: zoomSamples };
-  if (wheelSamples.length) measurements.wheel = wheelSamples;
+  if (wheel) {
+    const { intervals, scales } = wheel;
+    assert.equal(intervals.length, zoomUpdates - 1, "measure every editor wheel frame interval");
+    assert.equal(scales[0], 100, "start at 100% editor zoom after Firefox visual zoom");
+    for (let i = 0; i < zoomUpdates; i++) {
+      assert.ok(i % 24 < 12 ? scales[i + 1] > scales[i] : scales[i + 1] < scales[i],
+        `wheel event ${i + 1} should zoom in the requested direction, got ${scales[i]}% → ${scales[i + 1]}%`);
+    }
+    assert.equal(scales.at(-1), scales[0], "opposite wheel movements restore the editor scale");
+    measurements.wheel = intervals;
+  } else t.diagnostic("No editor zoom controls in this build, skipping wheel measurement");
   for (const [name, samples] of Object.entries(measurements)) {
     assert.ok(samples.length >= 30 && samples.every((sample) => Number.isFinite(sample) && sample >= 0), name);
     samples.sort((a, b) => a - b);
@@ -225,5 +236,90 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     t.diagnostic(`${name} p95 ${p95.toFixed(1)} ms (${samples.length} samples)`);
     results[name] = p95;
   }
+  return results;
+}
+
+/**
+ * Times edits of one part of an open saved circuit: 40 keyboard nudges, then 6 pointer drags. It watches only what the
+ * author sees, the part's place and the animation frames, so any build can be compared.
+ */
+export async function measureEditing(t, { driver, find, click, type, reopen }, { id, name, part }) {
+  await reopen(id);
+  await click('[aria-label="Reset zoom to 100%"]');
+  const handle = `[data-component="${part}"] .component-handle`;
+  await driver.executeScript(`
+    const handle = document.querySelector(arguments[0]);
+    handle.scrollIntoView({ block: "center", inline: "center" });
+    handle.focus({ preventScroll: true });
+  `, handle);
+  await type(Key.ENTER);
+  const results = {};
+  const report = (interaction, samples, minimum) => {
+    assert.ok(samples.length >= minimum && samples.every((sample) => Number.isFinite(sample) && sample >= 0),
+      `${interaction} on ${name}: ${JSON.stringify(samples)}`);
+    samples.sort((a, b) => a - b);
+    results[interaction] = samples[Math.ceil(samples.length * 0.95) - 1];
+    t.diagnostic(`${name} ${interaction} p95 ${results[interaction].toFixed(1)} ms, longest ${samples.at(-1).toFixed(1)} ms (${samples.length} samples)`);
+  };
+
+  // From the key press through the first frame after one that finds the part in its new place, as for playback above.
+  // The frames of the next 300 ms show whether work put off until after the edit holds up the page.
+  const nudges = [];
+  const after = [];
+  for (let sample = 0; sample < 40; sample++) {
+    await driver.executeScript(`
+      const part = document.querySelector(arguments[0]).closest("[data-component]");
+      window.nudgeTiming = new Promise((resolve) => document.addEventListener("keydown", (press) => {
+        const before = part.getAttribute("transform");
+        const frames = [];
+        let moved = false, latency, last;
+        requestAnimationFrame(function frame(now) {
+          if (latency !== undefined) frames.push(now - last);
+          else if (moved) latency = performance.now() - press.timeStamp;
+          moved ||= part.getAttribute("transform") !== before;
+          last = now;
+          const elapsed = performance.now() - press.timeStamp;
+          if (elapsed > 2000 || elapsed > latency + 300) return resolve({ latency, longest: Math.max(...frames) });
+          requestAnimationFrame(frame);
+        });
+      }, { capture: true, once: true }));
+    `, handle);
+    await type(sample % 2 === 0 ? Key.ARROW_DOWN : Key.ARROW_UP);
+    const { latency, longest } = await driver.executeAsyncScript("window.nudgeTiming.then(arguments[0])");
+    nudges.push(latency);
+    after.push(longest);
+  }
+  report("nudge", nudges, 40);
+  report("longest frame after a nudge", after, 40);
+
+  // Every frame between the press and the release, then the longest frame while the drop settles.
+  const drags = [];
+  const drops = [];
+  for (let drag = 0; drag < 6; drag++) {
+    const { x, y, width, height } = await (await find(handle)).getRect();
+    const start = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+    const before = await (await find(`[data-component="${part}"]`)).getAttribute("transform");
+    await driver.executeScript(`
+      window.dragTiming = new Promise((resolve) => document.addEventListener("pointerdown", () => {
+        const frames = [], settling = [];
+        let last, released;
+        document.addEventListener("pointerup", (event) => { released = event.timeStamp; }, { capture: true, once: true });
+        requestAnimationFrame(function frame(now) {
+          if (last !== undefined) (released === undefined ? frames : settling).push(now - last);
+          last = now;
+          if (released !== undefined && now - released > 300) return resolve({ frames, drop: Math.max(...settling) });
+          requestAnimationFrame(frame);
+        });
+      }, { capture: true, once: true }));
+    `);
+    const away = drag % 2 === 0 ? 1 : -1;
+    await driver.actions().move(start).press().move({ x: start.x + 60 * away, y: start.y + 24 * away, duration: 700 }).release().perform();
+    const { frames, drop } = await driver.executeAsyncScript("window.dragTiming.then(arguments[0])");
+    assert.notEqual(await (await find(`[data-component="${part}"]`)).getAttribute("transform"), before, `drag ${drag + 1} moves ${part} on ${name}`);
+    drags.push(...frames);
+    drops.push(drop);
+  }
+  report("drag frame", drags, 60);
+  report("longest frame after a drop", drops, 6);
   return results;
 }

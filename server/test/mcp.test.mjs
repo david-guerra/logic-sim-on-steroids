@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -244,6 +246,74 @@ test("stdio lists, inspects, tests, and rewires a saved circuit after its file i
   assert.equal(replies[loser].structuredContent.current_revision, winner.structuredContent.circuit.revision);
   assert.deepEqual(replies[loser].structuredContent.rejected_edit, competingEdits[loser]);
   assert.deepEqual((await inspect()).structuredContent, winner.structuredContent);
+});
+
+async function connectWorkspaceClient(t, code) {
+  const client = new Client({ name: "logic-sim-list-test", version: "1.0.0" });
+  t.after(() => client.close());
+  await client.connect(new StdioClientTransport({
+    command: process.execPath, args: [bundledEntry], cwd: tmpdir(), env: { LOGIC_SIM_PAIRING_CODE: code },
+  }));
+  return client;
+}
+
+test("list_circuits names the files left out beside the saved circuits", { timeout: 15_000 }, async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-mcp-left-out-"));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const write = async (name) => {
+    const circuit = {
+      version: 1, id: randomUUID(), revision: randomUUID(),
+      netlist: { components: [{ id: "A", type: "INPUT" }], wires: [] }, positions: { A: { x: 120, y: 120 } },
+    };
+    await writeFile(join(workspace, `${name}.json`), JSON.stringify(circuit));
+    return { id: circuit.id, name, revision: circuit.revision };
+  };
+  const good = await write("good");
+  const twin = await write("twin");
+  await copyFile(join(workspace, "twin.json"), join(workspace, "twin copy.json"));
+  await writeFile(join(workspace, "torn.json"), "{");
+  const client = await connectWorkspaceClient(t, await startCompanion(t, workspace));
+  const list = () => client.callTool({ name: "list_circuits", arguments: {} });
+
+  const listed = await list();
+  assert.ok(!listed.isError, JSON.stringify(listed));
+  const files = listed.structuredContent.left_out_files;
+  assert.deepEqual(listed.structuredContent, { circuits: [good], left_out_files: files });
+  assert.deepEqual(files?.map(({ file }) => file), ["torn.json", "twin copy.json", "twin.json"]);
+  for (const [index, meaning] of [/damaged/i, /same circuit as .*twin\.json/i, /same circuit as .*twin copy\.json/i].entries()) {
+    assert.match(files[index].reason, meaning);
+  }
+  assert.deepEqual(JSON.parse(listed.content[0].text), listed.structuredContent);
+  const inspected = await client.callTool({ name: "inspect_circuit", arguments: { id: twin.id } });
+  assert.equal(inspected.isError, true);
+  assert.match(inspected.content[0].text, /twin( copy)?\.json[\s\S]*same circuit as/i);
+
+  await rm(join(workspace, "twin copy.json"));
+  await rm(join(workspace, "torn.json"));
+  const repaired = await list();
+  assert.deepEqual(repaired.structuredContent, { circuits: [good, twin] });
+  assert.deepEqual(JSON.parse(repaired.content[0].text), repaired.structuredContent);
+});
+
+test("list_circuits works with an older companion that cannot report files left out", { timeout: 15_000 }, async (t) => {
+  const circuits = [{ id: randomUUID(), name: "half-adder", revision: randomUUID() }];
+  const companion = createServer((request, response) => {
+    const known = request.url === "/circuits";
+    response.writeHead(known ? 200 : 404, { "content-type": "application/json; charset=utf-8" });
+    response.end(JSON.stringify(known ? circuits : { error: "The companion route was not found." }));
+  });
+  await new Promise((resolve, reject) => {
+    companion.once("error", reject);
+    companion.listen(43167, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise((resolve) => {
+    companion.close(resolve);
+    companion.closeAllConnections();
+  }));
+  const client = await connectWorkspaceClient(t, "older-companion-code");
+  const listed = await client.callTool({ name: "list_circuits", arguments: {} });
+  assert.ok(!listed.isError, JSON.stringify(listed));
+  assert.deepEqual(listed.structuredContent, { circuits });
 });
 
 test("stdio tests a linked circuit using the current saved child revision", { timeout: 15_000 }, async (t) => {

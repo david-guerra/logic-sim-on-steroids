@@ -4,7 +4,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { ZodError } from "zod";
 import { CircuitSimulator, initSync } from "../../engine/pkg/engine.js";
 import wasm from "../../engine/pkg/engine_bg.wasm";
-import { COMPANION_HOST, COMPANION_PORT, COMPANION_URL, WORKSPACE_HEADER, type WorkspaceInfo } from "./companion-protocol";
+import {
+  COMPANION_HOST, COMPANION_PORT, COMPANION_URL, LEFT_OUT_PATH, WORKSPACE_HEADER, type WorkspaceInfo,
+} from "./companion-protocol";
 import { MAX_CIRCUIT_BYTES, openWorkspace, WorkspaceError } from "./circuit-workspace";
 
 const PAGES_ORIGIN = "https://david-guerra.github.io";
@@ -116,6 +118,7 @@ export async function startCompanion(workspacePath: string) {
       return reply(response, 200, await workspace.resolveSubcircuits(await json(request)));
     }
     if (request.url === "/circuits" && request.method === "GET") return reply(response, 200, await workspace.list());
+    if (request.url === LEFT_OUT_PATH && request.method === "GET") return reply(response, 200, await workspace.listLeftOut());
     if (request.url === "/circuits" && request.method === "POST") {
       checkWorkspace(request);
       const { saved } = await workspace.save(await json(request));
