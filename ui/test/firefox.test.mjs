@@ -796,6 +796,34 @@ test("Firefox retains conflict recoveries behind an explicit half-adder launch",
   assert.deepEqual(await namedOutputs(driver), {});
 });
 
+test("the home page links to its source, and both pages bring their own icon and fetch nothing external", { timeout: 45_000 }, async (t) => {
+  const url = await servePages(t);
+  const driver = await openFirefox(t);
+  for (const page of ["", "editor.html"]) {
+    await driver.get(url + page);
+    if (page) await driver.wait(until.elementLocated(By.id("circuit")), 5000);
+    else {
+      const [source, ...others] = await driver.findElements(By.css('a[href="https://github.com/david-guerra/logic-sim-on-steroids"]'));
+      assert.ok(await source?.isDisplayed(), "the source is one click away");
+      assert.equal(others.length, 0);
+    }
+    const icon = await driver.executeAsyncScript(`
+      const finish = arguments[arguments.length - 1];
+      const { href } = document.querySelector('link[rel~="icon"]') ?? {};
+      const image = new Image();
+      image.onload = () => finish({ inline: href.startsWith("data:"), loads: true });
+      image.onerror = () => finish({ href, loads: false });
+      image.src = href;
+    `);
+    assert.deepEqual(icon, { inline: true, loads: true }, `the icon of ${page || "the home page"}`);
+    await settle();
+    assert.deepEqual(await driver.executeScript(`
+      return performance.getEntriesByType("resource").map(({ name }) => name)
+        .filter((name) => !name.startsWith(location.origin + "/") && !/^(data|blob):/.test(name));
+    `), [], `${page || "the home page"} fetches only from its own site`);
+  }
+});
+
 test("Firefox starts the first-run flow from the home page at a narrow width", { timeout: 45_000 }, async (t) => {
   const url = await servePages(t);
   const driver = await openFirefox(t);
