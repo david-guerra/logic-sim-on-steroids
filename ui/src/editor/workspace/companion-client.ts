@@ -5,10 +5,14 @@ import {
 
 export class SaveConflict extends Error {}
 
+/** The companion doesn't accept the pairing code. Each restart gives it a new one. */
+export class PairingRefused extends Error {}
+
 export type SavedCircuitBase = SavedCircuitSummary & WorkspaceIdentity;
 export type CompanionClient = Awaited<ReturnType<typeof connectCompanion>>;
 
-export async function connectCompanion(code: string) {
+/** Pairs with the companion. `onRefused` runs whenever it turns the code down, also later on. */
+export async function connectCompanion(code: string, onRefused: () => void) {
   const updateInstructions = "Download the latest companion from the setup page, restart it, and enter its new pairing code.";
 
   async function request<T>(path: string, method = "GET", data?: object, workspaceId?: string): Promise<T> {
@@ -37,6 +41,10 @@ export async function connectCompanion(code: string) {
       if (path === "/workspace" && response.status === 404) throw new Error(updateInstructions);
       const { error, currentRevision } = await response.json() as { error: string; currentRevision?: string };
       if (response.status === 409 && typeof currentRevision === "string") throw new SaveConflict(error);
+      if (response.status === 401) {
+        onRefused();
+        throw new PairingRefused(error);
+      }
       throw new Error(error);
     }
     return response.json() as Promise<T>;

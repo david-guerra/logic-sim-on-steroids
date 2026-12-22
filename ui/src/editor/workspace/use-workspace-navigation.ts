@@ -99,8 +99,9 @@ export function hasSavedRevision({ saved, conflict }: DraftMetadata) {
   return Boolean(saved || conflict?.workspaceId);
 }
 
-export function draftName({ saved, conflict, name, exampleNetlist }: DraftMetadata) {
-  return saved?.name ?? conflict?.name ?? (name || (exampleNetlist ? "Half adder" : "Untitled circuit"));
+/** What the editor calls a draft: its saved circuit's name. A name typed for a first save counts once that save succeeds. */
+export function draftName({ saved, conflict, missing, exampleNetlist }: DraftMetadata) {
+  return (saved ?? conflict ?? missing)?.name ?? (exampleNetlist ? "Half adder" : "Untitled circuit");
 }
 
 /** The drafts that no listed circuit stands for, such as an untitled one. */

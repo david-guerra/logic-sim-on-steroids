@@ -1247,23 +1247,25 @@ test("Firefox saves an edited example after consulting setup", { timeout: 45_000
   await driver.switchTo().window(editorTab);
   assert.equal(await position(), moved);
 
-  const expectError = async (reason) => {
-    const error = await driver.wait(until.elementLocated(By.css("#workspace-error[role=alert]")), 5000);
-    assert.match(await error.getText(), reason);
+  const expectError = async (field, reason) => {
+    await expectReportUnder(driver, field, reason);
+    const error = await find("#workspace-error[role=alert]");
     assert.ok((await error.getAttribute("class")).split(" ").includes("report-error"));
   };
   const pairingCode = await find("#pairing-code");
   await pairingCode.sendKeys("wrong-code");
   await click("#workspace-connect");
-  await expectError(/pairing code printed by the running companion/);
+  await expectError("#pairing-code", /pairing code printed by the running companion/);
+  await expectFocusOn(driver, "pairing-code", "a wrong code leads back to the field");
   await pairingCode.clear();
   await pairingCode.sendKeys(code);
   await click("#workspace-connect");
   const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
   await name.sendKeys("existing");
   await click("#workspace-save");
-  await expectError(/name is already in use/);
+  await expectError("#circuit-name", /name is already in use/);
   assert.deepEqual(JSON.parse(await readFile(join(workspace, "existing.json"), "utf8")), existing);
+  await expectIdentity(find, "Half adder", "Unsaved changes");
   await name.clear();
   await name.sendKeys("first-half-adder");
   await click("#workspace-save");
@@ -2871,13 +2873,13 @@ test("Firefox keeps the original draft and base revision when a copied workspace
   await showWorkspace(driver);
   await (await button("Open second")).click();
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000);
-  await showWorkspace(driver);
-  await driver.wait(until.elementIsEnabled(await find("#workspace-disconnect")), 5000);
-  await click("#workspace-disconnect");
   await companion.stop();
   companion = await launchCompanion(t, copy);
+  await showWorkspace(driver);
+  await driver.wait(until.elementLocated(By.id("pairing-code")), 5000, "Circuit workspace asks for the restarted companion's code");
   await pair();
   await (await button("Keep draft")).click();
+  await expectReportUnder(driver, "#pairing-code", /Draft kept/);
   assert.equal((await findAll("#workspace-save")).length, 0);
   assert.deepEqual(await readCopy(), original);
 
@@ -3498,7 +3500,7 @@ async function openSharedEditor(t, sourceWorkspace, options) {
   const readCircuit = async (name) => JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
   const connect = async (pairingCode = code) => {
     await showWorkspace(driver);
-    await (await find("#pairing-code")).sendKeys(pairingCode);
+    await (await driver.wait(until.elementLocated(By.id("pairing-code")), 5000, "the dialog asks for a code")).sendKeys(pairingCode);
     await click("#workspace-connect");
     const saveButton = await driver.wait(until.elementLocated(By.id("workspace-save")), 5000, "workspace pairing should complete");
     await driver.wait(until.elementIsVisible(saveButton), 5000, "paired workspace should be visible");
@@ -5183,30 +5185,48 @@ async function circuitAction(driver, label) {
   await driver.findElement(By.xpath(`//div[@id="circuit-menu"]//*[self::button or self::a][starts-with(normalize-space(.), "${label}")]`)).click();
 }
 
+const expectFocusOn = (driver, id, message) =>
+  driver.wait(() => driver.executeScript("return document.activeElement.id === arguments[0]", id), 5000, message);
 /** Waits for the circuit name field to take focus, which it can only do once the saved circuits have loaded. */
-const expectNameFocus = (driver, message) =>
-  driver.wait(() => driver.executeScript("return document.activeElement.id === 'circuit-name'"), 3000, message);
+const expectNameFocus = (driver, message) => expectFocusOn(driver, "circuit-name", message);
+/** Waits for a message in Circuit workspace and checks that nothing stands between it and the field above it. */
+async function expectReportUnder(driver, field, pattern) {
+  const report = await driver.wait(until.elementLocated(By.css("#workspace-dialog :is(#workspace-error, #workspace-status)")), 5000);
+  await driver.wait(until.elementTextMatches(report, pattern), 5000);
+  const [above, below] = [await (await driver.findElement(By.css(field))).getRect(), await report.getRect()];
+  const gap = below.y - above.y - above.height;
+  assert.ok(gap >= 0 && gap <= 16, `"${await report.getText()}" stands ${gap} px below ${field}`);
+}
+/** Checks that a finished save left the keyboard in the drawing: on the canvas itself, or on the selected part or wire. */
+async function expectFocusInDrawing(driver, selected = "#circuit") {
+  const focused = () => driver.executeScript(`
+    const { activeElement } = document;
+    return document.querySelector(arguments[0])?.contains(activeElement) || activeElement.cloneNode().outerHTML;
+  `, selected);
+  // Focus moves once the page has drawn the saved state. Then it must stay there.
+  await driver.wait(async () => await focused() === true, 3000).catch(() => undefined);
+  assert.equal(await focused(), true, `focus returns to ${selected}`);
+}
 
 test("header Save pairs a disconnected draft, names its first save, and shortcuts update its revision", { timeout: 60_000 }, async (t) => {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-header-save-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   const code = await startCompanion(t, workspace);
-  const { driver, find, click, place, chord } = await openEditor(t);
+  const { driver, find, place, chord, type, drawWire } = await openEditor(t);
   await place("INPUT", "A", 120, 120);
   await expectIdentity(find, "Untitled circuit", "Unsaved changes");
-  const headerSave = await find('header button[aria-keyshortcuts="Control+S Meta+S"]');
+  const headerSave = await find('header button[aria-label="Save circuit"]');
   assert.ok(await headerSave.isDisplayed(), "a dirty draft has a visible Save action");
   await headerSave.click();
-  await driver.wait(until.elementIsVisible(await find("#pairing-code")), 3000);
-  await (await find("#pairing-code")).sendKeys(code);
-  await click("#workspace-connect");
-  await driver.wait(until.elementIsVisible(await find("#circuit-name")), 5000);
-  assert.equal(await (await find("#workspace-save")).isEnabled(), false, "first save requires a name");
+  await expectFocusOn(driver, "pairing-code", "an unpaired Save asks for the code first");
+  await type(code, Key.ENTER);
   await expectNameFocus(driver, "pairing for a save leads to the name");
+  assert.equal(await (await find("#workspace-save")).isEnabled(), false, "first save requires a name");
   await driver.actions().sendKeys("original", Key.ENTER).perform();
   await driver.wait(async () => (await (await find('header [role="status"]')).getText()) === "Saved", 5000);
   const original = JSON.parse(await readFile(join(workspace, "original.json"), "utf8"));
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 3000, "the save the author asked for closes the dialog");
+  await expectFocusInDrawing(driver);
   await place("OUTPUT", "Q", 360, 120);
   await chord("s", Key.CONTROL);
   await driver.wait(async () => JSON.parse(await readFile(join(workspace, "original.json"), "utf8")).revision !== original.revision, 5000);
@@ -5214,6 +5234,17 @@ test("header Save pairs a disconnected draft, names its first save, and shortcut
   assert.equal(updated.id, original.id);
   assert.deepEqual(updated.netlist.components.map(({ id }) => id), ["A", "Q"]);
   await expectIdentity(find, "original", "Saved");
+  await expectFocusInDrawing(driver);
+
+  // The header's Save button goes away once the circuit is saved. Focus moves on to what is selected.
+  await drawWire("A", "Q", "in");
+  await (await find('header button[aria-label="Save circuit"]')).click();
+  await driver.wait(async () => await (await find('header [role="status"]')).getText() === "Saved", 5000);
+  await expectFocusInDrawing(driver, wireElement("Q", "in"));
+  await place("OUTPUT", "Spare", 360, 240);
+  await circuitAction(driver, "Save circuit");
+  await driver.wait(async () => await (await find('header [role="status"]')).getText() === "Saved", 5000);
+  await expectFocusInDrawing(driver);
 });
 
 test("Save on a new draft goes straight to its name and closes once saved, while Circuit workspace stays open", { timeout: 60_000 }, async (t) => {
@@ -5250,6 +5281,7 @@ test("Save on a new draft goes straight to its name and closes once saved, while
   assert.equal(await (await find("#circuit-name")).getAttribute("value"), "first");
   await click("#workspace-save");
   await closed("a successful save closes the dialog Save opened");
+  await expectFocusInDrawing(driver);
   await expectIdentity(find, "first", "Saved");
   assert.deepEqual((await readCircuit("first")).netlist.components.map(({ id }) => id), ["A"]);
 
@@ -5265,6 +5297,7 @@ test("Save on a new draft goes straight to its name and closes once saved, while
   await driver.wait(until.elementIsEnabled(await find("#circuit-name")), 3000);
   await (await find("#circuit-name")).sendKeys("second", Key.ENTER);
   await driver.wait(until.elementTextContains(await driver.wait(until.elementLocated(By.id("workspace-status")), 3000), "Saved second"), 3000);
+  await expectReportUnder(driver, "#workspace-dialog p[title]", /Saved second/);
   await settle();
   assert.equal(await dialog.isDisplayed(), true, "Circuit workspace stays open after a save");
 });
@@ -5293,6 +5326,7 @@ test("a conflict that Save runs into and the New circuit prompt ask for a name a
   await expectNameFocus(driver, "a conflict from Save asks for a new name");
   await type("second", Key.ENTER);
   await closed("saving the draft as a new circuit finishes the save");
+  await expectFocusInDrawing(driver);
   await expectIdentity(find, "second", "Saved");
   assert.deepEqual(await readCircuit("first"), winner, "the other change is kept");
   assert.deepEqual((await readCircuit("second")).netlist.components.map(({ id }) => id), ["A", "Q"]);
@@ -5322,6 +5356,7 @@ test("a conflict that Save runs into and the New circuit prompt ask for a name a
   await expectNameFocus(driver, "saving the untitled draft asks for its name");
   await type("fourth", Key.ENTER);
   await closed("saving the untitled draft closes the dialog");
+  await expectFocusInDrawing(driver);
   await expectIdentity(find, "fourth", "Saved");
   assert.deepEqual((await readCircuit("fourth")).netlist.components.map(({ id }) => id), ["Untitled"]);
 });
@@ -5339,8 +5374,7 @@ test("Save a copy keeps the original and unsaved layout on cancel, rejects its n
   await name.clear();
   await name.sendKeys("original");
   await click("#workspace-save");
-  await driver.wait(until.elementIsVisible(await find("#workspace-error")), 3000);
-  assert.match(await (await find("#workspace-error")).getText(), /distinct name/i);
+  await expectReportUnder(driver, "#circuit-name", /distinct name/i);
   await driver.actions().sendKeys(Key.ESCAPE).perform();
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 3000, "Esc cancels the copy");
   await expectIdentity(find, "original", "Unsaved changes");
@@ -5373,6 +5407,7 @@ test("Save a copy keeps the original and unsaved layout on cancel, rejects its n
   const [x, y] = position.match(/-?\d+(?:\.\d+)?/g).map(Number);
   assert.deepEqual(copy.positions.DraftOutput, { x, y }, "copy includes the actual current draft layout");
   await expectIdentity(find, "copy", "Saved");
+  await expectFocusInDrawing(driver);
   await reopen(original.id);
   await expectIdentity(find, "original", "Unsaved changes");
   assert.equal(await (await find('[data-component="DraftOutput"]')).getAttribute("transform"), position, "original dirty draft remains available");
@@ -5664,28 +5699,36 @@ test("Firefox brings an untitled draft back after a reload with its parts, wires
   assert.deepEqual(await drawnCircuit(driver), drawn, "the draft is still there after a second reload");
 });
 
-test("Firefox brings back the name typed for an untitled draft and saves it as a new circuit", { timeout: 60_000 }, async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), "logic-sim-typed-name-"));
-  t.after(() => rm(workspace, { recursive: true, force: true }));
+test("Firefox brings back the name typed for a first save, but titles the circuit by it only once saved", { timeout: 60_000 }, async (t) => {
+  const taken = smallCircuit("taken");
+  const workspace = await writeDenseWorkspace(t, { taken });
   const code = await startCompanion(t, workspace);
-  const { driver, find, findAll, click, place } = await openEditor(t);
+  const { driver, find, findAll, click, place, chord, type } = await openEditor(t);
   await place("INPUT", "A", 120, 120);
   await showWorkspace(driver);
   await (await find("#pairing-code")).sendKeys(code);
   await click("#workspace-connect");
-  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("My switch");
+  await (await driver.wait(until.elementLocated(By.id("circuit-name")), 5000)).sendKeys("taken");
+  await expectIdentity(find, "Untitled circuit", "Unsaved changes");
   await click("#workspace-close");
   const drawn = await drawnCircuit(driver);
 
   await reloadEditor(driver);
-  await expectIdentity(find, "My switch", "Unsaved changes");
+  await expectIdentity(find, "Untitled circuit", "Unsaved changes");
   assert.deepEqual(await drawnCircuit(driver), drawn);
-  await click('header button[aria-label="Save circuit"]');
-  await driver.wait(until.elementIsVisible(await find("#pairing-code")), 3000, "Save asks for the pairing code");
-  await (await find("#pairing-code")).sendKeys(code);
-  await click("#workspace-connect");
-  const name = await driver.wait(until.elementLocated(By.id("circuit-name")), 5000);
-  assert.equal(await name.getAttribute("value"), "My switch");
+  await chord("s", Key.CONTROL);
+  await expectFocusOn(driver, "pairing-code", "Save asks for the pairing code");
+  await type(code, Key.ENTER);
+  await expectNameFocus(driver, "then for the name");
+  const name = await find("#circuit-name");
+  assert.equal(await name.getAttribute("value"), "taken");
+  await type(Key.ENTER);
+  await expectReportUnder(driver, "#circuit-name", /already in use/);
+  await expectIdentity(find, "Untitled circuit", "Unsaved changes");
+  assert.equal(await name.getAttribute("value"), "taken", "the refused name stays in its field");
+  assert.deepEqual(JSON.parse(await readFile(join(workspace, "taken.json"), "utf8")), taken);
+  await name.clear();
+  await name.sendKeys("My switch");
   await click("#workspace-save");
   await driver.wait(async () => await (await find('header [role="status"]')).getAttribute("textContent") === "Saved", 5000);
   await expectIdentity(find, "My switch", "Saved");
@@ -5699,7 +5742,7 @@ test("Firefox brings back the name typed for an untitled draft and saves it as a
 
 test("Firefox saves a draft that came back into the circuit it started from", { timeout: 60_000 }, async (t) => {
   const editor = await openTwoCircuits(t);
-  const { driver, find, findAll, click, code, reopen, readCircuit, first, second } = editor;
+  const { driver, find, findAll, type, code, reopen, readCircuit, first, second } = editor;
   await reopen(first.id);
   const moved = await nudge(editor, "firstIn");
 
@@ -5707,22 +5750,21 @@ test("Firefox saves a draft that came back into the circuit it started from", { 
   await expectIdentity(find, "first", "Unsaved changes");
   assert.equal(await placeOf(find, "firstIn"), moved);
   assert.deepEqual(await readCircuit("first"), first, "nothing is written before the author saves");
-  await click('header button[aria-label="Save circuit"]');
-  await driver.wait(until.elementIsVisible(await find("#pairing-code")), 3000, "Save asks for the pairing code");
-  await (await find("#pairing-code")).sendKeys(code);
-  await click("#workspace-connect");
-  const save = await driver.wait(until.elementLocated(By.id("workspace-save")), 5000);
-  await driver.wait(until.elementIsEnabled(save), 5000);
-  assert.equal(await save.getText(), "Save changes");
-  await save.click();
+  await circuitAction(driver, "Save circuit");
+  await expectFocusOn(driver, "pairing-code", "Save asks for the pairing code");
+  await type(code, Key.ENTER);
+  await expectFocusOn(driver, "workspace-save", "the circuit has a name, so only Save is left to press");
+  assert.equal(await (await find("#workspace-save")).getText(), "Save changes");
+  await type(Key.ENTER);
   await driver.wait(async () => (await readCircuit("first")).revision !== first.revision, 5000);
   const saved = await readCircuit("first");
   assert.equal(saved.id, first.id);
   assert.deepEqual(saved.netlist, first.netlist);
   assert.deepEqual(saved.positions, { ...first.positions, firstIn: pointIn(moved) });
   assert.deepEqual(await readCircuit("second"), second);
-  await closeWorkspace(driver);
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 3000, "the save closes the dialog");
   await expectIdentity(find, "first", "Saved");
+  await expectFocusInDrawing(driver);
 
   await reloadEditor(driver);
   assert.equal((await findAll("[data-component]")).length, 0, "a saved draft is no longer stored");
@@ -6242,8 +6284,13 @@ test("Firefox lists unsaved drafts in the Saved circuits tab before and after pa
   const editor = await openTwoCircuits(t);
   const { driver, find, place, reopen, connect, first, second } = editor;
   await place("INPUT", "Mine", 120, 120);
+  await showWorkspace(driver);
+  await driver.wait(until.elementIsEnabled(await find("#circuit-name")), 3000);
+  await (await find("#circuit-name")).sendKeys("Not saved yet");
+  await closeWorkspace(driver);
   await reopen(first.id);
   await nudge(editor, "firstIn");
+  assert.deepEqual(await listedDrafts(driver), ["Open Untitled circuit"], "a name typed for a first save does not name the draft yet");
   await reloadEditor(driver);
   const rows = (name) => driver.findElements(By.xpath(`//div[@id="library-saved"]//button[contains(normalize-space(.), "${name}")]`));
   const openFromLibrary = async (name, part) => {
@@ -6619,10 +6666,15 @@ async function expectSaveUpdates(editor, circuit, name, moved) {
 async function expectSaveAsksForName(editor, deleted, name, moved) {
   const { driver, find, click, readCircuit } = editor;
   assert.match(await pressSave(editor), /Circuit name/, "Save asks for a name");
-  assert.equal(await (await find("#circuit-name")).getAttribute("value"), name);
+  const field = await find("#circuit-name");
+  assert.equal(await field.getAttribute("value"), name);
+  await field.sendKeys(" again");
+  await expectIdentity(find, name, "Unsaved changes");
+  await field.sendKeys(...Array(" again".length).fill(Key.BACK_SPACE));
   await click("#workspace-save");
   await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000, "the dialog closes once saved");
   await expectIdentity(find, name, "Saved");
+  await expectFocusInDrawing(driver);
   const anew = await readCircuit(name);
   assert.notEqual(anew.id, deleted.id);
   assert.deepEqual(anew.netlist, deleted.netlist);
@@ -6651,12 +6703,8 @@ async function openDraftMissingFromOldList(t) {
   return { ...editor, added, moved };
 }
 /** Starts the companion on the same folder again and pairs with its new code. */
-async function pairAgain(t, { driver, click, connect, workspace }) {
+async function pairAgain(t, { connect, workspace }) {
   const { code } = await launchCompanion(t, workspace);
-  await showWorkspace(driver);
-  await driver.wait(until.elementIsEnabled(await driver.findElement(By.id("workspace-close"))), 5000);
-  await click("#workspace-disconnect");
-  await closeWorkspace(driver);
   await connect(code);
 }
 
@@ -6668,6 +6716,100 @@ test("Firefox saves a draft opened while the companion was stopped into its circ
   assert.equal(await placeOf(find, "addedIn"), moved);
   await pairAgain(t, editor);
   await expectSaveUpdates(editor, added, "added", moved);
+});
+
+test("Firefox asks for the new pairing code after a companion restart and saves into the same circuit", { timeout: 90_000 }, async (t) => {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, findAll, click, chord, type, place, reopen, readCircuit, workspace, first, second } = editor;
+  const dialog = await find("#workspace-dialog");
+  let companion = { stop: editor.stopCompanion };
+  const restart = async () => {
+    await companion.stop();
+    companion = await launchCompanion(t, workspace);
+  };
+  const expectCodeAsked = async (message) => {
+    await expectFocusOn(driver, "pairing-code", message);
+    await expectReportUnder(driver, "#pairing-code", /pairing code/);
+    assert.equal(await dialog.isDisplayed(), true);
+  };
+  await place("INPUT", "Mine", 120, 120);
+  await reopen(second.id);
+  const movedSecond = await nudge(editor, "secondIn");
+  await reopen(first.id);
+
+  for (const [route, save] of [
+    ["the header", () => click('header button[aria-label="Save circuit"]')],
+    ["the title menu", () => circuitAction(driver, "Save circuit")],
+    ["Ctrl S", () => chord("s", Key.CONTROL)],
+  ]) {
+    const before = await readCircuit("first");
+    const moved = await nudge(editor, "firstIn");
+    await restart();
+    await save();
+    await expectCodeAsked(`Save from ${route} asks for the new code`);
+    await expectIdentity(find, "first", "Unsaved changes");
+    assert.deepEqual(await readCircuit("first"), before);
+    await type(companion.code, Key.ENTER);
+    await expectFocusOn(driver, "workspace-save", "the new code leads back to the save");
+    await type(Key.ENTER);
+    await driver.wait(until.elementIsNotVisible(dialog), 5000, "the save closes the dialog");
+    await expectIdentity(find, "first", "Saved");
+    const saved = await readCircuit("first");
+    assert.equal(saved.id, first.id);
+    assert.notEqual(saved.revision, before.revision);
+    assert.deepEqual(saved.netlist, first.netlist);
+    assert.deepEqual(saved.positions, { ...first.positions, firstIn: pointIn(moved) });
+    await expectFocusInDrawing(driver, '[data-component="firstIn"]');
+  }
+
+  // Circuit workspace meets the refused code too, and it stays open.
+  await restart();
+  await showWorkspace(driver);
+  await expectCodeAsked("Circuit workspace asks for the new code");
+  await type("wrong-code", Key.ENTER);
+  await driver.wait(until.elementLocated(By.css("#workspace-connect:enabled")), 5000);
+  await expectCodeAsked("a wrong code leads back to the field");
+  await driver.executeScript("document.activeElement.select()");
+  await type(companion.code, Key.ENTER);
+  await driver.wait(until.elementLocated(By.id("workspace-save")), 5000, "the new code connects");
+  assert.equal(await dialog.isDisplayed(), true);
+  await closeWorkspace(driver);
+  assert.deepEqual(await listedDrafts(driver), ["Open Untitled circuit", "Open second"], "the other drafts are kept");
+  await reopen(second.id);
+  assert.equal(await placeOf(find, "secondIn"), movedSecond);
+  await expectSaveUpdates(editor, second, "second", movedSecond);
+  await openListedDraft(driver, "Open Untitled circuit");
+  assert.equal((await findAll('[data-component="Mine"]')).length, 1);
+  assert.deepEqual((await readdir(workspace)).sort(), ["first.json", "second.json"]);
+});
+
+test("Firefox keeps a refused save tied to its folder when a companion for a copied folder answers", { timeout: 60_000 }, async (t) => {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, chord, type, reopen, readCircuit, workspace, stopCompanion, first } = editor;
+  const copy = await writeDenseWorkspace(t, {});
+  await cp(workspace, copy, { recursive: true });
+  await reopen(first.id);
+  const moved = await nudge(editor, "firstIn");
+  await stopCompanion();
+  const other = await launchCompanion(t, copy);
+  await chord("s", Key.CONTROL);
+  await expectFocusOn(driver, "pairing-code", "Save asks for the new code");
+  await type(other.code, Key.ENTER);
+  await (await workspaceButton(driver, "Keep draft")).click();
+  await expectFocusOn(driver, "pairing-code", "keeping the draft asks for its own workspace's code");
+  await expectReportUnder(driver, "#pairing-code", /Draft kept/);
+  await other.stop();
+  const { code } = await launchCompanion(t, workspace);
+  await type(code, Key.ENTER);
+  await expectFocusOn(driver, "workspace-save", "the original workspace leads back to the save");
+  await type(Key.ENTER);
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000, "the save closes the dialog");
+  await expectIdentity(find, "first", "Saved");
+  const saved = await readCircuit("first");
+  assert.equal(saved.id, first.id);
+  assert.notEqual(saved.revision, first.revision);
+  assert.deepEqual(saved.positions, { ...first.positions, firstIn: pointIn(moved) });
+  assert.deepEqual(JSON.parse(await readFile(join(copy, "first.json"), "utf8")), first, "the copied folder is untouched");
 });
 
 test("Firefox reports a save conflict for a draft opened while the companion was stopped and its circuit changed", { timeout: 60_000 }, async (t) => {
