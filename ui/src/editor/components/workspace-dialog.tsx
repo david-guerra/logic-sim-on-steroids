@@ -324,11 +324,18 @@ export function WorkspaceDialog({ children }: { children(actions: {
           <Button variant="outline" onClick={discard}>Discard draft</Button>
         </div>
       </dialog>
-      {feedback && <p role={feedback.kind === "error" ? "alert" : "status"}
-        className="absolute bottom-12 left-4 z-40 max-w-[calc(100%-2rem)] [overflow-wrap:anywhere] rounded-md border bg-background px-3 py-2 text-xs shadow-float"
-        hidden={dialog.current?.open}>{feedback.message}
-        <button type="button" className="ml-3 min-h-8 px-2 max-sm:min-h-11" aria-label="Dismiss save message" onClick={() => setFeedback(undefined)}>×</button>
-      </p>}
+      {/* A problem stays below the header until it is dismissed. A success passes over the canvas. Neither blocks a control. */}
+      {feedback?.kind === "error" && !dialog.current?.open && (
+        <div className="flex min-h-9 items-center gap-3 border-b bg-chrome px-4 py-1 text-xs">
+          <p role="alert" className="report-error min-w-0 flex-1 [overflow-wrap:anywhere]">{feedback.message}</p>
+          <Button variant="ghost" size="sm" className="shrink-0 max-sm:h-11" aria-label="Dismiss save message" onClick={() => setFeedback(undefined)}>×</Button>
+        </div>
+      )}
+      {feedback?.kind === "success" && !dialog.current?.open && (
+        <p role="status" className="pointer-events-none absolute top-[62px] left-1/2 z-40 w-max max-w-[min(24rem,calc(100%-2rem))] -translate-x-1/2 truncate rounded-md border bg-background px-3 py-2 text-xs shadow-float">
+          {feedback.message}
+        </p>
+      )}
       <dialog
         id="workspace-dialog" ref={dialog} aria-labelledby="workspace-title"
         onClick={(event) => { if (event.target === event.currentTarget && !busy) event.currentTarget.close(); }}

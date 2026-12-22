@@ -1477,6 +1477,14 @@ test("the picker places components near the pointer and names them on the canvas
   await type("parity", Key.ESCAPE);
   assert.equal(await name.isDisplayed(), false);
   assert.equal((await findAll('[data-component="xor"]')).length, 1, "Escape keeps the current ID");
+
+  // Text goes in all at once, as a paste does.
+  await driver.actions().doubleClick(await component("xor")).perform();
+  await driver.executeScript("document.execCommand('insertText', false, 'g'.repeat(5000))");
+  assert.equal(await name.getAttribute("value"), "g".repeat(32), "a paste stops at the longest name a part can have");
+  await type(Key.ENTER);
+  await component("g".repeat(32));
+  assert.equal(await hint.isDisplayed(), false, "that name is accepted");
 });
 
 test("a name still being typed is kept when the next press starts another action", { timeout: 90_000 }, async (t) => {
@@ -5295,9 +5303,11 @@ test("Save on a new draft goes straight to its name and closes once saved, while
   await closed("Esc cancels the save");
   await showWorkspace(driver);
   await driver.wait(until.elementIsEnabled(await find("#circuit-name")), 3000);
-  await (await find("#circuit-name")).sendKeys("second", Key.ENTER);
-  await driver.wait(until.elementTextContains(await driver.wait(until.elementLocated(By.id("workspace-status")), 3000), "Saved second"), 3000);
-  await expectReportUnder(driver, "#workspace-dialog p[title]", /Saved second/);
+  await (await find("#circuit-name")).sendKeys("---", Key.ENTER);
+  await expectReportUnder(driver, "#circuit-name", /letters.*Start with a letter or number/);
+  await (await find("#circuit-name")).sendKeys(Key.BACK_SPACE, Key.BACK_SPACE, Key.BACK_SPACE, "Zähler 加算器", Key.ENTER);
+  await expectReportUnder(driver, "#workspace-dialog p[title]", /Saved Zähler 加算器/);
+  await expectIdentity(find, "Zähler 加算器", "Saved");
   await settle();
   assert.equal(await dialog.isDisplayed(), true, "Circuit workspace stays open after a save");
 });
@@ -6875,6 +6885,65 @@ test("Firefox saves drafts of deleted circuits as new ones from Circuit workspac
   await circuitAction(driver, "Discard draft");
   assert.match(await answerDiscard(driver, "Keep draft"), /This draft has no saved revision to go back to, so a blank circuit opens\./);
   await expectSaveAsksForName(editor, second, "second", movedSecond);
+});
+
+/** Checks that each of these controls is on screen and takes a press at its middle, with nothing over it. */
+async function expectReachable(driver, selectors) {
+  assert.deepEqual(await driver.executeScript(`
+    return arguments[0].filter((selector) => {
+      const controls = [...document.querySelectorAll(selector)].filter((control) => control.checkVisibility({ visibilityProperty: true }));
+      return !controls.length || controls.some((control) => {
+        const { x, y, width, height } = control.getBoundingClientRect();
+        return !control.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      });
+    });
+  `, selectors), [], "out of reach");
+}
+
+test("Firefox names a damaged file below the header, clear of every control, and saves a copy instead", { timeout: 60_000 }, async (t) => {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, findAll, click, chord, type, reopen, readCircuit, workspace, first } = editor;
+  await reopen(first.id);
+  await openSavedLibrary(driver);
+  await (await driver.wait(until.elementLocated(By.xpath('//div[@id="library-saved"]//button[normalize-space(.)="second"]')), 5000)).click();
+  await driver.wait(until.elementLocated(By.css('[data-action="place-saved"]:enabled')), 5000);
+  const controls = ["header button:enabled", "#dock button", '[aria-label="Fit circuit"]', '[aria-label="Zoom in"]', "#hand-tool",
+    '[data-action="open-saved"]', '[data-action="place-saved"]'];
+  await expectReachable(driver, controls);
+
+  const moved = await nudge(editor, "firstIn");
+  const damaged = JSON.stringify(first).slice(0, -20);
+  await writeFile(join(workspace, "first.json"), damaged);
+  const drawn = await drawnCircuit(driver);
+  await chord("s", Key.CONTROL);
+  const alert = await driver.wait(until.elementLocated(By.xpath('//*[@role="alert"][contains(., "first.json")]')), 5000);
+  assert.match(await alert.getText(), /Save a copy/);
+  assert.doesNotMatch(await alert.getText(), new RegExp(first.id));
+  const [header, row] = [await (await find("header")).getRect(), await alert.getRect()];
+  assert.ok(row.y >= header.y + header.height && row.y < header.y + header.height + 20, "the message is a row below the header");
+  await expectReachable(driver, [...controls, '[aria-label="Dismiss save message"]']);
+  await expectIdentity(find, "first", "Unsaved changes");
+  assert.deepEqual(await drawnCircuit(driver), drawn, "the draft is kept");
+  await click('[aria-label="Dismiss save message"]');
+  await driver.wait(until.stalenessOf(alert), 3000);
+
+  await circuitAction(driver, "Save a copy");
+  await expectNameFocus(driver, "Save a copy asks for a name");
+  await type("rescued", Key.ENTER);
+  const status = await driver.wait(until.elementLocated(By.xpath('//*[@role="status"][normalize-space(.)="Saved rescued."]')), 5000);
+  assert.ok(await status.isDisplayed(), "a save that worked says so");
+  await expectReachable(driver, ["header button:enabled", "#dock button", '[aria-label="Fit circuit"]']);
+  assert.equal(await driver.executeScript(`
+    const { x, y, width, height } = arguments[0].getBoundingClientRect();
+    return arguments[0].contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  `, status), false, "a press goes through the passing message");
+  const rescued = await readCircuit("rescued");
+  assert.notEqual(rescued.id, first.id);
+  assert.deepEqual(rescued.netlist, first.netlist);
+  assert.deepEqual(rescued.positions, { ...first.positions, firstIn: pointIn(moved) });
+  assert.equal(await readFile(join(workspace, "first.json"), "utf8"), damaged, "the damaged file is left alone");
+  await driver.wait(until.stalenessOf(status), 9000, "the message passes on its own");
+  assert.equal((await findAll('[aria-label="Dismiss save message"]')).length, 0);
 });
 
 test("Firefox stores a draft the browser refused once there is room, even after another draft was opened", { timeout: 60_000 }, async (t) => {

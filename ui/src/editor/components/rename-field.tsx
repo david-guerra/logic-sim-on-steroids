@@ -4,6 +4,9 @@ import { HANDLE_TOP } from "../model/layout";
 import { useEditor, useEditorView } from "./editor-context";
 import { useOverlayPosition } from "./use-overlay-position";
 
+/** The longest component ID the engine accepts. */
+const MAX_ID_LENGTH = 32;
+
 /** Edits a component's ID on the canvas, over the component's label. */
 export function RenameField() {
   const { model } = useEditorView();
@@ -31,7 +34,7 @@ export function RenameField() {
       }}
     >
       <Input
-        ref={input} id="component-id" type="text" aria-label="Component ID" spellCheck={false} autoComplete="off"
+        ref={input} id="component-id" type="text" aria-label="Component ID" spellCheck={false} autoComplete="off" maxLength={MAX_ID_LENGTH}
         value={renaming?.text ?? ""}
         onChange={(event) => model.editName(event.target.value)}
         onKeyDown={(event) => {
