@@ -145,3 +145,15 @@
 #circuit[data-tracing] .junction:not([data-cause]) { opacity: .25; }
 #circuit[data-tracing] .editor-wires > g[data-cause] > .wire-halo { visibility: visible; }
 #circuit[data-tracing] .pin-dot[data-cause] { r: 5.5px; fill: var(--surface); stroke: var(--unknown); stroke-width: 2; stroke-dasharray: 2.5 1.5; }
+
+/* The Library thumbnail stays legible at a fraction of the canvas scale. Pin details are below it. */
+.saved-preview text { display: none; }
+.saved-preview :is(.preview-wire, .body, .marks, .clock-wave) {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  stroke-linejoin: round;
+}
+.saved-preview .body { stroke: var(--ink); fill: var(--surface); }
+.saved-preview .io-box { fill: var(--ink); }

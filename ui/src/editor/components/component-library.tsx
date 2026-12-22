@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/utils";
+import { drawPreview } from "../renderer/svg-renderer";
 import { placementCenter } from "../model/layout";
 import { DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
 import { inventory, partMatches, PartIcon, type Part, type PartKind } from "./component-choices";
@@ -145,6 +146,40 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
   );
 }
 
+/** Show the saved layout, with readable pin names and widths available even for a dense drawing. */
+function SavedPreview({ resolved }: { resolved: ResolvedSavedCircuit }) {
+  const drawing = useRef<SVGSVGElement>(null);
+  const { circuit: { netlist, positions }, definitions } = resolved;
+  useLayoutEffect(() => {
+    const root = drawing.current;
+    if (!root) return;
+    root.replaceChildren();
+    drawPreview(root, netlist, new Map(Object.entries(positions)), definitions);
+    const { x, y, width, height } = root.getBBox();
+    root.setAttribute("viewBox", `${x - 12} ${y - 12} ${width + 24} ${height + 24}`);
+  }, [netlist, positions, definitions]);
+
+  const ports = (type: "INPUT" | "OUTPUT") => netlist.components.filter((part) => part.type === type)
+    .map((part) => "width" in part && part.width > 1 ? `${part.id} (${part.width} bits)` : part.id);
+  const inputs = ports("INPUT");
+  const outputs = ports("OUTPUT");
+  return (
+    <>
+      {Object.keys(positions).length > 0 && <svg ref={drawing} role="img" aria-label="Circuit preview"
+        className="saved-preview h-[clamp(64px,12dvh,108px)] w-full rounded-md bg-chrome p-1" />}
+      <details className="text-xs">
+        <summary className="cursor-pointer rounded-sm py-1 text-muted-foreground hover:text-foreground focus-visible:outline-ring max-sm:py-3.5">
+          {inputs.length} {inputs.length === 1 ? "input" : "inputs"} · {outputs.length} {outputs.length === 1 ? "output" : "outputs"}
+        </summary>
+        <dl className="mt-1 grid gap-1 [overflow-wrap:anywhere]" aria-label="Saved circuit pins">
+          <div><dt className="font-medium text-muted-foreground">Inputs</dt><dd>{inputs.join(", ") || "None"}</dd></div>
+          <div><dt className="font-medium text-muted-foreground">Outputs</dt><dd>{outputs.join(", ") || "None"}</dd></div>
+        </dl>
+      </details>
+    </>
+  );
+}
+
 /**
  * Saved circuits in the paired workspace, below the unsaved drafts that have no row there. Open edits one as its own
  * draft, keeping this draft available. Place adds it here as a linked subcircuit, which the companion allows only for
@@ -167,6 +202,7 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string>();
   const draftRootId = useEditor((state) => state.rootId);
+  const loaded = useEditor((state) => state.definitions);
   const eligible = useSavedChoices(!hidden && companion ? "library" : undefined);
 
   const listRequest = useMemo(() => ({ companion, hidden, revision, generation: workspace.savedGeneration }),
@@ -259,10 +295,16 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
 
   const current = selected && selected.id === rootId;
   const placeable = selected && eligible.circuits.some(({ id }) => id === selected.id);
+  // Place reuses definitions already in this draft, including dependencies shared with another part.
+  const preview = details?.error ? undefined : details?.resolved;
+  const changed = (id: string, revision: string) => loaded[id] && loaded[id].revision !== revision;
+  const stale = preview && !current && !reason && (changed(preview.circuit.id, preview.circuit.revision)
+    || Object.entries(preview.definitions).some(([id, definition]) => changed(id, definition.revision)));
   const blocked = !selected ? undefined : current ? "Can’t place a circuit inside itself. This is the circuit you are editing."
     : listing.error || eligible.error ? `Placement unavailable: ${listing.error ?? eligible.error}`
     : details?.error ? `Placement unavailable: ${details.error}`
     : !details || eligible.loading ? "Checking whether it can be placed…"
+    : stale ? "The open circuit uses a different revision. Refresh before placing."
     : reason ?? (!placeable ? "Placement unavailable. Reload to check the saved circuit again." : undefined);
 
   async function act(action: () => Promise<void>) {
@@ -287,7 +329,8 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
           if (query) setQuery("");
           else onClose();
         }} />
-      <div className="min-h-16 flex-1 overflow-y-auto">
+      {/* A long list gives up its height before the selected circuit's details do. */}
+      <div className="min-h-24 flex-[1_999_auto] overflow-y-auto">
         {unsavedDrafts}
         <div role="list" aria-label="Saved circuits" className="px-2.5 pb-2">
           {circuits.map(({ id, name }) => {
@@ -330,18 +373,21 @@ function SavedTab({ hidden, search, onClose, onStarted }: {
         )}
       </div>
       {selected && (
-        <section aria-label="Saved circuit" className="grid max-h-[60%] shrink-0 gap-2 overflow-y-auto border-t px-3.5 py-3">
-          <h3 className="text-[13px] font-semibold [overflow-wrap:anywhere]">{selected.name}</h3>
-          {details?.resolved && !details.error && <dl className="grid gap-1 text-xs" aria-label="Saved circuit pins">
-            {(["INPUT", "OUTPUT"] as const).map((type) => <div key={type} className="grid gap-0.5">
-              <dt className="font-medium text-muted-foreground">{type === "INPUT" ? "Inputs" : "Outputs"}</dt>
-              <dd className="[overflow-wrap:anywhere]">{details.resolved!.circuit.netlist.components.filter((part) => part.type === type)
-                .map((part) => "width" in part && part.width > 1 ? `${part.id} (${part.width} bits)` : part.id).join(", ") || "None"}</dd>
-            </div>)}
-          </dl>}
-          <p className="text-xs text-muted-foreground">{blocked ?? "Place it as a linked subcircuit, or open it to edit."}</p>
-          {(problem ?? eligible.error) && <p role="alert" className="report-error text-xs [overflow-wrap:anywhere]">{problem ?? eligible.error}</p>}
-          <div className="sticky bottom-0 flex gap-2 bg-background py-1">
+        <section aria-label="Saved circuit" className="flex max-h-[60%] min-h-28 flex-col gap-2 border-t px-3.5 py-3">
+          <div className="grid min-h-0 gap-2 overflow-y-auto">
+            <h3 className="text-[13px] font-semibold [overflow-wrap:anywhere]">{selected.name}</h3>
+            {preview && <SavedPreview key={selected.id} resolved={preview} />}
+            <p className="text-xs text-muted-foreground">{blocked ?? "Place it as a linked subcircuit, or open it to edit."}</p>
+            {stale && <Button variant="outline" size="sm" className="max-sm:h-11" disabled={busy}
+              onClick={() => void act(async () => {
+                await model.refreshSubcircuits(companion.resolveSubcircuits, rootId);
+                workspace.savedCircuitsChanged();
+              })}>
+              <WorkspaceIcon name="refresh" />Refresh subcircuits
+            </Button>}
+            {(problem ?? eligible.error) && <p role="alert" className="report-error text-xs [overflow-wrap:anywhere]">{problem ?? eligible.error}</p>}
+          </div>
+          <div className="flex shrink-0 gap-2">
             <Button variant="outline" size="sm" className="flex-1 max-sm:h-11" data-action="open-saved" disabled={busy || (current && dirty)}
               onClick={() => workspace.openFromLibrary({ key: selected.id }, onStarted)}>
               Open

@@ -53,6 +53,27 @@ interface DrawnWire {
 const kindName = (part: AuthoringComponent) => (part.type === "DFF" ? "D flip-flop" : part.type);
 const shortId = (id: string) => (id.length > 17 ? `${id.slice(0, 16)}…` : id);
 
+/** A static drawing for the Library and paste preview. No simulation, editing handles or focus targets. */
+export function drawPreview(
+  root: SVGElement, netlist: Parameters<typeof routeLayout>[0], positions: ReadonlyMap<string, Point>, definitions: Definitions,
+) {
+  const routes = routeLayout(netlist, positions, definitions);
+  for (const points of routes.paths.values()) {
+    root.append(svg("path", { class: "preview-wire", d: pathData(points) }));
+  }
+  for (const junctions of routes.junctions.values()) {
+    for (const { x, y } of junctions) root.append(svg("circle", { cx: x, cy: y, r: 4, fill: "currentColor" }));
+  }
+  for (const part of netlist.components) {
+    const at = positions.get(part.id);
+    if (!at) continue;
+    const definition = definitionOf(part, definitions);
+    const { group } = drawSymbol(part, definition, pinsFor(part, definition, netlist.wires));
+    group.setAttribute("transform", `translate(${at.x},${at.y})`);
+    root.append(group);
+  }
+}
+
 /** A loose wire's right-angled path from a source point to a target point, such as the pointer while wiring. */
 function loosePath(start: Point, end: Point) {
   const [{ paths }] = routeNets([{ source: { ...start, facing: "right" }, targets: [{ key: "", end: { ...end, facing: "left" } }] }], []);
@@ -412,24 +433,6 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     for (const [net, { circles }] of junctions) for (const circle of circles) mark(circle, nets.has(net));
   }
 
-  /** Draws copied components and the wires between them around the preview's origin, which is their middle. */
-  function drawBundle({ bundle, context }: Extract<Interaction, { kind: "pasting" }>) {
-    const layouts = new Map(bundle.components.map((part) => {
-      const definition = definitionOf(part, context.definitions);
-      return [part.id, { part, definition, pins: pinsFor(part, definition) }];
-    }));
-    for (const points of routeLayout(bundle, bundle.offsets, context.definitions).paths.values()) {
-      preview.append(svg("path", { class: "preview-wire", d: pathData(points) }));
-    }
-    for (const { part, definition, pins } of layouts.values()) {
-      const { group } = drawSymbol(part, definition, pins);
-      const { x, y } = bundle.offsets.get(part.id)!;
-      group.setAttribute("transform", `translate(${x},${y})`);
-      group.removeAttribute("data-component");
-      preview.append(group);
-    }
-  }
-
   /** Draws the placement mark, the wire being connected, and the pins it can reach. */
   function drawInteraction(interaction: Interaction, positions: Draft["positions"]) {
     if (interaction.kind === "placing") {
@@ -446,7 +449,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       // Pasting another copy keeps the same preview.
       if (interaction.bundle !== previewBundle) {
         preview.replaceChildren();
-        drawBundle(interaction);
+        drawPreview(preview, interaction.bundle, interaction.bundle.offsets, interaction.context.definitions);
       }
       preview.setAttribute("aria-label", `${componentCount(interaction.bundle.components.length)} preview`);
       overlay.append(preview);
