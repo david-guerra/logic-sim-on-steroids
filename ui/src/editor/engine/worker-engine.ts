@@ -4,7 +4,7 @@ import EngineWorker from "./engine.worker?worker&inline";
 
 /**
  * Runs the Rust engine in a Web Worker. The worker is inlined into the page, so the editor stays a single static
- * file and needs no cross-origin isolation headers. Signal levels come back as transferred buffers.
+ * file and needs no cross-origin isolation headers.
  */
 export function createWorkerEngine(): CircuitEngine {
   const worker = new EngineWorker({ name: "circuit-engine" });

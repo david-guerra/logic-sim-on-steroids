@@ -1,6 +1,6 @@
 import type { AuthoredSnapshot, AuthoringCircuit, AuthoringComponent, CircuitValues } from "../../../../engine/types";
 import { checkWireCandidates, createSimulator } from "../../simulator";
-import { levelFromSignal, type CircuitEngine, type Levels, type RefreshResult, type Resolution } from "./circuit-engine";
+import type { CircuitEngine, Levels, RefreshResult, Resolution } from "./circuit-engine";
 
 type SimulatorHandle = ReturnType<typeof createSimulator>;
 
@@ -27,39 +27,23 @@ function explainWidthMismatch(reason: string) {
   return `Bus width mismatch: ${from} carries ${bits(fromBits)} but ${to} takes ${bits(toBits)}. ${fix}, or connect pins of the same width.`;
 }
 
-function levelsOf(netlist: AuthoringCircuit, { signals, pin_signals = {} }: AuthoredSnapshot): Levels {
-  const components: Record<string, string> = {};
-  const pins: Record<string, string> = {};
-  const levels = {
-    components: Uint8Array.from(netlist.components, ({ id }) => {
-      const value = signals[id];
-      if (typeof value === "string" && value.length > 1) components[id] = value;
-      return levelFromSignal(value);
-    }),
-    pins: Object.fromEntries(Object.entries(pin_signals).flatMap(([pin, value]) => {
-      if (typeof value !== "string" || value.length === 1) return [[pin, levelFromSignal(value)]];
-      pins[pin] = value;
-      return [];
-    })),
-  };
-  return Object.keys(components).length || Object.keys(pins).length ? { ...levels, buses: { components, pins } } : levels;
-}
+const levelsOf = ({ signals, pin_signals = {} }: AuthoredSnapshot): Levels => ({ signals, pins: pin_signals });
 
 /** Answers the engine's questions for the active circuit and retains paused parent runs. */
 export function createEngineCore(): EngineCore {
-  let running: { netlist: AuthoringCircuit; simulator: SimulatorHandle } | undefined;
+  let running: SimulatorHandle | undefined;
   const suspended: (typeof running)[] = [];
 
   function clearSuspendedRuns() {
-    for (const run of suspended) run?.simulator.free();
+    for (const run of suspended) run?.free();
     suspended.length = 0;
   }
 
   function update(changes: CircuitValues, advanceClock: boolean) {
     if (!running) throw new Error("there is no circuit to simulate");
-    const { netlist, simulator } = running;
+    const simulator = running;
     try {
-      return levelsOf(netlist, JSON.parse(simulator.update(JSON.stringify(changes), advanceClock)) as AuthoredSnapshot);
+      return levelsOf(JSON.parse(simulator.update(JSON.stringify(changes), advanceClock)) as AuthoredSnapshot);
     } catch (error) {
       throw new Error(reasonOf(error));
     }
@@ -68,9 +52,9 @@ export function createEngineCore(): EngineCore {
   function load(netlist: AuthoringCircuit, inputs: CircuitValues, resolution?: Resolution, preserveRun = false): RefreshResult {
     // An empty canvas has nothing to simulate. Rust validates every nonempty netlist.
     if (netlist.components.length === 0) {
-      running?.simulator.free();
+      running?.free();
       running = undefined;
-      return { levels: { components: new Uint8Array(), pins: {} }, preservedRun: false };
+      return { levels: { signals: {}, pins: {} }, preservedRun: false };
     }
     let candidate: SimulatorHandle | undefined;
     try {
@@ -86,12 +70,12 @@ export function createEngineCore(): EngineCore {
         throw new Error(`INPUT ${part.id} expects a ${"width" in part ? part.width : 1}-bit value.`);
       });
       candidate = createSimulator({ ...netlist, components }, resolution);
-      const retained = preserveRun && running?.simulator.same_graph(candidate) ? running.simulator : undefined;
+      const retained = preserveRun && running?.same_graph(candidate) ? running : undefined;
       const simulator = retained ?? candidate;
-      const levels = levelsOf(netlist, JSON.parse(simulator.snapshot()) as AuthoredSnapshot);
+      const levels = levelsOf(JSON.parse(simulator.snapshot()) as AuthoredSnapshot);
       if (!retained) {
-        running?.simulator.free();
-        running = { netlist, simulator };
+        running?.free();
+        running = simulator;
         candidate = undefined;
       }
       return { levels, preservedRun: retained !== undefined };
@@ -110,7 +94,7 @@ export function createEngineCore(): EngineCore {
       running = undefined;
     },
     resumeRun() {
-      running?.simulator.free();
+      running?.free();
       running = suspended.pop();
     },
     clearSuspendedRuns,
@@ -126,7 +110,7 @@ export function createEngineCore(): EngineCore {
     stepClock: () => update({}, true),
     dispose() {
       clearSuspendedRuns();
-      running?.simulator.free();
+      running?.free();
       running = undefined;
     },
   };

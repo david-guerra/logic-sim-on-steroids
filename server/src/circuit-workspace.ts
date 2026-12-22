@@ -35,9 +35,10 @@ const savedCircuit = z.discriminatedUnion("version", [
     hasNetlistShape(value) && !usesBusFormat(value as AuthoringCircuit)) }),
   savedContents.extend({ version: z.literal(3) }),
 ]);
+const NAME_RULE = "Use 1–80 letters, numbers, spaces, hyphens or underscores for the name. Start with a letter or number.";
 const newerFormat = z.object({ version: z.number().gt(3) });
 const newCircuit = circuitContents.extend({
-  name: z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9 _-]{0,79}$/, "Use 1–80 letters, numbers, spaces, hyphens or underscores for the name."),
+  name: z.string().trim().normalize("NFC").max(80, NAME_RULE).regex(/^[\p{L}\p{N}][\p{L}\p{M}\p{N} _-]*$/u, NAME_RULE),
 });
 const circuitUpdate = circuitContents.extend({ baseRevision: uuid });
 const definitionRequest = z.strictObject({ circuitIds: z.array(z.string()), rootId: uuid.optional() });
@@ -211,11 +212,19 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
     return { circuits, leftOut };
   }
 
-  function find({ circuits, leftOut }: Awaited<ReturnType<typeof scan>>, id: string) {
+  /** The files whose circuit ID can't be read, which a circuit that was not found may be in. */
+  function mayBeIn(leftOut: Awaited<ReturnType<typeof scan>>["leftOut"]) {
+    const files = leftOut.filter(({ id }) => id === undefined).map(({ file }) => file).sort();
+    return files.length === 0 ? "" : ` It may be in a file that can’t be used: ${files.join(", ")}.`;
+  }
+
+  /** A saved circuit, or an error that names the files it may be in. */
+  function find({ circuits, leftOut }: Awaited<ReturnType<typeof scan>>, id: string, advice = "") {
     const saved = circuits.get(id);
     if (saved && !saved.invalidFlat) return saved;
     const skipped = leftOut.find((file) => file.id === id);
-    throw new WorkspaceError(404, skipped ? `${skipped.file} was left out. ${skipped.reason}` : "The saved circuit was not found.");
+    throw new WorkspaceError(404, (skipped ? `${skipped.file} was left out. ${skipped.reason}`
+      : `The saved circuit was not found.${mayBeIn(leftOut)}`) + advice);
   }
 
   async function replaceFile(filename: string, circuit: SavedCircuit, creating: boolean) {
@@ -239,7 +248,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
   /** Keep validation, the revision check and publication in one turn of the save queue. */
   async function commit(body: unknown, id?: string) {
     const index = await scan();
-    const { circuits } = index;
+    const { circuits, leftOut } = index;
     let filename: string;
     let name: string;
     let contents: z.infer<typeof circuitContents>;
@@ -248,7 +257,7 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
       filename = `${name}.json`;
     } else {
       const { baseRevision, ...proposed } = circuitUpdate.parse(body);
-      const current = find(index, id);
+      const current = find(index, id, " Save a copy to keep your changes.");
       if (current.circuit.revision !== baseRevision) {
         return { conflict: current.circuit.revision };
       }
@@ -264,7 +273,13 @@ export function openWorkspace(directory: string, checkDirectory: () => Promise<v
         ? { version: 2, ...identity, ...contents }
         : { version: 1, ...identity, positions: contents.positions, netlist: contents.netlist as Circuit };
     const [problem] = circuitProblems(circuit, circuits);
-    if (problem !== undefined) throw new WorkspaceError(400, problem);
+    if (problem !== undefined) {
+      // The compiler only knows a placement's circuit ID. The author needs the file's name, or the placement's.
+      const skipped = leftOut.find((file) => file.id !== undefined && problem.includes(file.id));
+      const missing = /missing saved circuit "[^"]*" for (.*)/.exec(problem);
+      throw new WorkspaceError(400, skipped ? `This circuit uses ${skipped.file}, which was left out. ${skipped.reason}`
+        : missing ? `The saved circuit for ${missing[1]} was not found.${mayBeIn(leftOut)}` : problem);
+    }
     if (circuits.has(circuit.id)) {
       const committed = new Map(circuits).set(circuit.id, { filename, name, circuit });
       validateDependents(circuits, committed, circuit.id);

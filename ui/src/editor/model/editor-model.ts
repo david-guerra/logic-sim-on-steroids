@@ -1,5 +1,5 @@
 import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Component, type Kind } from "../../../../engine/types";
-import { UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
+import { type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import { arrange, type Arrangement } from "./arrangement";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, moveComponents, pinKey, reconnect, removeComponents,
@@ -8,7 +8,7 @@ import {
 import { captureBundle, pasteBundle, type Bundle } from "./clipboard";
 import { createCommandQueue, type Follow } from "./command-queue";
 import {
-  bodyCenterX, canDrawDraft, clampOffset, clampPosition, HANDLE_TOP, placementCenter, placementOrigin, pinLocation, type Point,
+  bodyCenterX, canDrawDraft, clampOffset, clampPosition, HANDLE_TOP, labelOffset, placementCenter, placementOrigin, pinLocation, type Point,
 } from "./layout";
 import { componentSelection, sameSelection, selectedComponents, type Selection } from "./selection";
 import { recordReading, startHistory, type SignalHistory } from "./signal-history";
@@ -94,7 +94,7 @@ export type Interaction =
    * placed component passes the engine's check. `text` is what has been typed so far. `rejections` counts the typed
    * IDs the engine has refused, so the field can select the text again for correction.
    */
-  | { kind: "renaming"; id: string; origin: Point; centerX: number; text: string; rejections: number }
+  | { kind: "renaming"; id: string; /** Where the ID label is on the sheet. */ label: Point; text: string; rejections: number }
   | ({ kind: "wiring" } & Wiring)
   /**
    * A wire released on empty canvas waits at `at` for a part to end it. `anchor` is the pin it started from, with that
@@ -158,10 +158,9 @@ export interface EditorState extends DefinitionContext {
 
 /** The value a wire carries from its source pin, and that pin's width. */
 export function wireValue({ draft, definitions, levels }: EditorState, { from }: AuthoringWire): { value: CircuitValue; width: number } {
-  const index = draft.netlist.components.findIndex(({ id }) => id === from.component);
-  const part = draft.netlist.components[index];
+  const part = findComponent(draft, from.component)!;
   const width = pinsFor(part, definitionOf(part, definitions)).find(({ id, direction }) => id === from.pin && direction === "output")?.width ?? 1;
-  return { value: outputValue(levels, part, index, from, width), width };
+  return { value: outputValue(levels, part, from, width), width };
 }
 
 /** Whether the draft has a CLOCK, so it can use clock steps and clock playback. */
@@ -257,10 +256,10 @@ export interface EditorModel {
   /** Opens the component picker at a canvas point, ending any rename or wire first. */
   openPicker(at: Point): void;
   /**
-   * Opens the picker without a double-click: at the pointer when it is over the canvas, otherwise beside the
-   * selected component or at the center of the visible canvas. The spot moves down past components it would cover.
+   * Opens the picker without a double-click, beside the selected component or at the center of the visible canvas.
+   * The spot moves down past components it would cover.
    */
-  openPickerNear(where: { pointer?: Point; viewCenter: Point }): void;
+  openPickerNear(where: { viewCenter: Point }): void;
   /** Closes the picker. With `returnFocus`, keyboard focus goes back to the canvas. */
   closePicker(returnFocus?: boolean): void;
   /** Places the waiting part at a canvas point. With `again`, the same part and width wait to be placed again, unnamed. */
@@ -457,7 +456,7 @@ function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], red
 
 /** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
 export function createEditorModel(engine: CircuitEngine): EditorModel {
-  const initialLevels = { components: new Uint8Array(), pins: {} };
+  const initialLevels = { signals: {}, pins: {} };
   let state: EditorState = {
     draft: EMPTY, definitions: {}, levels: initialLevels, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
     playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined, inspected: undefined,
@@ -567,7 +566,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       const index = state.draft.netlist.components.findIndex((part) => part.id === current);
       const part = state.draft.netlist.components[index];
       if (part?.type !== "INPUT") return;
-      const before = String(componentValue(state.levels, part, index));
+      const before = String(componentValue(state.levels, part));
       const bits = edit(before);
       if (bits === before) return;
       if (!validBusValue(bits, widthOf(part))) {
@@ -589,7 +588,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       if (before?.part.type !== "INPUT" || before.part.initial !== initial
         || ("width" in before.part ? before.part.width : 1) !== ("width" in part ? part.width : 1)) return [];
       const live = pausedInputs ? (Object.hasOwn(pausedInputs, before.part.id) ? pausedInputs[before.part.id] : undefined)
-        : componentValue(state.levels, before.part, before.index);
+        : componentValue(state.levels, before.part);
       return live === undefined ? [] : [[id, live]];
     }));
   }
@@ -614,7 +613,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       if (preserveRun || keepDraft) pauseClock();
       if (!keepDraft) throw error;
       pausedInputs = inputs;
-      const levels = { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} };
+      const levels = { signals: {}, pins: {} };
       return { levels, simulationProblem: messageOf(error), simulationError: undefined, history: startHistory(levels) };
     }
   }
@@ -944,10 +943,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   function startRename(
     id: string,
     origin = state.draft.positions.get(id)!,
-    centerX = bodyCenterX(findComponent(state.draft, id)!.type),
+    type = findComponent(state.draft, id)!.type,
   ) {
+    const offset = labelOffset(type);
     update({
-      interaction: { kind: "renaming", id, origin, centerX, text: id, rejections: 0 }, selection: { kind: "component", id },
+      interaction: { kind: "renaming", id, label: { x: origin.x + offset.x, y: origin.y + offset.y }, text: id, rejections: 0 }, selection: { kind: "component", id },
     });
   }
 
@@ -1017,10 +1017,9 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
   }
 
   async function placePart(part: AuthoringComponent, at: Point, context?: DefinitionContext) {
-    const centerX = bodyCenterX(part.type);
     const origin = placementOrigin(part.type, at);
     // Naming opens before the engine answers, so typing can start at once.
-    startRename(part.id, origin, centerX);
+    startRename(part.id, origin, part.type);
     const reason = await commit(addComponent(state.draft, part, origin), undefined, context);
     if (reason === null) {
       if (renaming()?.id === part.id) naming = { id: part.id, step: undoSteps.at(-1)! };
@@ -1125,7 +1124,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     signalOf(id) {
       const index = state.draft.netlist.components.findIndex((part) => part.id === id);
-      return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index], index);
+      return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index]);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
     openDraft(draft, context = { definitions: {} }, keepParents) {
@@ -1223,11 +1222,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     openPicker(at) {
       void run(() => openPicker(at));
     },
-    openPickerNear({ pointer, viewCenter }) {
+    openPickerNear({ viewCenter }) {
       void run(() => {
         const { selection, draft } = state;
-        let at = pointer ?? viewCenter;
-        if (!pointer && selection?.kind === "component") {
+        let at = viewCenter;
+        if (selection?.kind === "component") {
           const { x, y } = draft.positions.get(selection.id)!;
           at = { x: x + bodyCenterX(findComponent(draft, selection.id)!.type) + 190, y };
         }

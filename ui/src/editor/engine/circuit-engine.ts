@@ -1,13 +1,12 @@
-import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, CircuitValue, CircuitValues, Signal } from "../../../../engine/types";
+import type { AuthoringCircuit, AuthoringWire, ResolvedCircuit, CircuitValue, CircuitValues } from "../../../../engine/types";
 
 /**
- * Signal levels for a netlist's components, in the order the netlist lists them: 0, 1, or {@link UNKNOWN} for X.
- * A component's level is the value on its output pin.
+ * The settled signals: each primitive component's value by ID, and each value of a split, join or subcircuit pin by
+ * `component.pin`. Anything missing is unknown.
  */
 export interface Levels {
-  components: Uint8Array;
-  pins: Readonly<Record<string, number>>;
-  buses?: { components: Readonly<Record<string, string>>; pins: Readonly<Record<string, string>> };
+  signals: Readonly<Record<string, CircuitValue>>;
+  pins: Readonly<Record<string, CircuitValue>>;
 }
 
 export interface RefreshResult {
@@ -16,19 +15,6 @@ export interface RefreshResult {
 }
 
 export type Resolution = Pick<ResolvedCircuit, "definitions" | "rootId">;
-
-/** The level that stands for an unknown signal, X. */
-export const UNKNOWN = 2;
-
-/** The signal a level stands for. A missing level reads as X, like an undriven pin. */
-export function signalFromLevel(level: number | undefined): Signal {
-  return level === 0 ? 0 : level === 1 ? 1 : "X";
-}
-
-/** The level that stands for a signal. */
-export function levelFromSignal(signal: CircuitValue | undefined) {
-  return signal === 0 ? 0 : signal === 1 ? 1 : UNKNOWN;
-}
 
 /**
  * The Rust engine as the editor uses it. Every call is answered in the order it was made. Rejections carry the

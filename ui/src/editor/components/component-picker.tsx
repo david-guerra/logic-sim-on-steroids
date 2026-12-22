@@ -69,7 +69,7 @@ export function ComponentPicker() {
   return (
     <div
       ref={menu} id="component-picker" role="menu" aria-label="Add component" hidden={!at} onKeyDown={onKeyDown}
-      className="absolute z-30 grid max-h-[min(360px,calc(100cqh-8px))] w-[172px] overflow-y-auto rounded-lg border border-border-strong bg-popover p-1 shadow-float"
+      className="absolute z-30 grid max-h-[calc(100cqh-8px)] w-[172px] overflow-y-auto rounded-lg border border-border-strong bg-popover p-1 shadow-float"
     >
       {quickParts.map(([kind, key]) => (
         <Button

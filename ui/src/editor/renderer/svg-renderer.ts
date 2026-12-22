@@ -40,6 +40,8 @@ interface DrawnWire {
   label: string;
   group: SVGGElement;
   title: SVGTitleElement;
+  /** The sheet's color under the line. It parts crossing wires, and covers the same net's line on a stretch they share. */
+  gap: SVGPathElement;
   /** Drawn behind the line on hover, focus, and selection, so the line keeps its weight and dashes. */
   halo: SVGPathElement;
   line: SVGPathElement;
@@ -185,11 +187,12 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     const label = `${pinKey(wire.from)} → ${wireKey(wire)}`;
     const group = svg("g", { "data-wire-to": wireKey(wire), tabindex: 0, role: "button", "aria-pressed": "false" });
     const title = svg("title", {}, label);
+    const gap = svg("path", { class: "wire-gap" });
     const halo = svg("path", { class: "wire-halo" });
     const line = svg("path", { class: "wire-line" });
     const hit = svg("path", { class: "wire-hit" });
-    group.append(title, halo, line, hit);
-    return { wire, d: "", label, group, title, halo, line, hit };
+    group.append(title, gap, halo, line, hit);
+    return { wire, d: "", label, group, title, gap, halo, line, hit };
   }
 
   /** Keep netlist order without detaching unchanged groups (and their focused pins or wires).
@@ -296,7 +299,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       const d = points ? pathData(points) : "";
       if (d === route.d) continue;
       route.d = d;
-      for (const path of [route.halo, route.line, route.hit]) path.setAttribute("d", d);
+      for (const path of [route.gap, route.halo, route.line, route.hit]) path.setAttribute("d", d);
       drawSlash(route, points);
     }
     drawJunctions(routed);
@@ -347,9 +350,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   /** Writes signal levels into attributes only, so a simulation step never rebuilds or reroutes the drawing. */
   function paint(levels: Levels) {
-    const indexes = new Map(parts.map(({ part }, index) => [part.id, index]));
-    parts.forEach(({ part, value, face, toggle }, index) => {
-      const signal = String(componentValue(levels, part, index));
+    const drawnById = new Map(parts.map((drawn) => [drawn.part.id, drawn]));
+    parts.forEach(({ part, value, face, toggle }) => {
+      const signal = String(componentValue(levels, part));
       if (value && value.dataset.level !== signal) {
         value.textContent = signal;
         value.dataset.level = signal;
@@ -359,10 +362,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === "1"));
     });
     for (const { wire, group, title, label } of routes.values()) {
-      const index = indexes.get(wire.from.component)!;
-      const drawn = parts[index];
+      const drawn = drawnById.get(wire.from.component)!;
       const width = drawn.pinLayout.find(({ id, direction }) => id === wire.from.pin && direction === "output")?.width ?? 1;
-      const signal = String(outputValue(levels, drawn.part, index, wire.from, width));
+      const signal = String(outputValue(levels, drawn.part, wire.from, width));
       if (group.dataset.width !== String(width)) {
         group.dataset.width = String(width);
         group.toggleAttribute("data-bus", width > 1);
@@ -498,7 +500,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     const anchor = interaction.kind === "wiring" ? pinKey(interaction.anchor) : undefined;
     const selectedIds = new Set(selectedComponents(selection));
     const selectedWire = selection?.kind === "wire" ? wireKey(selection.wire) : undefined;
-    for (const { part, handle, pins } of parts) {
+    const renamed = interaction.kind === "renaming" ? interaction.id : undefined;
+    for (const { part, group, handle, pins } of parts) {
+      group.toggleAttribute("data-renaming", part.id === renamed);
       handle.setAttribute("aria-pressed", String(selectedIds.has(part.id)));
       for (const { descriptor: { id: pin }, port } of pins) port.setAttribute("aria-pressed", String(pinKey({ component: part.id, pin }) === anchor));
     }

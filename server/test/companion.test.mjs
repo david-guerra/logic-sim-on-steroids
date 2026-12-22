@@ -511,6 +511,82 @@ test("files the companion cannot use are reported by name and reason, and never 
   }
 });
 
+test("circuit names use letters of any language, and a refused name says the rule", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const save = (name) => request("/circuits", "POST", { name, ...circuitContents([{ id: "A", type: "INPUT" }]) });
+  const names = ["Addierer für Größe", "加算器 2", "полусумматор_1", "अर्ध-योजक", "Cafe\u0301"];
+  for (const name of names) {
+    const saved = await save(name);
+    assert.equal(saved.status, 201, `${name}: ${await saved.clone().text()}`);
+    assert.equal((await saved.json()).name, name.normalize("NFC"));
+  }
+  assert.deepEqual((await listCircuits(request)).map(({ name }) => name).sort(), names.map((name) => name.normalize("NFC")).sort());
+  for (const same of ["Caf\u00e9", "Cafe\u0301"]) {
+    const taken = await save(same);
+    assert.equal(taken.status, 409, "an accent typed as one or two code points is the same name");
+    assert.match((await taken.json()).error, /already in use/);
+  }
+
+  const files = (await readdir(workspace)).sort();
+  for (const name of ["", "   ", "---", "...", "_adder", "-adder", "\u0301a", "half/adder", "../adder", "half.adder", "half\nadder", "🙂", "a".repeat(81)]) {
+    const refused = await save(name);
+    assert.equal(refused.status, 400, `${JSON.stringify(name)} is refused`);
+    const { error } = await refused.json();
+    for (const part of [/80/, /letters/, /numbers/, /spaces/, /hyphens/, /underscores/, /start/i]) assert.match(error, part);
+  }
+  assert.deepEqual((await readdir(workspace)).sort(), files);
+});
+
+/** Saves a circuit as it was opened, which must be refused for these reasons and without showing a circuit ID. */
+async function expectSaveRefused(request, circuit, ...reasons) {
+  const reply = await saveAgain(request, circuit);
+  assert.ok(reply.status >= 400, "the save is refused");
+  const { error } = await reply.json();
+  for (const reason of reasons) assert.match(error, reason);
+  assert.doesNotMatch(error, /[0-9a-f]{8}-[0-9a-f]{4}-/i, "the author never meets a circuit ID");
+}
+const saveAgain = (request, { id, revision, netlist, positions }) =>
+  request(`/circuits/${id}`, "PUT", { baseRevision: revision, netlist, positions });
+/** Ways a circuit's file can be damaged: cut short, emptied, or holding a wire to a part it doesn't have. */
+const damagedFiles = (circuit) => [JSON.stringify(circuit).slice(0, -20), "",
+  JSON.stringify({ ...circuit, netlist: { ...circuit.netlist, wires: [wire("A", "missing", "A", "in")] } })];
+
+test("saving a circuit whose file is damaged or copied names the file and offers a copy", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const adder = await saveCircuit(request, "adder", [{ id: "A", type: "INPUT" }]);
+  const file = join(workspace, "adder.json");
+  const bytes = await readFile(file, "utf8");
+  for (const damaged of damagedFiles(adder)) {
+    await writeFile(file, damaged);
+    await expectSaveRefused(request, adder, /adder\.json/, /Save a copy/);
+    assert.equal(await readFile(file, "utf8"), damaged, "the damaged file is left for the author to repair");
+  }
+  await writeFile(file, bytes);
+  await copyFile(file, join(workspace, "adder copy.json"));
+  await expectSaveRefused(request, adder, /adder( copy)?\.json/, /Save a copy/);
+  await rm(join(workspace, "adder copy.json"));
+  assert.equal((await saveAgain(request, adder)).status, 200, "one good file can be saved again");
+});
+
+test("saving a circuit that places one with a damaged or copied file says which one", { timeout: 15_000 }, async (t) => {
+  const { workspace, request } = await openWorkspace(t);
+  const child = await saveCircuit(request, "child", [{ id: "A", type: "INPUT" }]);
+  const parent = await saveCircuit(request, "parent", [placement("part", child.id)]);
+  const file = join(workspace, "child.json");
+  await copyFile(file, join(workspace, "child copy.json"));
+  await expectSaveRefused(request, parent, /child( copy)?\.json/);
+  await rm(join(workspace, "child copy.json"));
+  const [torn, empty, badlyWired] = damagedFiles(child);
+  for (const unreadable of [torn, empty]) {
+    await writeFile(file, unreadable);
+    await expectSaveRefused(request, parent, /\bpart\b/, /child\.json/);
+  }
+  await writeFile(file, badlyWired);
+  await expectSaveRefused(request, parent, /\bpart\b/);
+  await rm(file);
+  await expectSaveRefused(request, parent, /\bpart\b/, /not found/);
+});
+
 test("only .json files count as circuits", { timeout: 15_000 }, async (t) => {
   const { workspace, request } = await openWorkspace(t);
   const good = await saveCircuit(request, "half-adder", halfAdder.components, halfAdder.wires);

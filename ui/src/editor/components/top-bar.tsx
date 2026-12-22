@@ -67,7 +67,7 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, 
         </Button>}
         <div className="min-w-0 flex-1" />
         {simulation && <SimulationControls className="shrink-0 border-r pr-2" />}
-        <Button variant="ghost" className={`${button} shrink-0 max-xl:w-8 max-sm:w-11 aria-pressed:bg-action-tint aria-pressed:text-action`} id="signals-toggle" aria-label="Signals" aria-pressed={signalsOpen} aria-controls="signals" title="Signals" onClick={onToggleSignals}><WorkspaceIcon name="signals" /><span className="max-xl:sr-only">Signals</span></Button>
+        <Button variant="ghost" className={`${button} shrink-0 max-lg:w-8 max-sm:w-11 aria-pressed:bg-action-tint aria-pressed:text-action`} id="signals-toggle" aria-label="Signals" aria-pressed={signalsOpen} aria-controls="signals" title="Signals" onClick={onToggleSignals}><WorkspaceIcon name="signals" /><span className="max-lg:sr-only">Signals</span></Button>
       </header>
     )}</WorkspaceDialog>
   );

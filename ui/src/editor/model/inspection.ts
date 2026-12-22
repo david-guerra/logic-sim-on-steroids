@@ -10,7 +10,7 @@ const bits = (width: number) => `${width} bit${width === 1 ? "" : "s"}`;
  */
 export function describeInspection(state: EditorState, target: Inspection["target"]): string | undefined {
   const { draft, definitions, levels } = state;
-  const { wires, components } = draft.netlist;
+  const { wires } = draft.netlist;
   if (target.kind === "wire") {
     const wire = wires.find((candidate) => wireKey(candidate) === wireKey(target.wire) && pinKey(candidate.from) === pinKey(target.wire.from));
     if (!wire) return undefined;
@@ -22,7 +22,7 @@ export function describeInspection(state: EditorState, target: Inspection["targe
   const descriptor = part && pinsFor(part, definitionOf(part, definitions), wires).find(({ id }) => id === pin.pin);
   if (!part || !descriptor) return undefined;
   let value;
-  if (descriptor.direction === "output") value = outputValue(levels, part, components.indexOf(part), pin, descriptor.width);
+  if (descriptor.direction === "output") value = outputValue(levels, part, pin, descriptor.width);
   else {
     const driver = wires.find((wire) => wireKey(wire) === pinKey(pin));
     value = driver ? wireValue(state, driver).value : "unconnected";

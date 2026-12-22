@@ -22,7 +22,7 @@ pub struct Snapshot<Value = Signal> {
 
 impl Simulator {
     pub fn new(netlist: Netlist) -> Result<Self, String> {
-        Ok(Self::start(netlist.compile()?))
+        Self::from_resolved(netlist.into())
     }
 
     pub fn from_resolved(hierarchy: ResolvedNetlist) -> Result<Self, String> {

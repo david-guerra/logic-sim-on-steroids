@@ -1,24 +1,18 @@
 import type { AuthoringComponent, CircuitValue } from "../../../../engine/types";
-import { signalFromLevel, type Levels } from "../engine/circuit-engine";
+import type { Levels } from "../engine/circuit-engine";
 import { findComponent, pinKey, type Draft, type PinRef } from "./circuit-edits";
 import { definitionOf, pinsFor, type Definitions } from "./subcircuit-pins";
 
-/** The level carried by this output pin. */
-function outputLevel(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef) {
-  return part.type === "SUBCIRCUIT" || part.type === "SPLIT" || part.type === "JOIN"
-    ? levels.pins[pinKey(pin)] : levels.components[index];
+const unknown = (width: number) => width === 1 ? "X" as const : "X".repeat(width);
+
+export function componentValue(levels: Levels, part: AuthoringComponent): CircuitValue {
+  const value = part.type === "JOIN" ? levels.pins[`${part.id}.out`] : levels.signals[part.id];
+  return value ?? unknown("width" in part ? part.width : 1);
 }
 
-export function componentValue(levels: Levels, part: AuthoringComponent, index: number): CircuitValue {
-  if (!("width" in part)) return signalFromLevel(levels.components[index]);
-  const value = part.type === "JOIN" ? levels.buses?.pins[`${part.id}.out`] : levels.buses?.components[part.id];
-  return typeof value === "string" ? value : "X".repeat(part.width);
-}
-
-export function outputValue(levels: Levels, part: AuthoringComponent, index: number, pin: PinRef, width = 1): CircuitValue {
-  if (width === 1) return signalFromLevel(outputLevel(levels, part, index, pin));
-  if (part.type === "INPUT") return componentValue(levels, part, index);
-  return levels.buses?.pins[pinKey(pin)] ?? "X".repeat(width);
+export function outputValue(levels: Levels, part: AuthoringComponent, pin: PinRef, width = 1): CircuitValue {
+  if (part.type !== "SUBCIRCUIT" && part.type !== "SPLIT" && part.type !== "JOIN") return componentValue(levels, part);
+  return levels.pins[pinKey(pin)] ?? unknown(width);
 }
 
 /**
@@ -49,10 +43,8 @@ export function signalWidth({ netlist }: Draft, definitions: Definitions, { comp
 export function signalValue(draft: Draft, definitions: Definitions, levels: Levels, signal: SignalRef): CircuitValue | undefined {
   const width = signalWidth(draft, definitions, signal);
   if (width === undefined) return;
-  const { components } = draft.netlist;
-  const index = components.findIndex(({ id }) => id === signal.component);
-  const part = components[index];
-  return part.type === "OUTPUT" ? componentValue(levels, part, index) : outputValue(levels, part, index, signal, width);
+  const part = findComponent(draft, signal.component)!;
+  return part.type === "OUTPUT" ? componentValue(levels, part) : outputValue(levels, part, signal, width);
 }
 
 /** A signal's name: the component's ID, or the pin's key when the component has several outputs. */

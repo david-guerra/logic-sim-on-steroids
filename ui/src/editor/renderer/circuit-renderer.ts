@@ -15,8 +15,8 @@ export type CanvasHit =
   | { kind: "wire"; wire: AuthoringWire };
 
 /**
- * Draws the circuit canvas from the editor state and answers what the user points at. The editor model and the
- * panels depend only on this interface, so a Canvas or WebGL renderer can replace the SVG one. Such a renderer
+ * Draws the circuit canvas from the editor state and answers what the user points at. The canvas
+ * code depends only on this interface, so a Canvas or WebGL renderer can replace the SVG one. Such a renderer
  * keeps focusable elements for the keyboard, screen readers, and the browser tests.
  */
 export interface CircuitRenderer {

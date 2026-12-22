@@ -102,13 +102,17 @@ describe("placing components", () => {
 });
 
 describe("placing without a double-click", () => {
-  test("the picker opens beside the selection, or below components under the pointer", async () => {
+  test("the picker opens beside the selection, or in the middle of the view below the components there", async () => {
     await place("INPUT", undefined, 120, 165);
 
     model.openPickerNear({ viewCenter: { x: 480, y: 240 } });
     expect(model.getState().interaction).toEqual({ kind: "picking", at: { x: 310, y: 165 } });
 
-    model.openPickerNear({ pointer: { x: 130, y: 170 }, viewCenter: { x: 480, y: 240 } });
+    model.select(undefined);
+    model.openPickerNear({ viewCenter: { x: 480, y: 240 } });
+    expect(model.getState().interaction).toEqual({ kind: "picking", at: { x: 480, y: 240 } });
+
+    model.openPickerNear({ viewCenter: { x: 130, y: 170 } });
     expect(model.getState().interaction).toEqual({ kind: "picking", at: { x: 130, y: 280 } });
   });
 });

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Draw and simulate logic circuits in your browser. Try a working half adder or open a blank circuit editor.">
   <title>LogicSimOnSteroids</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%234c7dea' stroke-width='2'%3E%3Cpath d='M7 5h5a7 7 0 0 1 0 14H7zM2 9h5m-5 6h5m12-3h3'/%3E%3C/svg%3E">
   <style>
     :root {
       color-scheme: light dark;
@@ -70,12 +71,19 @@
       border-radius: 12px;
       background: radial-gradient(var(--grid) 1px, transparent 1.2px) var(--paper);
       background-size: 16px 16px;
-      font: 600 18px var(--mono);
+      font: 600 12px var(--sans);
     }
-    .schematic text { fill: var(--ink); text-anchor: middle; }
-    .schematic .wire, .schematic .mark { fill: none; stroke: var(--muted); stroke-width: 1.5; }
-    .schematic .part { fill: var(--surface); stroke: var(--ink); stroke-width: 1.5; }
-    .schematic .pin { fill: var(--muted); }
+    .schematic text, .schematic circle { fill: var(--ink); text-anchor: middle; }
+    .schematic path, .schematic rect { fill: none; stroke: var(--ink); stroke-width: 1.6; stroke-linejoin: round; }
+    .schematic .low { stroke: var(--muted); stroke-width: 1.4; }
+    .schematic .high { stroke-width: 2.8; }
+    .schematic .gap { stroke: var(--paper); stroke-width: 4.2; }
+    .schematic .part { fill: var(--surface); }
+    .schematic .on { fill: var(--ink); }
+    .schematic .dot { fill: var(--muted); }
+    .schematic .type { font-size: 11px; }
+    .schematic .value { font: 600 14px var(--mono); }
+    .schematic .on + .value { fill: var(--surface); }
     .guide-links {
       padding-block: .9rem;
       border-block: 1px solid var(--line);
@@ -121,34 +129,28 @@
         </div>
       </div>
       <figure class="schematic">
-        <svg viewBox="0 0 540 196" role="img" aria-labelledby="half-adder-title">
-          <title id="half-adder-title">Half adder. A and B feed XOR for Sum and AND for Carry.</title>
-          <path class="wire" d="M111 62 C172 62 168 53 238 53 M111 62 C172 62 168 127 226 127
-            M111 136 C172 136 168 71 238 71 M111 136 C172 136 168 145 226 145
-            M312 62 H420 M304 136 H420" />
-          <g class="part">
-            <rect x="22" y="43" width="89" height="38" rx="5" />
-            <rect x="22" y="117" width="89" height="38" rx="5" />
-            <rect x="420" y="43" width="100" height="38" rx="5" />
-            <rect x="420" y="117" width="100" height="38" rx="5" />
-            <path d="M226 43 Q271 40 312 62 Q271 84 226 81 Q248 62 226 43 Z" />
-            <path d="M226 117 H285 A19 19 0 0 1 285 155 H226 Z" />
-          </g>
-          <path class="mark" d="M218 43 Q240 62 218 81" />
-          <g class="pin">
-            <circle cx="111" cy="62" r="3" /><circle cx="111" cy="136" r="3" />
-            <circle cx="420" cy="62" r="3" /><circle cx="420" cy="136" r="3" />
-          </g>
-          <text x="66" y="68">A</text><text x="66" y="142">B</text>
-          <text x="268" y="68">XOR</text><text x="266" y="142">AND</text>
-          <text x="470" y="68">Sum</text><text x="470" y="142">Carry</text>
+        <svg viewBox="56 48 484 184" role="img" aria-labelledby="half-adder-title">
+          <title id="half-adder-title">Half adder. A and B feed XOR for Sum and AND for Carry. A is 1 and B is 0, so Sum is 1 and Carry is 0.</title>
+          <path class="low" d="M128 192H192V105H274M192 192V201H268M328 192H468" />
+          <path class="gap" d="M200 96V183" />
+          <path class="high" d="M128 96H200V87H274M200 96V183H268M328 96H468" />
+          <circle cx="200" cy="96" r="3.25" /><circle class="dot" cx="192" cy="192" r="3.25" />
+          <path class="part" d="M268 77Q304 76 328 96Q304 116 268 115Q284 96 268 77Z" />
+          <path d="M261 77Q277 96 261 115" />
+          <path class="part" d="M268 173H305A23 19 0 0 1 305 211H268Z" />
+          <text class="type" x="299" y="99.5">XOR</text><text class="type" x="295" y="195.5">AND</text>
+          <text x="102" y="73">A</text><rect class="on" x="76" y="81" width="52" height="30" rx="8" /><text class="value" x="102" y="101">1</text>
+          <text x="102" y="169">B</text><rect class="part" x="76" y="177" width="52" height="30" rx="8" /><text class="value" x="102" y="197">0</text>
+          <text x="494" y="73">Sum</text><rect class="on" x="468" y="81" width="52" height="30" rx="15" /><text class="value" x="494" y="101">1</text>
+          <text x="494" y="169">Carry</text><rect class="part" x="468" y="177" width="52" height="30" rx="15" /><text class="value" x="494" y="197">0</text>
         </svg>
       </figure>
     </header>
 
-    <nav class="guide-links" aria-label="Setup guides">
+    <nav class="guide-links" aria-label="Guides and source">
       <a href="#save-circuits">Save circuits to a folder</a>
       <a href="#mcp-setup">Use with an MCP client</a>
+      <a href="https://github.com/david-guerra/logic-sim-on-steroids">Source on GitHub</a>
     </nav>
 
     <section class="guide" id="save-circuits" aria-labelledby="save-circuits-heading">

@@ -58,7 +58,7 @@ export function SimulationControls({ className }: { className: string }) {
           <i aria-hidden="true" className="size-1.5 rounded-full bg-[var(--highlight)]" />Live
         </span>
       )}
-      {clocked && <button type="button" className="touch-target rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent" title="Open signal history" aria-label={`${steps} clock steps · Open History`} onClick={() => showSignals("history")}>{steps} <span className="max-xl:sr-only">steps</span></button>}
+      {clocked && <button type="button" className="touch-target rounded-md px-1 text-xs tabular-nums text-muted-foreground hover:bg-accent" title="Open signal history" aria-label={`${steps} clock steps · Open History`} onClick={() => showSignals("history")}>{steps} <span className="max-lg:sr-only">steps</span></button>}
       {canReset && (
         <SimulationButton id="reset-simulation" shortcut="R" title="Reset simulation (R)"
           onClick={() => void model.resetSimulation()}>

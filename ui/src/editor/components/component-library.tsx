@@ -21,6 +21,9 @@ const choiceId = (kind: string) => `choice-${kind}`;
 /** A circuit's row in the Saved circuits tab. */
 const row = "flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium hover:bg-accent max-sm:min-h-11";
 
+/** What a row says about its draft, under the circuit's name. */
+const rowStatus = "block text-[11px] font-normal text-muted-foreground";
+
 const searchField = "h-8 bg-chrome pr-8 pl-8 max-sm:h-11 md:text-[13px]";
 
 function SearchField({ value, label, shortcut, onChange, onKeyDown, inputRef, ...aria }: {
@@ -147,10 +150,8 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
  * draft, keeping this draft available. Place adds it here as a linked subcircuit, which the companion allows only for
  * circuits without a clock or flip-flop that do not contain this circuit.
  */
-function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
+function SavedTab({ hidden, search, onClose, onStarted }: {
   hidden: boolean;
-  /** The library is a sheet with little room, so the files left out start as one line. */
-  overlay: boolean;
   search: RefObject<HTMLInputElement | null>;
   onClose(): void;
   /** Placement or another circuit's draft has started, which closes a sheet over the canvas. */
@@ -213,18 +214,28 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
   const known = !companion || listing.error ? [] : listing.circuits;
   const drafts = known ? draftsWithoutRow(inactiveDrafts, known)
     .filter(([, { draft }]) => !companion || draftName(draft).toLowerCase().includes(term)) : [];
-  const openDraft = (key: DraftKey) => workspace.openFromLibrary({ key, unlisted: true }, onStarted);
+  /** A row's draft can be discarded beside it. */
+  const discardButton = (key: DraftKey, name: string) => (
+    <Button variant="ghost" size="sm" className="shrink-0 px-2 text-xs text-muted-foreground max-sm:h-11"
+      title={`Discard the draft of ${name}`} onClick={() => workspace.workspaceDialog.current?.discard(key)}>
+      Discard
+    </Button>
+  );
   const unsavedDrafts = drafts.length > 0 && (
-    <section aria-labelledby="library-drafts-title" className="mb-1.5 shrink-0 border-b px-2.5 pb-1.5">
+    <section aria-labelledby="library-drafts-title" className="mb-1.5 border-b px-2.5 pb-1.5">
       <h3 id="library-drafts-title" className="px-2 py-1 text-xs font-medium text-muted-foreground">Unsaved drafts</h3>
-      <ul className="max-h-24 overflow-y-auto">
+      <ul>
         {drafts.map(([key, { draft }]) => (
-          <li key={rowKey(key)}>
-            <button type="button" onClick={() => openDraft(key)} title={`Open ${draftName(draft)}`} className={row}>
+          <li key={rowKey(key)} className="flex items-center">
+            <button type="button" onClick={() => workspace.openFromLibrary({ key }, onStarted)}
+              title={`Open ${draftName(draft)}`} className={row}>
               <span className="text-muted-foreground"><WorkspaceIcon name="chip" size={16} /></span>
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{draftName(draft)}</span>
-              {draft.conflict && <span className="text-[11px] font-normal text-muted-foreground">Save conflict</span>}
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                {draftName(draft)}
+                {draft.conflict && <span className={rowStatus}>Save conflict</span>}
+              </span>
             </button>
+            {discardButton(key, draftName(draft))}
           </li>
         ))}
       </ul>
@@ -238,7 +249,7 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
         <div className="grid gap-3 px-4 py-2">
           <p className="text-xs text-muted-foreground">Connect a circuit workspace to open and place saved circuits.</p>
           <Button variant="outline" size="sm" className="justify-self-start max-sm:h-11"
-            onClick={() => workspace.workspaceDialog.current()}>
+            onClick={() => workspace.workspaceDialog.current?.connect()}>
             Connect…
           </Button>
         </div>
@@ -253,7 +264,6 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
     : details?.error ? `Placement unavailable: ${details.error}`
     : !details || eligible.loading ? "Checking whether it can be placed…"
     : reason ?? (!placeable ? "Placement unavailable. Reload to check the saved circuit again." : undefined);
-  const unsaved = (id: string) => (id === active.circuitId && dirty) || inactiveDrafts.has(id);
 
   async function act(action: () => Promise<void>) {
     setBusy(true);
@@ -277,30 +287,38 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
           if (query) setQuery("");
           else onClose();
         }} />
-      {unsavedDrafts}
-      <div role="list" aria-label="Saved circuits" className="min-h-16 flex-1 overflow-y-auto px-2.5 pb-2">
-        {circuits.map(({ id, name }) => (
-          <div key={id} role="listitem">
-            <button type="button" data-saved-circuit={id} aria-pressed={id === selected?.id} onClick={() => setChosen(id)}
-              className={cn(row, "aria-pressed:bg-accent")}>
-              <span className="text-muted-foreground"><WorkspaceIcon name="chip" size={16} /></span>
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{name}</span>
-              {unsaved(id) && <span className="text-[11px] font-normal text-muted-foreground">Unsaved</span>}
-              {id === saved?.id && <span aria-label="Open now"><WorkspaceIcon name="check" size={14} /></span>}
-            </button>
-          </div>
-        ))}
-        <p role="status" className="px-2 py-2 text-xs text-muted-foreground empty:hidden">
-          {listing.error ?? (!listing.circuits ? "Loading saved circuits…" : circuits.length === 0 ? (term ? "No matching circuits" : "No saved circuits yet") : "")}
-        </p>
-      </div>
-      {listing.leftOut && listing.leftOut.length > 0 && (
-        <section aria-label="Files left out" className="max-h-32 shrink-0 overflow-y-auto border-t px-3.5 text-xs">
-          <details open={!overlay}>
-            <summary className="cursor-pointer py-2 font-semibold focus-visible:outline-2 focus-visible:outline-ring max-sm:py-3.5">
+      <div className="min-h-16 flex-1 overflow-y-auto">
+        {unsavedDrafts}
+        <div role="list" aria-label="Saved circuits" className="px-2.5 pb-2">
+          {circuits.map(({ id, name }) => {
+            const open = id === active.circuitId;
+            const unsaved = open ? dirty : inactiveDrafts.has(id);
+            const conflict = open ? active.conflict : inactiveDrafts.get(id)?.draft.conflict;
+            return (
+              <div key={id} role="listitem" className="flex items-center">
+                <button type="button" data-saved-circuit={id} aria-pressed={id === selected?.id} onClick={() => setChosen(id)}
+                  className={cn(row, "aria-pressed:bg-accent")}>
+                  <span className="text-muted-foreground"><WorkspaceIcon name="chip" size={16} /></span>
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    {name}
+                    {unsaved && <span className={rowStatus}>{conflict ? "Save conflict" : "Unsaved changes"}</span>}
+                  </span>
+                  {id === saved?.id && <span aria-label="Open now"><WorkspaceIcon name="check" size={14} /></span>}
+                </button>
+                {unsaved && discardButton(id, name)}
+              </div>
+            );
+          })}
+          <p role="status" className="px-2 py-2 text-xs text-muted-foreground empty:hidden">
+            {listing.error ?? (!listing.circuits ? "Loading saved circuits…" : circuits.length === 0 ? (term ? "No matching circuits" : "No saved circuits yet") : "")}
+          </p>
+        </div>
+        {listing.leftOut && listing.leftOut.length > 0 && (
+          <section aria-labelledby="library-left-out-title" className="border-t px-4.5 py-2 text-xs">
+            <h3 id="library-left-out-title" className="py-1 font-medium text-muted-foreground">
               {listing.leftOut.length === 1 ? "1 file left out" : `${listing.leftOut.length} files left out`}
-            </summary>
-            <ul className="grid gap-1 pb-2">
+            </h3>
+            <ul className="grid gap-1">
               {listing.leftOut.map(({ file, reason }) => (
                 <li key={file} className="[overflow-wrap:anywhere]">
                   <span className="font-medium">{file}</span>
@@ -308,23 +326,23 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
                 </li>
               ))}
             </ul>
-          </details>
-        </section>
-      )}
+          </section>
+        )}
+      </div>
       {selected && (
         <section aria-label="Saved circuit" className="grid max-h-[60%] shrink-0 gap-2 overflow-y-auto border-t px-3.5 py-3">
           <h3 className="text-[13px] font-semibold [overflow-wrap:anywhere]">{selected.name}</h3>
-          {details?.resolved && !details.error && <dl tabIndex={0} className="grid max-h-24 gap-1 overflow-y-auto text-xs outline-none focus-visible:outline-2 focus-visible:outline-ring" aria-label="Saved circuit pins">
+          {details?.resolved && !details.error && <dl className="grid gap-1 text-xs" aria-label="Saved circuit pins">
             {(["INPUT", "OUTPUT"] as const).map((type) => <div key={type} className="grid gap-0.5">
               <dt className="font-medium text-muted-foreground">{type === "INPUT" ? "Inputs" : "Outputs"}</dt>
               <dd className="[overflow-wrap:anywhere]">{details.resolved!.circuit.netlist.components.filter((part) => part.type === type)
-                .map((part) => `${part.id} · ${"width" in part ? part.width : 1} ${"width" in part && part.width > 1 ? "bits" : "bit"}`).join(", ") || "None"}</dd>
+                .map((part) => "width" in part && part.width > 1 ? `${part.id} (${part.width} bits)` : part.id).join(", ") || "None"}</dd>
             </div>)}
           </dl>}
           <p className="text-xs text-muted-foreground">{blocked ?? "Place it as a linked subcircuit, or open it to edit."}</p>
           {(problem ?? eligible.error) && <p role="alert" className="report-error text-xs [overflow-wrap:anywhere]">{problem ?? eligible.error}</p>}
           <div className="sticky bottom-0 flex gap-2 bg-background py-1">
-            <Button variant="outline" size="sm" className="flex-1 max-sm:h-11" data-action="open-saved" disabled={busy || current}
+            <Button variant="outline" size="sm" className="flex-1 max-sm:h-11" data-action="open-saved" disabled={busy || (current && dirty)}
               onClick={() => workspace.openFromLibrary({ key: selected.id }, onStarted)}>
               Open
             </Button>
@@ -373,6 +391,12 @@ export function ComponentLibrary({ open, overlay, tab, focusRequest, onTab, onCl
   const componentSearch = useRef<HTMLInputElement>(null);
   const savedSearch = useRef<HTMLInputElement>(null);
   const tabs = useRef<HTMLDivElement>(null);
+
+  // Another program may have changed the folder since the library was last open.
+  const { workspace } = useEditorView();
+  useEffect(() => {
+    if (open) workspace.savedCircuitsChanged();
+  }, [open]);
 
   /** The last request for a search field this library answered, so switching tabs later leaves focus alone. */
   const answered = useRef(0);
@@ -427,7 +451,7 @@ export function ComponentLibrary({ open, overlay, tab, focusRequest, onTab, onCl
       </div>
       <div className="h-2.5 shrink-0" />
       <ComponentsTab hidden={tab !== "components"} search={componentSearch} onPlace={onPlace} onClose={() => onClose(true)} />
-      <SavedTab hidden={tab !== "saved"} overlay={overlay} search={savedSearch} onClose={() => onClose(true)}
+      <SavedTab hidden={tab !== "saved"} search={savedSearch} onClose={() => onClose(true)}
         onStarted={() => { if (overlay) onClose(false); }} />
     </aside>
   </>);

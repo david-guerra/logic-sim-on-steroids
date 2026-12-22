@@ -196,7 +196,7 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
     const [updates, done] = arguments;
     const canvas = document.querySelector('#circuit');
     const zoom = document.querySelector('[aria-label="Reset zoom to 100%"]');
-    // Both historical comparison builds predate editor zoom, including df261d4 in target mode.
+    // The historical builds to compare with, up to df261d4, have no editor zoom.
     if (!zoom && !document.querySelector('[aria-label="Zoom in"], [aria-label="Zoom out"], #hand-tool')) return done(null);
     if (!zoom) throw new Error("Editor zoom controls are missing the scale readout");
     const intervals = [];

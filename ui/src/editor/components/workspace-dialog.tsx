@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import type { SavedCircuitEntry, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
-import { connectCompanion, SaveConflict, type CompanionClient } from "../workspace/companion-client";
+import { connectCompanion, PairingRefused, SaveConflict, type CompanionClient } from "../workspace/companion-client";
 import {
-  detachSavedCircuit, draftName, draftsWithoutRow, hasSavedRevision, rowKey, summary, type DraftKey, type DraftTarget,
+  detachSavedCircuit, draftName, hasSavedRevision, summary, type DraftKey,
 } from "../workspace/use-workspace-navigation";
 import { useEditor, useEditorView } from "./editor-context";
 import { Button } from "./ui/button";
@@ -23,17 +23,23 @@ export function WorkspaceDialog({ children }: { children(actions: {
   /** The draft the discard question is about, and whether its saved circuit is still there. */
   const [discarding, setDiscarding] = useState<{ key: DraftKey; saved: boolean }>();
   const nameField = useRef<HTMLInputElement>(null);
-  /** Whether Save opened the dialog, so it asks for the name at once and closes when the save succeeds. */
-  const [openedToSave, setOpenedToSave] = useState(false);
+  const pairingField = useRef<HTMLInputElement>(null);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  /** What the dialog was opened for, which closes it once that is done. Focus starts in the field it needs. */
+  const [purpose, setPurpose] = useState<"save" | "connect">();
   const [copying, setCopying] = useState(false);
   const [copyName, setCopyName] = useState("");
   const [pairingCode, setPairingCode] = useState("");
+  /** The saved circuits, which show whether a conflict's circuit still exists. */
   const [circuits, setCircuits] = useState<SavedCircuitSummary[]>([]);
   const [openingLatest, setOpeningLatest] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<CompanionClient>();
   const [busy, setBusy] = useState(false);
   const performing = useRef(false);
-  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string }>();
+  /** The outcome to show. `pairing` marks a refused code, which the dialog asks for again. */
+  const [feedback, setFeedback] = useState<{ kind: "success" | "error"; message: string; pairing?: boolean }>();
+  /** Set when the dialog closes itself, until focus is back in the drawing. */
+  const finished = useRef(false);
   useEffect(() => {
     if (feedback?.kind !== "success") return;
     const timeout = window.setTimeout(() => setFeedback(undefined), 6000);
@@ -65,7 +71,9 @@ export function WorkspaceDialog({ children }: { children(actions: {
     try {
       await action();
     } catch (error) {
-      setFeedback({ kind: "error", message: error instanceof Error ? error.message : String(error) });
+      const pairing = error instanceof PairingRefused;
+      if (pairing && !dialog.current?.open) dialog.current?.showModal();
+      setFeedback({ kind: "error", message: error instanceof Error ? error.message : String(error), pairing });
     } finally {
       performing.current = false;
       if (pending) {
@@ -76,13 +84,21 @@ export function WorkspaceDialog({ children }: { children(actions: {
     }
   }
 
-  // Saving from the New circuit prompt opens the untitled draft first, and an unpaired Save connects first.
+  // Focus goes to what is needed next: the pairing code, then a name, then Save itself.
   useLayoutEffect(() => {
-    if (openedToSave && !workspace.pending) nameField.current?.focus();
-  }, [openedToSave, workspace.pending, companion]);
+    if (workspace.pending || !(purpose || feedback?.pairing)) return;
+    (pairingField.current ?? nameField.current ?? saveButton.current)?.focus();
+  }, [purpose, workspace.pending, busy, companion, feedback]);
 
-  function show({ toSave = false, copy = false, load = true } = {}) {
-    setOpenedToSave(toSave);
+  // The Save or Connect button that had focus goes away once it has done its work, and the title menu has done its part.
+  useLayoutEffect(() => {
+    if (busy || !finished.current) return;
+    finished.current = false;
+    if (document.activeElement === document.body || document.activeElement?.closest("header")) model.focusSelection();
+  });
+
+  function show(purpose?: "save" | "connect", { copy = false, load = true } = {}) {
+    setPurpose(purpose);
     setCopying(copy);
     setCopyName("");
     setFeedback(undefined);
@@ -93,8 +109,8 @@ export function WorkspaceDialog({ children }: { children(actions: {
   }
 
   useLayoutEffect(() => {
-    workspace.workspaceDialog.current = () => show();
-    return () => { workspace.workspaceDialog.current = () => undefined; };
+    workspace.workspaceDialog.current = { connect: () => show("connect"), discard: askToDiscard };
+    return () => { workspace.workspaceDialog.current = undefined; };
   });
 
   async function activateWorkspace(client: CompanionClient, switchingWorkspaces: boolean) {
@@ -113,11 +129,24 @@ export function WorkspaceDialog({ children }: { children(actions: {
     if (!switchingWorkspaces && (!conflict || conflict.workspaceId === client.workspaceId)) {
       await model.refreshSubcircuits(client.resolveSubcircuits, (conflict ?? saved)?.id);
     }
+    if (purpose === "connect" && !conflict) closeFinished();
+  }
+
+  function closeFinished() {
+    dialog.current?.close();
+    finished.current = true;
+  }
+
+  /** Goes back to asking for a pairing code. The drafts stay tied to their workspace. */
+  function disconnect() {
+    setCompanion(undefined);
+    setCircuits([]);
+    setOpeningLatest(false);
   }
 
   function connect() {
     void perform(async () => {
-      const client = await connectCompanion(pairingCode.trim());
+      const client = await connectCompanion(pairingCode.trim(), disconnect);
       const switchingWorkspaces = workspaceId.current !== undefined && workspaceId.current !== client.workspaceId;
       if (switchingWorkspaces) {
         await model.settleRename();
@@ -134,7 +163,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
   function requestSave() {
     if (busy) return;
     if (companion && saved && !conflict) save(false, true);
-    else show({ toSave: true });
+    else show("save");
   }
 
   function requestNew() {
@@ -174,11 +203,12 @@ export function WorkspaceDialog({ children }: { children(actions: {
       try {
         entry = target ? await companion.update(target, contents) : await companion.create(chosenName, contents);
       } catch (error) {
+        if (closeAfter && error instanceof PairingRefused) setPurpose("save");
         if (!(error instanceof SaveConflict) || !target) throw error;
         setActive({ ...active, conflict: target, name: "" });
         setOpeningLatest(false);
         setCopying(false);
-        if (closeAfter) setOpenedToSave(true);
+        if (closeAfter) setPurpose("save");
         dialog.current?.showModal();
         setCircuits(await companion.list());
         return;
@@ -190,17 +220,15 @@ export function WorkspaceDialog({ children }: { children(actions: {
         name: "", placements: target ? active.placements : undefined, exampleNetlist: active.exampleNetlist,
       });
       setOpeningLatest(false);
-      setCircuits((list) => [...list.filter(({ id }) => id !== current.id), current]
-        .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id)));
       setFeedback({ kind: "success", message: `Saved ${current.name}.` });
-      if (closeAfter || openedToSave) dialog.current?.close();
+      if (closeAfter || purpose === "save") closeFinished();
       workspace.savedCircuitsChanged();
     }, closeAfter ? "Saving circuit…" : undefined);
   }
 
-  function open(target: DraftTarget) {
+  function openLatest(id: string) {
     void perform(async () => {
-      await workspace.openFromCircuits(companion, target);
+      await workspace.openFromCircuits(companion, { key: id, openLatest: true });
       dialog.current?.close();
     });
   }
@@ -220,10 +248,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
         const available = await companion.list().catch((error: unknown) => {
           if (key === workspace.activeKey) throw error;
         });
-        if (available) {
-          setCircuits(available);
-          saved = available.some(({ id }) => id === key);
-        }
+        if (available) saved = available.some(({ id }) => id === key);
       }
       setDiscarding({ key, saved });
       discardDialog.current?.showModal();
@@ -241,37 +266,38 @@ export function WorkspaceDialog({ children }: { children(actions: {
     }, open ? "Discarding draft…" : undefined);
   }
 
-  const discardButton = (key: DraftKey, name: string) => (
-    <Button variant="ghost" size="sm" disabled={busy} title={`Discard the draft of ${name}`} onClick={() => askToDiscard(key)}>
-      Discard
-    </Button>
+  /** Shown in the dialog beside the field it is about. */
+  const report = feedback && (
+    <p id={feedback.kind === "error" ? "workspace-error" : "workspace-status"} role={feedback.kind === "error" ? "alert" : "status"}
+      className={feedback.kind === "error" ? "report-error break-words" : "break-words"}>
+      {feedback.message}
+    </p>
   );
-  const listedDrafts = draftsWithoutRow(inactiveDrafts, circuits);
   const discardingOpen = discarding?.key === workspace.activeKey;
   const discardingDraft = discardingOpen ? active : inactiveDrafts.get(discarding?.key)?.draft;
 
   return (
     <>
-      {children({ show: () => show(), save: requestSave, copy: () => show({ toSave: true, copy: true }), newCircuit: requestNew,
+      {children({ show: () => show(), save: requestSave, copy: () => show("save", { copy: true }), newCircuit: requestNew,
         discard: () => askToDiscard(workspace.activeKey), busy })}
       <dialog ref={newDialog} id="new-circuit-dialog" aria-labelledby="new-circuit-title"
         className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-md rounded-lg border bg-background p-5 text-foreground shadow-float backdrop:bg-black/40">
-        <h2 id="new-circuit-title" className="font-semibold">Keep your untitled draft?</h2>
-        <p className="my-3">There is already an untitled draft with unsaved changes. New circuit replaces only that draft.</p>
+        <h2 id="new-circuit-title" className="font-semibold">Replace your untitled circuit?</h2>
+        <p className="my-3">It has changes you haven’t saved. Your other circuits stay as they are.</p>
         <div className="flex flex-wrap gap-2 [&_button]:min-h-11">
-          <Button autoFocus variant="outline" onClick={() => newDialog.current?.close()}>Keep draft</Button>
+          <Button autoFocus variant="outline" onClick={() => newDialog.current?.close()}>Cancel</Button>
           <Button onClick={() => {
             newDialog.current?.close();
             void perform(async () => {
               if (active.circuitId || active.conflict) await workspace.openFromCircuits(companion, { key: undefined });
-              show({ toSave: true, load: false });
+              show("save", { load: false });
               if (companion) setCircuits(await companion.list());
             }, "Opening untitled draft…");
-          }}>Save untitled draft</Button>
+          }}>Save first</Button>
           <Button variant="outline" onClick={() => {
             newDialog.current?.close();
             void perform(async () => { await workspace.startNewDraft(true); }, "Opening new circuit…");
-          }}>Discard untitled and create new</Button>
+          }}>Replace</Button>
         </div>
       </dialog>
       <dialog ref={discardDialog} id="discard-dialog" aria-labelledby="discard-title"
@@ -291,17 +317,24 @@ export function WorkspaceDialog({ children }: { children(actions: {
           <Button variant="outline" onClick={discard}>Discard draft</Button>
         </div>
       </dialog>
-      {feedback && <p role={feedback.kind === "error" ? "alert" : "status"}
-        className="absolute bottom-12 left-4 z-40 max-w-[calc(100%-2rem)] [overflow-wrap:anywhere] rounded-md border bg-background px-3 py-2 text-xs shadow-float"
-        hidden={dialog.current?.open}>{feedback.message}
-        <button type="button" className="ml-3 min-h-8 px-2 max-sm:min-h-11" aria-label="Dismiss save message" onClick={() => setFeedback(undefined)}>×</button>
-      </p>}
+      {/* A problem stays below the header until it is dismissed. A success passes over the canvas. Neither blocks a control. */}
+      {feedback?.kind === "error" && !dialog.current?.open && (
+        <div className="flex min-h-9 items-center gap-3 border-b bg-chrome px-4 py-1 text-xs">
+          <p role="alert" className="report-error min-w-0 flex-1 [overflow-wrap:anywhere]">{feedback.message}</p>
+          <Button variant="ghost" size="sm" className="shrink-0 max-sm:h-11" aria-label="Dismiss save message" onClick={() => setFeedback(undefined)}>×</Button>
+        </div>
+      )}
+      {feedback?.kind === "success" && !dialog.current?.open && (
+        <p role="status" className="pointer-events-none absolute top-[62px] left-1/2 z-40 w-max max-w-[min(24rem,calc(100%-2rem))] -translate-x-1/2 truncate rounded-md border bg-background px-3 py-2 text-xs shadow-float">
+          {feedback.message}
+        </p>
+      )}
       <dialog
         id="workspace-dialog" ref={dialog} aria-labelledby="workspace-title"
         onClick={(event) => { if (event.target === event.currentTarget && !busy) event.currentTarget.close(); }}
         onCancel={(event) => { if (busy) event.preventDefault(); }}
         onClose={() => {
-          setOpenedToSave(false);
+          setPurpose(undefined);
           // A problem the dialog showed was read there. A success may still show below the canvas.
           setFeedback((current) => current?.kind === "error" ? undefined : current);
         }}
@@ -339,7 +372,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
             {openingLatest && latest ? (
               <div className="mb-3 rounded-md border p-3">
                 <p className="mb-2">Opening the latest saved revision of {latest.name} discards this recovery draft.</p>
-                <Button size="sm" disabled={busy} onClick={() => open({ key: latest.id, openLatest: true })}>Discard and open</Button>
+                <Button size="sm" disabled={busy} onClick={() => openLatest(latest.id)}>Discard and open</Button>
                 <Button size="sm" variant="ghost" disabled={busy} autoFocus onClick={() => setOpeningLatest(false)}>Keep editing</Button>
               </div>
             ) : null}
@@ -349,7 +382,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
               ) : (
                 <>
                   <label htmlFor="circuit-name">Circuit name</label>
-                  <Input ref={nameField} id="circuit-name" placeholder="half-adder" maxLength={80} value={copying ? copyName : name}
+                  <Input ref={nameField} id="circuit-name" maxLength={80} value={copying ? copyName : name}
                     onChange={(event) => {
                       const name = event.target.value;
                       if (copying) setCopyName(name);
@@ -357,45 +390,16 @@ export function WorkspaceDialog({ children }: { children(actions: {
                     }} />
                 </>
               )}
+              {report}
               <p id="workspace-draft-status" className="text-xs text-muted-foreground" role="status">
                 {activeIsDirty ? "Unsaved changes" : updating ? "Saved" : "Not saved"}
               </p>
-              <Button id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!updating && !(copying ? copyName : name).trim())}>
+              <Button ref={saveButton} id="workspace-save" className="justify-self-start" disabled={busy || !hasComponents || (!updating && !(copying ? copyName : name).trim())}>
                 {copying ? "Save a copy" : updating ? "Save changes" : conflict ? "Save draft as new circuit" : "Save circuit"}
               </Button>
             </form>
-            <section aria-labelledby="saved-circuits-title" className="mt-4 border-t pt-4">
-              <h3 id="saved-circuits-title" className="font-semibold">Saved circuits</h3>
-              {circuits.length === 0 ? <p className="mt-2 text-muted-foreground">No saved circuits yet.</p> : (
-                <ul className="mt-2 grid gap-1">
-                  {circuits.map(({ id, name }) => {
-                    const draftConflict = id === active.circuitId ? conflict : inactiveDrafts.get(id)?.draft.conflict;
-                    const dirty = (id === active.circuitId && activeIsDirty) || inactiveDrafts.has(id);
-                    return (
-                      <li key={id} className="flex items-center gap-2">
-                        <Button
-                          variant="outline" className="h-auto w-full shrink justify-start whitespace-normal break-all text-left"
-                          data-circuit-id={id} disabled={busy} onClick={() => open({ key: id })}
-                          aria-describedby={dirty ? `draft-${id}` : undefined}
-                        >
-                          Open {name}
-                        </Button>
-                        {dirty && <>
-                          <span id={`draft-${id}`} className="shrink-0 text-xs text-muted-foreground">
-                            {draftConflict ? "Save conflict" : "Unsaved changes"}
-                          </span>
-                          {discardButton(id, name)}
-                        </>}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </section>
             <Button id="workspace-disconnect" className="mt-3" variant="ghost" size="sm" disabled={busy} onClick={() => {
-              setCompanion(undefined);
-              setCircuits([]);
-              setOpeningLatest(false);
+              disconnect();
               setFeedback(undefined);
             }}>
               Disconnect
@@ -415,6 +419,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
                 Keep draft
               </Button>
             </div>
+            {report}
           </div>
         ) : (
           <form className="grid gap-2" onSubmit={(event) => { event.preventDefault(); connect(); }}>
@@ -424,38 +429,14 @@ export function WorkspaceDialog({ children }: { children(actions: {
               </a>. Paste the pairing code from your terminal. Allow Firefox to access device apps and services if prompted.
             </p>
             <label htmlFor="pairing-code">Pairing code</label>
-            <Input id="pairing-code" type="password" autoComplete="off" disabled={busy} value={pairingCode}
+            <Input ref={pairingField} id="pairing-code" type="password" autoComplete="off" disabled={busy} value={pairingCode}
               onChange={(event) => setPairingCode(event.target.value)} />
+            {report}
             <Button id="workspace-connect" className="justify-self-start" disabled={busy || !pairingCode.trim()}>
               {busy ? "Connecting…" : "Connect"}
             </Button>
           </form>
         )}
-        {listedDrafts.length > 0 && !switchTarget && (
-          <section aria-labelledby="unsaved-drafts-title" className="mt-4 border-t pt-4">
-            <h3 id="unsaved-drafts-title" className="font-semibold">Unsaved drafts</h3>
-            <ul className="mt-2 grid gap-1">
-              {listedDrafts.map(([key, { draft }]) => (
-                <li key={rowKey(key)} className="flex items-center gap-2">
-                  <Button variant="outline" className="h-auto w-full shrink justify-start whitespace-normal break-all text-left"
-                    disabled={busy} onClick={() => open({ key, unlisted: true })}>
-                    {`${draft.conflict ? "Open recovery draft for" : "Open"} ${draftName(draft)}`}
-                  </Button>
-                  {discardButton(key, draftName(draft))}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
-        {feedback ? (
-          <p
-            id={feedback.kind === "error" ? "workspace-error" : "workspace-status"}
-            role={feedback.kind === "error" ? "alert" : "status"}
-            className={feedback.kind === "error" ? "report-error mt-3 break-words" : "mt-3 break-words"}
-          >
-            {feedback.message}
-          </p>
-        ) : null}
       </dialog>
     </>
   );
