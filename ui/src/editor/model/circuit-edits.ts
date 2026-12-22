@@ -1,5 +1,6 @@
 import type { AuthoringCircuit, AuthoringComponent, AuthoringWire, CircuitPinRef } from "../../../../engine/types";
 import type { Point } from "../../circuit-pins";
+import { validBusWidth } from "./subcircuit-pins";
 
 /** A browser draft: the netlist being edited and its layout, keyed by component ID. */
 export interface Draft {
@@ -33,6 +34,21 @@ export function defaultId({ netlist }: Draft, kind: AuthoringComponent["type"]) 
   return `${prefix}${suffix}`;
 }
 
+/**
+ * The component at another width, keeping its ID, or undefined when it cannot take that width. An INPUT or OUTPUT of
+ * one bit is an ordinary one. A bus INPUT starts at zero.
+ */
+export function atWidth(part: Pick<AuthoringComponent, "id" | "type">, width: number): AuthoringComponent | undefined {
+  const { id, type } = part;
+  if (type !== "INPUT" && type !== "OUTPUT" && type !== "SPLIT" && type !== "JOIN") return;
+  if (width === 1 && (type === "INPUT" || type === "OUTPUT")) return type === "INPUT" ? { id, type, initial: 0 } : { id, type };
+  if (!validBusWidth(width)) return;
+  return type === "INPUT" ? { id, type, width, initial: "0".repeat(width) } : { id, type, width };
+}
+
+/** The bits a component carries: its width, or one for an ordinary component. */
+export const widthOf = (part: AuthoringComponent) => "width" in part ? part.width : 1;
+
 export function addComponent({ netlist, positions }: Draft, part: AuthoringComponent, point: Point): Draft {
   return {
     netlist: { ...netlist, components: [...netlist.components, part] },
@@ -53,6 +69,12 @@ export function renameComponent({ netlist, positions }: Draft, from: string, to:
     },
     positions: new Map([...positions].map(([id, point]) => [rename(id), point])),
   };
+}
+
+/** Points a placement at another saved circuit, keeping its ID, position and wires. */
+export function relinkPlacement({ netlist, positions }: Draft, id: string, circuitId: string): Draft {
+  const components = netlist.components.map((part) => (part.id === id && part.type === "SUBCIRCUIT" ? { ...part, circuitId } : part));
+  return { netlist: { ...netlist, components }, positions };
 }
 
 /** Removes several components together with every wire attached to any of them. */

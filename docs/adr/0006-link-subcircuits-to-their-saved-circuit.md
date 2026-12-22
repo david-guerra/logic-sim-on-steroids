@@ -1,6 +1,6 @@
 # Link subcircuits to their saved circuit
 
-A subcircuit refers to its saved circuit by circuit ID and always uses that circuit's latest saved revision, so a fix to an ALU reaches every placement of it. Opening a subcircuit to edit it says how many placements the change affects. Not built yet: it also offers to edit only this one, which makes a separate copy, a new saved circuit with its own ID that only this placement uses. Edits never ask, change by change, whether to apply everywhere.
+A subcircuit refers to its saved circuit by circuit ID and always uses that circuit's latest saved revision, so a fix to an ALU reaches every placement of it. Opening a subcircuit to edit it says how many placements the change affects. It also offers to edit only this one, which makes a separate copy, a new saved circuit with its own ID that only this placement uses. Only the open circuit is copied, and only its direct parent changes its link. When that parent is shared too, the user can save it for every use or make it independent in turn. Edits never ask, change by change, whether to apply everywhere.
 
 A circuit cannot contain itself directly or through other subcircuits. The component picker hides saved circuits that would create such a loop, and validation rejects one that arrives another way. Removing or renaming a saved circuit's INPUT or OUTPUT component would disconnect wires in circuits that place it, so the companion refuses to save such a change. Not built yet: the editor lists those wires and removes them only after the user confirms.
 
@@ -8,6 +8,7 @@ A circuit cannot contain itself directly or through other subcircuits. The compo
 
 - **Copy on placement.** Each placement freezes its own copy. It is simpler, but every fix must be repeated by hand, which does not scale to CPU-sized designs.
 - **Ask on every edit.** A prompt to apply a change everywhere or only here interrupts mouse-first editing. A placement that differs is a different circuit, so it gets its own identity instead.
+- **Copy the whole path.** Copying every circuit between the placement and the top of the path keeps a change to one place in a single step. It also leaves copies nobody asked for, repeats them on the next edit, and cuts the path off from later fixes to circuits the user didn't change.
 - **Pinned revisions.** Placements that keep the revision they were placed with are safer against surprise changes, but every parent then needs a manual update to pick up a fix.
 
 ## Consequences

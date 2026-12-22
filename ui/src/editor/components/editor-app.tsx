@@ -22,7 +22,6 @@ import { RenameField } from "./rename-field";
 import { ShortcutsDialog } from "./shortcuts-panel";
 import { SignalsPanel } from "./signals-panel";
 import { StatusBar } from "./status-bar";
-import { SubcircuitNavigation } from "./subcircuit-navigation";
 import { TopBar } from "./top-bar";
 import { isCompactLayout, useCompactLayout, useStackedCanvasControls, useWideLayout } from "./use-wide-layout";
 
@@ -297,7 +296,6 @@ export function EditorApp({ model, startup }: { model: EditorModel; startup: Sta
         <div>
           <TopBar simulation={!compact} signalsOpen={signalsOpen} onToggleSignals={toggleSignals}
             onOpenSaved={() => showLibrary("saved", true)} onShortcuts={() => setShortcutsOpen(true)} />
-          <SubcircuitNavigation />
           <DraftNotices />
         </div>
         <div className="relative flex min-h-0">
