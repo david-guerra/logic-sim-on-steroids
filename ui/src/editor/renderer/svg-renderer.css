@@ -40,11 +40,6 @@
 #circuit .io-pill { stroke: var(--low); }
 #circuit .io[data-level="1"] .io-box { fill: var(--ink); stroke: var(--ink); }
 #circuit .io[data-level="1"] .node-value { fill: var(--surface); }
-/* Inputs are the controls the author sets, so they take the accent: tinted at 0, solid at 1. */
-#circuit .io-input .io-box { fill: var(--action-tint); stroke: var(--action); }
-#circuit .io-input .node-value:not([data-level*="X"]) { fill: var(--action); }
-#circuit .io-input[data-level="1"] .io-box { fill: var(--action); stroke: var(--action); }
-#circuit .io-input[data-level="1"] .node-value { fill: var(--surface); }
 #circuit .io[data-level="X"] .io-box { stroke: var(--unknown); stroke-dasharray: 3.5 2.5; }
 #circuit .clock-wave { fill: none; stroke: var(--ink); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; }
 #circuit .io[data-level="1"] .clock-wave { stroke: var(--surface); }
@@ -56,7 +51,6 @@
 #circuit .fixed-lead[data-connected][data-unknown] { stroke-dasharray: 6 4.5; }
 
 #circuit .fixed-lead[data-connected]:not([data-width="1"]) { stroke: var(--ink); stroke-width: 4.5; }
-#circuit .fixed-lead[data-connected][data-unknown]:not([data-width="1"]) { stroke: var(--unknown); }
 
 /* The drag handle covers the label and body. Hover outlines it faintly in blue, and selection outlines it fully. */
 .component-handle { fill: transparent; stroke: none; cursor: grab; }
@@ -84,7 +78,9 @@
 [data-level="1"] > .wire-line { stroke-width: 2.8; }
 [data-level="X"] > .wire-line, [data-unknown] > .wire-line { stroke-dasharray: 6 4.5; }
 [data-bus] > .wire-line { stroke: var(--ink); stroke-width: 4.5; }
-[data-bus][data-unknown] > .wire-line { stroke: var(--unknown); }
+/* Wider than the line by little: wires can run four units apart, and a wide gap would thin a neighbor that carries a 1. */
+.wire-gap { fill: none; stroke: var(--sheet); stroke-width: 4.2; stroke-linejoin: round; pointer-events: none; }
+[data-bus] > .wire-gap { stroke-width: 5.6; }
 .wire-hit { fill: none; stroke: none; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 /* Hover and selection draw a halo behind the line, so its weight, dashes, and tone keep meaning its signal. */
 .wire-halo { fill: none; stroke: var(--halo); stroke-width: 9; stroke-linejoin: round; stroke-linecap: round; visibility: hidden; pointer-events: none; }

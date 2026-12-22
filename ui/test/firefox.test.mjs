@@ -7815,15 +7815,222 @@ test("Firefox keeps the status line for screen readers until a simulation fails,
   assert.ok((await footer.getRect()).height >= 16, "the failure gets a visible line");
 });
 
+/** Whether a color reads as warm, blue or neither. The ink and the sheet lean slightly blue. */
+function tone(color) {
+  const [red, , blue] = Array.isArray(color) ? color : color.match(/[\d.]+/g).map(Number);
+  return red - blue > 60 ? "warm" : blue - red > 60 ? "blue" : "neutral";
+}
+/** Page script: the straight stretches of every wire, in canvas units and in the order the wires are drawn. */
+const wireStretches = `
+  const stretches = [...document.querySelectorAll(".editor-wires > [data-wire-to]")].flatMap((group, order) => {
+    let at;
+    const points = group.querySelector(".wire-line").getAttribute("d").match(/[MLHV] [^MLHV]+/g).map((step) => {
+      const [a, b] = step.slice(2).split(",").map(Number);
+      return at = step[0] === "H" ? { x: a, y: at.y } : step[0] === "V" ? { x: at.x, y: a } : { x: a, y: b };
+    });
+    const wire = {
+      to: group.dataset.wireTo, order, net: group.querySelector("title").textContent.split(" → ")[0],
+      weight: group.hasAttribute("data-bus") ? 4.5 : group.dataset.level === "1" ? 2.8 : 1.4,
+    };
+    return points.slice(1).map((to, index) => {
+      const from = points[index];
+      const [along, across] = from.y === to.y ? ["x", "y"] : ["y", "x"];
+      const [start, end] = [from[along], to[along]].sort((a, b) => a - b);
+      return { ...wire, along, across, offset: from[across], start, end };
+    }).filter(({ start, end }) => end > start);
+  });
+  const passes = (stretch, point, reach) => Math.abs(stretch.offset - point[stretch.across]) < reach
+    && point[stretch.along] > stretch.start - reach && point[stretch.along] < stretch.end + reach;
+`;
+/** Brings a point of the canvas to the middle of the view and reads the colors drawn at offsets from it along each axis. */
+async function colorsAround(driver, at, offsets) {
+  await driver.executeScript(`
+    const scroller = document.querySelector("#canvas-scroll");
+    const point = new DOMPoint(arguments[0].x, arguments[0].y).matrixTransform(document.querySelector("#circuit").getScreenCTM());
+    const { x, y, width, height } = scroller.getBoundingClientRect();
+    scroller.scrollBy(point.x - x - width / 2, point.y - y - height / 2);
+  `, at);
+  return driver.executeAsyncScript(`
+    const [png, at, offsets, done] = arguments;
+    const image = new Image();
+    image.onload = () => {
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d", { willReadFrequently: true });
+      context.drawImage(image, 0, 0);
+      const matrix = document.querySelector("#circuit").getScreenCTM();
+      const read = (x, y) => {
+        const point = new DOMPoint(x, y).matrixTransform(matrix);
+        const density = image.width / innerWidth;
+        return [...context.getImageData(Math.floor(point.x * density), Math.floor(point.y * density), 1, 1).data].slice(0, 3);
+      };
+      done({ x: offsets.map((offset) => read(at.x + offset, at.y)), y: offsets.map((offset) => read(at.x, at.y + offset)) });
+    };
+    image.src = "data:image/png;base64," + png;
+  `, await driver.takeScreenshot(), at, offsets);
+}
+const sheetColor = async (driver) => (await driver.executeScript("return getComputedStyle(document.querySelector('#circuit')).backgroundColor"))
+  .match(/[\d.]+/g).map(Number).slice(0, 3);
+const colorDistance = (a, b) => Math.hypot(...a.map((channel, index) => channel - b[index]));
+
 for (const theme of ["light", "dark"]) {
-  test(`Firefox draws ${theme} inputs in the accent, quiet gates and dots only where wires join`, { timeout: 45_000 }, async (t) => {
+  test(`Firefox parts crossing wires in ${theme} mode, and keeps each line whole and at its weight elsewhere`, { timeout: 90_000 }, async (t) => {
+    const cpu = new URL("../../examples/4-bit-cpu/", import.meta.url);
+    const { driver, findAll, click, reopen, setValue } = await openSharedEditor(t, cpu, { theme, largeSheet: true, library: false });
+    await reopen(JSON.parse(await readFile(new URL("4-bit ALU.json", cpu), "utf8")).id);
+
+    // Nothing is set yet, so every signal that depends on an input is unknown.
+    const unknown = await driver.executeScript(`
+      const read = (selector, property) => [...document.querySelectorAll(selector)].map((element) => getComputedStyle(element)[property]);
+      const lines = '.editor-wires > :is([data-level="X"], [data-unknown]) > .wire-line, .fixed-lead[data-connected][data-unknown]';
+      return {
+        lines: read(lines, "stroke"), dashes: read(lines, "strokeDasharray"),
+        buses: document.querySelectorAll("[data-bus][data-unknown] > .wire-line").length,
+        leads: document.querySelectorAll(".fixed-lead[data-connected][data-unknown]").length,
+        boxes: read('.io[data-level="X"] .io-box', "stroke"), marks: read('.io[data-level="X"] .node-value', "fill"),
+      };
+    `);
+    assert.ok(unknown.buses > 0 && unknown.leads > 0 && unknown.lines.length > 20);
+    assert.deepEqual([...new Set(unknown.lines.map(tone))], ["neutral"], "unknown wires, leads and buses are drawn in ink");
+    assert.ok(unknown.dashes.every((dashes) => dashes !== "none"), "and dashed");
+    assert.ok(unknown.boxes.length > 0 && unknown.marks.length > 0);
+    assert.deepEqual([...new Set([...unknown.boxes, ...unknown.marks].map(tone))], ["warm"], "the X itself stands out");
+
+    await setValue("A", "Value", "1010");
+    await setValue("B", "Value", "0110");
+    await click('[data-component="Select"] .switch-track');
+    await driver.wait(async () => (await findAll('.editor-wires > [data-level="X"]')).length === 0, 5000, "every signal is known");
+    while (await zoomPercent((selector) => driver.findElement(By.css(selector))) < 500) await click('[aria-label="Zoom in"]');
+
+    // Places that show one case, with no other wire within ten units, since a gap reaches a little beside its wire.
+    const places = await driver.executeScript(wireStretches + `
+      const alone = (point, ...except) => !stretches.some((other) => !except.includes(other) && passes(other, point, 10));
+      const crossings = [], neighbors = [], shared = [], junctions = [];
+      for (const lower of stretches) for (const upper of stretches) {
+        if (lower.order >= upper.order) continue;
+        if (lower.along !== upper.along) {
+          if (lower.net === upper.net) continue;
+          const at = { [lower.along]: upper.offset, [upper.along]: lower.offset };
+          const inside = (stretch) => at[stretch.along] > stretch.start + 8 && at[stretch.along] < stretch.end - 8;
+          if (inside(lower) && inside(upper) && alone(at, lower, upper)) crossings.push({ at, lower, upper });
+          continue;
+        }
+        const [start, end] = [Math.max(lower.start, upper.start), Math.min(lower.end, upper.end)];
+        const at = { [lower.along]: (start + end) / 2, [lower.across]: lower.offset };
+        if (end - start < 18) continue;
+        if (lower.net === upper.net && lower.offset === upper.offset && alone(at, lower, upper)) shared.push({ at, line: lower });
+        if (lower.net !== upper.net && Math.abs(lower.offset - upper.offset) === 4 && lower.weight < 4) neighbors.push({ at, line: lower });
+      }
+      for (const dot of document.querySelectorAll(".junction")) {
+        const at = { x: Number(dot.getAttribute("cx")), y: Number(dot.getAttribute("cy")) };
+        const near = stretches.filter((stretch) => passes(stretch, at, 10));
+        if (new Set(near.map(({ net }) => net)).size > 1) continue;
+        const arms = near.filter(({ across, offset }) => offset === at[across]).flatMap(({ along, start, end }) => [[along, -1, at[along] - start], [along, 1, end - at[along]]])
+          .filter(([, , length]) => length >= 7).map(([along, side]) => ({ along, side }));
+        junctions.push({ at, arms });
+      }
+      // A few places of each kind, wires that carry a 1 first.
+      const some = (list, weight) => list.sort((a, b) => weight(b) - weight(a)).slice(0, 4);
+      return {
+        crossings: some(crossings, ({ lower, upper }) => lower.weight * 2 + upper.weight), shared: some(shared, ({ line }) => line.weight),
+        neighbors: some(neighbors, ({ line }) => line.weight), junctions: junctions.slice(0, 4),
+      };
+    `);
+    const step = 0.2;
+    const offsets = Array.from({ length: 71 }, (_, index) => (index - 35) * step);
+    const sheet = await sheetColor(driver);
+    const drawnAround = async (at) => {
+      const colors = await colorsAround(driver, at, offsets);
+      const drawn = (color) => colorDistance(color, sheet) > 90;
+      return { x: colors.x.map(drawn), y: colors.y.map(drawn) };
+    };
+    const lineWidth = (drawn) => {
+      const middle = offsets.indexOf(0);
+      const [before, after] = [drawn.lastIndexOf(false, middle), drawn.indexOf(false, middle)];
+      return drawn[middle] ? (after - before - 1) * step : 0;
+    };
+    for (const [kind, list] of Object.entries(places)) assert.ok(list.length > 0, `the ALU shows ${kind}`);
+    for (const { at, lower, upper } of places.crossings) {
+      const drawn = await drawnAround(at);
+      const where = `${lower.to} under ${upper.to} at ${at.x},${at.y}`;
+      assert.ok(drawn[upper.along].every(Boolean), `${where}: the upper wire is whole`);
+      for (const side of [-1, 1]) {
+        const lowerFrom = (from, to) => offsets.flatMap((offset, index) =>
+          offset * side >= from && offset * side <= to ? [drawn[lower.along][index]] : []);
+        assert.ok(lowerFrom(upper.weight / 2, upper.weight / 2 + 1.6).includes(false), `${where}: the lower wire is interrupted`);
+        assert.ok(lowerFrom(upper.weight / 2 + 2, 7).every(Boolean), `${where}: only narrowly`);
+      }
+    }
+    for (const { at, line } of [...places.shared, ...places.neighbors]) {
+      const width = lineWidth((await drawnAround(at))[line.across]);
+      assert.ok(Math.abs(width - line.weight) <= 0.5, `${line.to} at ${at.x},${at.y} is ${width.toFixed(1)} wide, not ${line.weight}`);
+    }
+    for (const { at, arms } of places.junctions) {
+      const drawn = await drawnAround(at);
+      assert.ok(arms.length >= 3, "three wires meet");
+      for (const { along, side } of arms) {
+        assert.ok(offsets.every((offset, index) => offset * side < 0 || drawn[along][index]), `the wires at ${at.x},${at.y} meet without a gap`);
+      }
+    }
+  });
+
+  test(`Firefox makes a hovered, selected or explained wire stand out in ${theme} mode, also where another covers it`, { timeout: 60_000 }, async (t) => {
+    const { driver, find, click, type, drawWire, value } = await openEditor(t, { theme, example: true });
+    // Drawn anew, B's wire to XOR lies over its wire to AND on the stretch they share.
+    await focusWire(driver, await find(wireElement("XOR", "b")));
+    await type(Key.ENTER, Key.DELETE);
+    await drawWire("B", "XOR", "b");
+    await click('[data-component="A"] .switch-track');
+    await driver.wait(async () => await value("Sum") === "1", 3000);
+    await type(Key.ESCAPE);
+    const at = await driver.executeScript(wireStretches + `
+      const [under, over] = ["AND.b", "XOR.b"].map((to) => stretches.filter((stretch) => stretch.to === to));
+      if (under[0].order > over[0].order) throw new Error("the wire drawn last lies on top");
+      const [first, second] = [under[0], over[0]];
+      return { x: (first.start + Math.min(first.end, second.end)) / 2, y: first.offset };
+    `);
+    const sheet = await sheetColor(driver);
+    const aside = { x: 620, y: 700 };
+    const read = async () => {
+      const { y: [halo, line] } = await colorsAround(driver, at, [-3, 0]);
+      return { halo, line };
+    };
+    const quiet = await driver.actions().move(aside).perform().then(read);
+    assert.ok(colorDistance(quiet.halo, sheet) < 12, "a quiet wire has only the sheet beside it");
+    const standsOut = async (how) => {
+      const { halo, line } = await read();
+      assert.ok(colorDistance(halo, sheet) > 18, `${how}: a halo shows beside the wire, ${halo} on ${sheet}`);
+      assert.ok(halo[2] - sheet[2] > halo[0] - sheet[0], `${how}: the halo is blue`);
+      assert.ok(colorDistance(line, halo) > 90, `${how}: the line still reads on its halo`);
+    };
+    const under = await find(wireElement("AND", "b"));
+    await focusWire(driver, under);
+    await type(Key.ENTER);
+    await standsOut("selected");
+    await click('[data-component="Carry"] .component-handle');
+    await showSignals(driver);
+    await click('#signal-inspector [aria-controls="signal-explanation"]');
+    await driver.wait(async () => Number(await (await find(wireElement("XOR", "b"))).getCssValue("opacity")) < 1, 3000, "the wire on top fades");
+    assert.equal(Number(await under.getCssValue("opacity")), 1);
+    await driver.actions().move(aside).perform();
+    await standsOut("explained");
+    await click("#signals-tab-history");
+    await type(Key.ESCAPE);
+    const point = await driver.executeScript(`
+      return new DOMPoint(arguments[0].x, arguments[0].y).matrixTransform(document.querySelector("#circuit").getScreenCTM()).toJSON();
+    `, at);
+    await driver.actions().move({ x: Math.round(point.x), y: Math.round(point.y) }).perform();
+    await standsOut("hovered");
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`Firefox draws ${theme} inputs in ink, quiet gates and dots only where wires join`, { timeout: 45_000 }, async (t) => {
     const { driver, find } = await openEditor(t, { theme, example: true });
     const look = () => driver.executeScript(`${contrastScript}
       const style = (selector) => getComputedStyle(document.querySelector(selector));
       const box = (id) => style('[data-component="' + id + '"] .io-box');
       const digit = (id) => style('[data-component="' + id + '"] .node-value');
       return {
-        inputStroke: box("A").stroke, outputStroke: box("Sum").stroke,
+        inputStroke: box("A").stroke, inputFill: box("A").fill,
         inputDigit: contrast(digit("A").fill, box("A").fill), outputDigit: contrast(digit("Sum").fill, box("Sum").fill),
         connectedDots: [...document.querySelectorAll(".pin-dot[data-connected]")].filter((dot) => dot.getBoundingClientRect().width > 0).length,
         junctions: [...document.querySelectorAll(".editor-junctions circle")].filter((dot) => dot.getBoundingClientRect().width > 0).length,
@@ -7831,7 +8038,7 @@ for (const theme of ["light", "dark"]) {
       };
     `);
     const off = await look();
-    assert.notEqual(off.inputStroke, off.outputStroke, "an input is drawn apart from an output");
+    assert.equal(tone(off.inputStroke), "neutral", "blue is kept for selection, hover, focus and wiring");
     assert.ok(off.inputDigit >= 4.5, `an input's 0 reads at ${off.inputDigit.toFixed(1)}:1`);
     assert.equal(off.connectedDots, 0, "a pin with a wire carries no dot");
     assert.ok(off.junctions >= 2, "the two junctions where A and B fan out keep their dots");
@@ -7839,7 +8046,11 @@ for (const theme of ["light", "dark"]) {
     const toggle = await (await find('[data-component="A"] .input-switch')).getRect();
     await driver.actions().move({ x: Math.round(toggle.x + toggle.width / 2), y: Math.round(toggle.y + toggle.height / 2) }).click().perform();
     await driver.wait(async () => (await find('[data-component="A"] .node-value')).getText().then((text) => text === "1"), 2000);
+    assert.equal(tone((await look()).inputStroke), "blue", "hover outlines the switch");
+    await driver.actions().move({ x: 620, y: 700 }).perform();
     const on = await look();
+    assert.equal(tone(on.inputStroke), "neutral");
+    assert.equal(tone(on.inputFill), "neutral", "a 1 is filled with ink");
     assert.ok(on.inputDigit >= 4.5, `an input's 1 reads at ${on.inputDigit.toFixed(1)}:1`);
   });
 }

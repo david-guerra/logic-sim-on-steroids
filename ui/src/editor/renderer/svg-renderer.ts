@@ -40,6 +40,8 @@ interface DrawnWire {
   label: string;
   group: SVGGElement;
   title: SVGTitleElement;
+  /** The sheet's color under the line. It parts crossing wires, and covers the same net's line on a stretch they share. */
+  gap: SVGPathElement;
   /** Drawn behind the line on hover, focus, and selection, so the line keeps its weight and dashes. */
   halo: SVGPathElement;
   line: SVGPathElement;
@@ -185,11 +187,12 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
     const label = `${pinKey(wire.from)} → ${wireKey(wire)}`;
     const group = svg("g", { "data-wire-to": wireKey(wire), tabindex: 0, role: "button", "aria-pressed": "false" });
     const title = svg("title", {}, label);
+    const gap = svg("path", { class: "wire-gap" });
     const halo = svg("path", { class: "wire-halo" });
     const line = svg("path", { class: "wire-line" });
     const hit = svg("path", { class: "wire-hit" });
-    group.append(title, halo, line, hit);
-    return { wire, d: "", label, group, title, halo, line, hit };
+    group.append(title, gap, halo, line, hit);
+    return { wire, d: "", label, group, title, gap, halo, line, hit };
   }
 
   /** Keep netlist order without detaching unchanged groups (and their focused pins or wires).
@@ -296,7 +299,7 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       const d = points ? pathData(points) : "";
       if (d === route.d) continue;
       route.d = d;
-      for (const path of [route.halo, route.line, route.hit]) path.setAttribute("d", d);
+      for (const path of [route.gap, route.halo, route.line, route.hit]) path.setAttribute("d", d);
       drawSlash(route, points);
     }
     drawJunctions(routed);
