@@ -86,15 +86,37 @@ Each sheet supports up to 256 authored components and 512 wires. The browser edi
 
 ### Place a saved circuit
 
-After pairing the editor, press `/` or open **Saved circuits** in the library. Search by name and select a circuit. **Open** edits it as its own draft and keeps the current draft available. For the circuit that is already open, it loads the latest saved revision, as long as you have no unsaved changes. **Place** adds it as a linked subcircuit. The quick picker also lists the circuits you can place. Use **Reload** in the library to update the list. You can place a circuit that itself contains other saved circuits. **Place** is unavailable, and the quick picker hides, circuits that would create a recursive reference and circuits that contain a clock or flip-flop at any depth. The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
+After pairing the editor, press `/` or open **Saved circuits** in the Library. Select a circuit to preview its saved layout. Expand the input and output counts to read the pin names and bus widths.
+
+- **Open** edits the circuit as its own draft and keeps the current draft available. Opening the current circuit again loads its latest saved revision if you have no unsaved changes.
+- **Place** adds a linked subcircuit. The quick picker also lists the circuits you can place. Nested circuits are allowed. A circuit that would create a recursive reference or that contains a clock or flip-flop at any depth cannot be placed.
+- **Reload** updates the list. If the preview and the open drawing use different revisions, choose **Refresh subcircuits** before placing another copy.
+
+The placement takes its input and output pin names from the saved circuit's INPUT and OUTPUT IDs. Connect them using the usual wiring gestures. An unwired placement input reads `X`, and an OUTPUT with no driver inside the saved circuit also reads `X`.
 
 A version `2` or `3` netlist stores each placement as `{ "id": "adder0", "type": "SUBCIRCUIT", "circuitId": "<saved circuit ID>" }`. A wire endpoint names the placement and the child pin, for example `{ "component": "adder0", "pin": "carry_in" }`. Reopening resolves the current saved revisions at every level. If saving a child would break a saved circuit that uses it directly or through nested placements, the workspace reports the affected circuit and rejects the save. Each placement counts toward the expansion limit of 1,024 components and 2,048 wires, including repeated uses of the same saved circuit.
 
 Select **Refresh subcircuits** in the title menu to load the latest saved definitions while keeping your draft, undo history, and base revision. A logic change preserves live inputs and restarts the clocks and flip-flops. A child layout edit leaves the current simulation running.
 
-Select a subcircuit placement and choose **Open saved circuit** or press **O**. The bar under the header shows how many direct placements use that circuit, and its tooltip names their saved parent circuits. Opening it pauses the parent. Select the parent's name before the title (the back arrow on a phone) to return one level with the parent’s draft, canvas position, selection, and undo history. The child’s unsaved draft stays available in **Circuit workspace** in the title menu, and the parent simulates the child’s latest saved revision. If the compiled logic is unchanged, the parent stays paused at the same clock step.
+Select a placement and choose **Open saved circuit** or press **O**. This pauses the parent. Select the placement count below the header or **Used by…** in the title menu to see which saved circuits use this circuit directly and how many times.
+
+Select a parent in the header to return to it. On a phone, the back arrow returns one level. **Circuit path** in the title menu shows every level and the placement you followed. For example, in **Crossroads** you can open **DownLights**, open **When** inside it, then jump straight back to **Crossroads**.
+
+The open circuit starts with the values its placement receives in the parent, and the bar says **Inputs from** that placement. Change an input to try something else. **Restore inputs** or **Reset simulation** brings the parent's values back.
+
+Saving the open circuit changes every placement of it. To change only the placement you followed, select **Make independent** and name the copy. Your unsaved changes move to the copy. You return to the parent, where the placement now uses the copy. Save the parent to keep the new link, or undo to bring the original back. The copy stays in the Library either way.
+
+If the parent is itself placed in other circuits, saving it changes all of those. To keep the change to one place further up, select **Make independent** in the parent too. For example, in **Crossroads** open **DownLights**, then **When**. Making **When** and then **DownLights** independent changes only that traffic light.
+
+Returning restores the parent's draft, view, selection and undo history. Unsaved child drafts stay in the Library. The parent uses the child's latest saved revision and stays paused at the same clock step if the compiled logic is unchanged.
 
 If a definition or wired pin becomes unavailable, the status line shows the cause and simulation pauses. You can move components or select and delete stale wires or placements one at a time. Simulation resumes as soon as the draft is valid again. If a missing definition is restored, select **Refresh subcircuits** again.
+
+### Create a circuit from a selection
+
+Select two or more components and choose **Create circuit** in the selection bar. The dialog lists the inputs and outputs the new circuit will have, one for each signal that enters or leaves the selection. Name it to save it in the Library and put one linked placement where the components were. Selected INPUT and OUTPUT components stay on the sheet. A pin connected to an INPUT or OUTPUT takes its name. Undo brings the components back and leaves the new circuit in the Library.
+
+The selection needs at least one gate or placement and one connected output. It can't include a clock or flip-flop, because a circuit with one can't be placed.
 
 ### Run the crossroads
 

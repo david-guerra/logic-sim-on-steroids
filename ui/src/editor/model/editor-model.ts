@@ -2,8 +2,8 @@ import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type Aut
 import { type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import { arrange, type Arrangement } from "./arrangement";
 import {
-  addComponent, connect, defaultId, disconnect, findComponent, moveComponents, pinKey, reconnect, removeComponents,
-  renameComponent, wireKey, type Draft, type PinRef,
+  addComponent, atWidth, connect, defaultId, disconnect, findComponent, moveComponents, pinKey, reconnect, removeComponents,
+  renameComponent, widthOf, wireKey, type Draft, type PinRef,
 } from "./circuit-edits";
 import { captureBundle, pasteBundle, type Bundle } from "./clipboard";
 import { createCommandQueue, type Follow } from "./command-queue";
@@ -15,24 +15,10 @@ import { recordReading, startHistory, type SignalHistory } from "./signal-histor
 import { componentValue, outputValue, sameSignal, signalWidth, withBit, type SignalRef } from "./signals";
 import { definitionOf, pinsFor, validBusWidth, type Definitions, type PinDescriptor } from "./subcircuit-pins";
 
+export { atWidth, widthOf } from "./circuit-edits";
 export { componentValue, outputValue } from "./signals";
 export type { Arrangement } from "./arrangement";
 export type { Selection } from "./selection";
-
-/**
- * The component at another width, keeping its ID, or undefined when it cannot take that width. An INPUT or OUTPUT of
- * one bit is an ordinary one. A bus INPUT starts at zero.
- */
-export function atWidth(part: Pick<AuthoringComponent, "id" | "type">, width: number): AuthoringComponent | undefined {
-  const { id, type } = part;
-  if (type !== "INPUT" && type !== "OUTPUT" && type !== "SPLIT" && type !== "JOIN") return;
-  if (width === 1 && (type === "INPUT" || type === "OUTPUT")) return type === "INPUT" ? { id, type, initial: 0 } : { id, type };
-  if (!validBusWidth(width)) return;
-  return type === "INPUT" ? { id, type, width, initial: "0".repeat(width) } : { id, type, width };
-}
-
-/** The bits a component carries: its width, or one for an ordinary component. */
-export const widthOf = (part: AuthoringComponent) => "width" in part ? part.width : 1;
 
 const validBusValue = (value: string, width: number) => value.length === width && !/[^01X]/.test(value);
 const busValueError = (width: number) => `Enter ${width} bits using 0, 1, or X.`;
@@ -154,6 +140,25 @@ export interface EditorState extends DefinitionContext {
   explaining: SignalRef | undefined;
   /** Milliseconds between clock steps during playback. */
   clockInterval: number;
+  /** What the placement this circuit was opened from receives in its parent. Unset for a circuit opened on its own. */
+  parentInputs: CircuitValues | undefined;
+}
+
+/** The parent's values for the open circuit's inputs. An input that was renamed or resized since no longer has one. */
+function fittingParentInputs({ draft, parentInputs = {} }: Pick<EditorState, "draft" | "parentInputs">): CircuitValues {
+  return Object.fromEntries(draft.netlist.components.flatMap((part) => {
+    if (part.type !== "INPUT" || !Object.hasOwn(parentInputs, part.id)) return [];
+    const value = parentInputs[part.id];
+    return String(value).length === widthOf(part) ? [[part.id, value]] : [];
+  }));
+}
+
+/** Whether the open circuit's inputs still read what its placement receives, or undefined when nothing comes from a parent. */
+export function followsParentInputs(state: EditorState): boolean | undefined {
+  if (state.simulationProblem) return;
+  const inputs = Object.entries(fittingParentInputs(state));
+  if (inputs.length === 0) return;
+  return inputs.every(([id, value]) => componentValue(state.levels, findComponent(state.draft, id)!) === value);
 }
 
 /** The value a wire carries from its source pin, and that pin's width. */
@@ -237,10 +242,15 @@ export interface EditorModel {
   captureDraft(): Promise<DraftSession>;
   /** Reopens a retained draft with the latest saved definitions and a fresh paused simulation. */
   reopenDraft(session: DraftSession, resolve: ResolveSubcircuits, rootId?: string, placementId?: string): Promise<void>;
-  /** Opens a saved circuit from a placement, keeping the parent draft and paused run available for Back. */
+  /**
+   * Opens a saved circuit from a placement, keeping the parent draft and paused run available for Back. Its inputs
+   * start with the values the placement receives there.
+   */
   openSubcircuit(placementId: string, draft: Draft, context: DefinitionContext): Promise<void>;
-  /** Restores the parent using the latest definitions for its draft and edit history. */
-  returnToParent(resolve: ResolveSubcircuits, savedParentId?: string): Promise<void>;
+  /** Returns one or more levels, resolving only the destination's draft and edit history. */
+  returnToParent(resolve: ResolveSubcircuits, savedParentId?: string, levels?: number): Promise<void>;
+  /** Releases the paused ancestors without interrupting the open circuit. */
+  clearParents(): Promise<void>;
   /** Returns keyboard focus to the selected item or the canvas. */
   focusSelection(): void;
   focusCanvas(): void;
@@ -271,6 +281,12 @@ export interface EditorModel {
   setPlacementWidth(width: number): Promise<void>;
   /** Places a saved circuit using the definitions resolved for this draft. */
   placeSubcircuit(circuitId: string, definitions: Definitions, rootId?: string, previewAt?: Point): Promise<void>;
+
+  /**
+   * Applies an edit that points a placement at a newly saved circuit, as one step in the edit history, and selects the
+   * placement. The simulation pauses if the placement's wires no longer fit.
+   */
+  linkPlacement(id: string, edit: (draft: Draft) => Draft, definitions: Definitions): Promise<void>;
 
   startRename(id: string): void;
   /** Records the ID typed so far. It applies at once, so a text field can show it as typed. */
@@ -381,7 +397,10 @@ export interface EditorModel {
   pauseClock(): void;
   /** Pauses clock playback while it plays, and plays it otherwise. */
   toggleClockPlayback(): void;
-  /** Pauses playback and starts a fresh simulation from the draft's declared signals when Reset applies. */
+  /**
+   * Pauses playback and starts a fresh simulation when Reset applies, from the draft's declared signals or, in a
+   * circuit opened from a placement, from the parent's values.
+   */
   resetSimulation(): Promise<void>;
   /** Sets the time between clock steps during playback. Playback that is running keeps going at the new pace. */
   setClockInterval(milliseconds: number): void;
@@ -461,7 +480,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     draft: EMPTY, definitions: {}, levels: initialLevels, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
     playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined, inspected: undefined,
     history: startHistory(initialLevels), pinned: [], explaining: undefined,
-    clockInterval: CLOCK_STEP_INTERVAL_MS,
+    clockInterval: CLOCK_STEP_INTERVAL_MS, parentInputs: undefined,
   };
   const listeners = new Set<() => void>();
   const queue = createCommandQueue();
@@ -1075,7 +1094,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
 
   function showOpenedDraft(
     draft: Draft, { definitions, rootId }: DefinitionContext, simulation: Awaited<ReturnType<typeof simulateDraft>>,
-    session?: DraftSession,
+    session?: DraftSession, parentInputs?: CircuitValues,
   ) {
     undoSteps = [...session?.undoSteps ?? []];
     redoSteps = [...session?.redoSteps ?? []];
@@ -1084,20 +1103,40 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     update({
       draft, ...simulation, definitions, rootId, interaction: { kind: "idle" }, selection: session?.selection, notice: undefined,
       canUndo: undoSteps.length > 0, canRedo: redoSteps.length > 0, focus: undefined, pinned: [], explaining: undefined,
+      parentInputs,
     });
+  }
+
+  async function clearParents() {
+    if (!parents.length) return;
+    await engine.clearSuspendedRuns();
+    parents.length = 0;
+    update({ parentInputs: undefined });
+  }
+
+  /** What a placement receives in its parent, for each input of its circuit. A paused parent has no values to give. */
+  function inputsReceived(parent: EditorState, placementId: string, { components }: AuthoringCircuit): CircuitValues | undefined {
+    if (parent.simulationProblem) return;
+    return Object.fromEntries(components.flatMap((part) => {
+      if (part.type !== "INPUT") return [];
+      const wire = parent.draft.netlist.wires.find(({ to }) => to.component === placementId && to.pin === part.id);
+      return [[part.id, wire ? wireValue(parent, wire).value : "X".repeat(widthOf(part))]];
+    }));
   }
 
   async function openCircuit(
     draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession, keepParents = false,
   ) {
-    const load = () => simulateDraft(draft.netlist, context, session?.inputs ?? {}, { allowPaused: canDrawDraft(draft) });
+    const load = (parentInputs?: CircuitValues) => simulateDraft(
+      draft.netlist, context, parentInputs ? fittingParentInputs({ draft, parentInputs }) : session?.inputs ?? {},
+      { allowPaused: canDrawDraft(draft) },
+    );
     if (placementId === undefined) {
-      const simulation = await load();
-      if (parents.length && !keepParents) {
-        await engine.clearSuspendedRuns();
-        parents.length = 0;
-      }
-      showOpenedDraft(draft, context, simulation, session);
+      const kept = keepParents ? parents.at(-1) : undefined;
+      const parentInputs = kept && inputsReceived(kept.state, kept.placementId, draft.netlist);
+      const simulation = await load(parentInputs);
+      if (!keepParents) await clearParents();
+      showOpenedDraft(draft, context, simulation, session, parentInputs);
       return;
     }
     const part = findComponent(state.draft, placementId);
@@ -1105,11 +1144,12 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       throw new Error("The selected subcircuit placement changed.");
     }
     const parent = { state, placementId, undoSteps, redoSteps, inputs: carriedInputs(state.draft.netlist) };
+    const parentInputs = inputsReceived(state, placementId, draft.netlist);
     await engine.suspendRun();
     try {
-      const simulation = await load();
+      const simulation = await load(parentInputs);
       parents.push(parent);
-      showOpenedDraft(draft, context, simulation, session);
+      showOpenedDraft(draft, context, simulation, session, parentInputs);
     } catch (error) {
       await engine.resumeRun();
       throw error;
@@ -1156,9 +1196,11 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         await openCircuit(draft, context, follow(placementId));
       });
     },
-    returnToParent(resolve, savedParentId) {
+    clearParents: () => run(clearParents),
+    returnToParent(resolve, savedParentId, levels = 1) {
       return run(async () => {
-        const parent = parents.at(-1);
+        const index = parents.length - levels;
+        const parent = parents[index];
         if (!parent) return;
         const { draft, simulationProblem } = parent.state;
         const rootId = savedParentId ?? parent.state.rootId;
@@ -1166,11 +1208,12 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const definitions = await resolve(ids, rootId);
         const context = { definitions, rootId };
         pauseClock();
-        await engine.resumeRun();
+        // Resolve first so a disconnected companion leaves the entire path available for retry.
+        for (let i = 0; i < levels; i++) await engine.resumeRun();
         const simulation = await simulateDraft(draft.netlist, context, parent.inputs, {
           allowPaused: true, preserveRun: simulationProblem === undefined,
         });
-        parents.pop();
+        parents.length = index;
         undoSteps = parent.undoSteps;
         redoSteps = parent.redoSteps;
         dragStart = undefined;
@@ -1197,6 +1240,8 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       const { version, netlist, ids, root } = await run(() => {
         const { draft } = state;
         const ids = draftAndHistoryCircuitIds(draft, undoSteps, redoSteps);
+        // Undoing a placement and then editing can leave a cached definition outside both histories.
+        if (!ids.length && Object.keys(state.definitions).length) update({ definitions: {} });
         return { version: draftVersion, netlist: draft.netlist, ids, root: rootId ?? state.rootId };
       });
       if (ids.length === 0) return;
@@ -1282,6 +1327,19 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
         const combined = { ...definitions, ...state.definitions };
         const id = defaultId(state.draft, "SUBCIRCUIT");
         return offerPart({ id, type: "SUBCIRCUIT", circuitId }, previewAt, { definitions: combined, rootId: rootId ?? state.rootId });
+      });
+    },
+
+    linkPlacement(id, edit, definitions) {
+      return run(async () => {
+        const context = { definitions: { ...definitions, ...state.definitions }, rootId: state.rootId };
+        const reason = await commit(edit(state.draft), undefined, context, true);
+        if (reason !== null) throw new Error(reason);
+        const part = findComponent(state.draft, id)!;
+        update({
+          selection: { kind: "component", id }, announcement: `${id} now uses ${definitionOf(part, state.definitions)?.name}.`,
+        });
+        focus({ kind: "component", id });
       });
     },
 
@@ -1557,7 +1615,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return run(() => {
         if (!canResetSimulation(state)) return;
         const { netlist } = state.draft;
-        return simulate(async () => (await simulateDraft(netlist, state, {})).levels, "Simulation reset.", "Simulation reset failed", "reset");
+        return simulate(async () => (await simulateDraft(netlist, state, fittingParentInputs(state))).levels, "Simulation reset.", "Simulation reset failed", "reset");
       });
     },
     setClockInterval(milliseconds) {

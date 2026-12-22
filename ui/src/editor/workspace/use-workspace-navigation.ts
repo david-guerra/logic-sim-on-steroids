@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { DirectPlacements, ResolvedSavedCircuit, SavedCircuitEntry, SavedCircuitSummary } from "../../../../server/src/companion-protocol";
-import { findComponent, type Draft } from "../model/circuit-edits";
+import { findComponent, relinkPlacement, type Draft } from "../model/circuit-edits";
 import type { DefinitionContext, DraftSession, EditorModel, EditorState } from "../model/editor-model";
+import type { Extraction } from "../model/extract-circuit";
 import { createHalfAdderDraft } from "../model/half-adder";
 import { CanvasView } from "../canvas/canvas-view";
 import type { Framing } from "../canvas/framing";
@@ -121,6 +122,8 @@ function openedCircuit({ circuit, definitions }: ResolvedSavedCircuit) {
   };
 }
 
+const contentsOf = ({ netlist, positions }: Draft) => ({ netlist, positions: Object.fromEntries(positions) });
+
 function draftIsDirty(active: DraftMetadata, draft: Draft) {
   return Boolean(active.conflict) || draft !== active.baseline;
 }
@@ -172,7 +175,7 @@ export function useWorkspaceNavigation(
   /** The drafts as of now, which an edit may need before React shows them. */
   const latest = useRef(drafts);
   const { active, inactive: inactiveDrafts } = drafts;
-  const [parents, setParents] = useState<DraftMetadata[]>([]);
+  const [parents, setParents] = useState<{ draft: DraftMetadata; placement: string }[]>([]);
   const [pending, setPending] = useState<string>();
   const [navigationError, setNavigationError] = useState(startup.error);
   const [canvasView, setCanvasView] = useState<PendingView>();
@@ -184,7 +187,6 @@ export function useWorkspaceNavigation(
   /** The model has another draft than `latest` says, until the drafts change. */
   const changingDraft = useRef(false);
   const navigating = useRef(false);
-  const parent = parents.at(-1);
 
   useLayoutEffect(() => {
     if (pending || !canvasView) return;
@@ -361,12 +363,15 @@ export function useWorkspaceNavigation(
     const inactive = new Map(latest.current.inactive);
     const discarded = inactive.get(key);
     if (!discarded) return;
+    // Removing an ancestor abandons the whole path, including the worker's paused runs.
+    if (parents.some(({ draft }) => draftKey(draft) === key)) {
+      await model.clearParents();
+      setParents([]);
+    }
     inactive.delete(key);
     draftFramings.current.delete(key);
     forgetDraft(discarded.draft);
     updateDrafts({ inactive });
-    // Back would return to the draft that is gone.
-    if (parents.some((draft) => draftKey(draft) === key)) setParents([]);
   }
 
   /** A copy gets a new identity while the original dirty draft stays available. */
@@ -433,7 +438,7 @@ export function useWorkspaceNavigation(
     if (placement?.type !== "SUBCIRCUIT") return false;
     return navigate("Opening saved circuit…", async () => {
       model.pauseClock();
-      if (active.circuitId === placement.circuitId || parents.some((draft) => draft.circuitId === placement.circuitId)) {
+      if (active.circuitId === placement.circuitId || parents.some(({ draft }) => draft.circuitId === placement.circuitId)) {
         throw new Error("This circuit is already open in the current path. Use Back to return to its draft.");
       }
       const previous = await captureActive();
@@ -449,30 +454,81 @@ export function useWorkspaceNavigation(
         opened = savedDraft(entry, companion, model.getState().draft);
       }
       activateDraft(opened, previous);
-      setParents((path) => [...path, previous.draft]);
+      setParents((path) => [...path, { draft: previous.draft, placement: placement.id }]);
       // Every placement of a saved circuit shares its draft, so they share its view too.
       return draftFramings.current.get(draftKey(opened));
     });
   }
 
-  function back() {
-    if (!companion || !parent) return;
+  async function returnTo(client: CompanionClient, index: number) {
+    const parent = parents[index].draft;
+    const previous = await captureActive();
+    await changeDraft(() => model.returnToParent(client.resolveSubcircuits, parent.saved?.id, parents.length - index));
+    activateDraft(parent, previous);
+    setParents((path) => path.slice(0, index));
+    return draftFramings.current.get(draftKey(parent));
+  }
+
+  function back(index = parents.length - 1) {
+    if (!companion || !parents[index]) return;
+    navigate("Returning to parent circuit…", () => returnTo(companion, index));
+  }
+
+  /** A free name for a copy of a saved circuit: "Lights copy", then "Lights copy 2". */
+  async function nameForCopy(client: CompanionClient, name: string) {
+    const [circuits, leftOut] = await Promise.all([client.list(), client.listLeftOut()]);
+    // A file the workspace can't read still holds its name.
+    const taken = new Set([...circuits.map(({ name }) => name), ...leftOut.map(({ file }) => file.replace(/\.json$/i, ""))]
+      .map((name) => name.toLowerCase()));
+    // A file renamed outside the editor may have a name that a new circuit can't, such as "Lights (1)".
+    const allowed = name.replace(/[^\p{L}\p{M}\p{N}_-]+/gu, " ").replace(/^[^\p{L}\p{N}]+/u, "");
+    const base = `${allowed.slice(0, 70).trimEnd()} copy`.trimStart();
+    let copy = base;
+    for (let number = 2; taken.has(copy.toLowerCase()); number++) copy = `${base} ${number}`;
+    return copy;
+  }
+
+  /**
+   * Gives the placement the author followed a copy of its circuit, so an edit stays out of the other placements. The
+   * copy takes the unsaved changes. The parent changes its link as one undo step, which saving the parent keeps.
+   */
+  async function makeIndependent(client: CompanionClient, name: string) {
+    await model.settleRename();
+    const { draft: parent, placement } = parents.at(-1)!;
+    const { circuit: { id } } = await client.create(name, contentsOf(model.getState().draft));
+    const definitions = await client.resolveSubcircuits([id], parent.saved?.id);
     navigate("Returning to parent circuit…", async () => {
-      const previous = await captureActive();
-      await changeDraft(() => model.returnToParent(companion.resolveSubcircuits, parent.saved?.id));
-      activateDraft(parent, previous);
-      setParents((path) => path.slice(0, -1));
-      return draftFramings.current.get(draftKey(parent));
+      const framing = await returnTo(client, parents.length - 1);
+      const inactive = new Map(latest.current.inactive);
+      const moved = inactive.get(draftKey(active));
+      if (moved) forgetDraft(moved.draft);
+      inactive.delete(draftKey(active));
+      updateDrafts({ inactive });
+      await model.linkPlacement(placement, (draft) => relinkPlacement(draft, placement, id), definitions);
+      savedCircuitsChanged();
+      return framing;
     });
+  }
+
+  /** Saves part of the open draft as a circuit of its own, then puts a placement of it in the draft. */
+  async function saveExtraction(client: CompanionClient, name: string, { circuit, placement, linkedTo }: Extraction) {
+    const { circuit: { id } } = await client.create(name, contentsOf(circuit));
+    const definitions = await client.resolveSubcircuits([id], active.saved?.id);
+    await model.linkPlacement(placement, () => linkedTo(id), definitions);
+    savedCircuitsChanged();
+  }
+
+  function savedCircuitsChanged() {
+    setSavedGeneration((value) => value + 1);
   }
 
   return {
     camera, companion, setCompanion, workspaceId, joinWorkspace, finishSave, workspaceDialog, savedGeneration,
-    savedCircuitsChanged: () => setSavedGeneration((value) => value + 1), active, setActive, saved: active.saved, navigating,
+    savedCircuitsChanged, active, setActive, saved: active.saved, navigating,
     isActiveDirty, inactiveDrafts, activeKey: draftKey(active) as DraftKey,
     unstored: [active, ...Array.from(inactiveDrafts.values(), (view) => view.draft)].filter((draft) => draft.stored === false).map(draftName),
-    openFromCircuits, openFromLibrary, discardDraft, resetWorkspace, openSelectedSubcircuit, back, pending, setPending, navigationError,
+    openFromCircuits, openFromLibrary, discardDraft, resetWorkspace, openSelectedSubcircuit, back, nameForCopy, makeIndependent, saveExtraction, pending, setPending, navigationError,
     canOpenHalfAdder, openHalfAdder, hasDirtyUntitled, startNewDraft, activateCopy,
-    parentName: parent && draftName(parent),
+    parents, placement: parents.at(-1)?.placement,
   };
 }

@@ -1,7 +1,10 @@
+import { useState } from "react";
 import { BusValueField } from "./bus-value-field";
 import { Button } from "@/components/ui/button";
 import { findComponent, pinKey, wireKey } from "../model/circuit-edits";
-import { widthOf, wireValue } from "../model/editor-model";
+import { componentCount, widthOf, wireValue } from "../model/editor-model";
+import { extractCircuit, type Extraction } from "../model/extract-circuit";
+import { NameCircuitDialog } from "./circuit-dialog";
 import { startPaste, useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { WorkspaceIcon } from "./workspace-icon";
@@ -40,7 +43,43 @@ function EndActions({ label, title }: { label: string; title: string }) {
   );
 }
 
-/** Arranges, copies, frames, or removes several selected components together. */
+/** Asks what to call the circuit made from the selection, listing the pins its placement will have. */
+function CreateCircuit({ ids }: { ids: readonly string[] }) {
+  const { model, workspace: { companion, saveExtraction, workspaceDialog } } = useEditorView();
+  const [extraction, setExtraction] = useState<Extraction | string>();
+  const refusal = typeof extraction === "string" ? extraction : undefined;
+  const plan = typeof extraction === "object" ? extraction : undefined;
+  const pins = (type: "INPUT" | "OUTPUT") => plan?.circuit.netlist.components.filter((part) => part.type === type)
+    .map((part) => widthOf(part) === 1 ? part.id : `${part.id} (${bits(widthOf(part))})`).join(", ") || "None";
+  function start() {
+    if (!companion) return workspaceDialog.current?.connect();
+    const { draft, definitions, simulationProblem } = model.getState();
+    setExtraction(simulationProblem ? `Repair this circuit first. ${simulationProblem}` : extractCircuit(draft, definitions, ids));
+  }
+  return (
+    <>
+      <Button variant="ghost" className={`${barButton} bg-action-tint text-action`} data-action="create-circuit"
+        title="Save the selected components as a circuit you can reuse" onClick={start}>
+        <WorkspaceIcon name="chip" size={16} />Create circuit
+      </Button>
+      {extraction !== undefined && (
+        <NameCircuitDialog title="Create circuit" label="Circuit name" action="Create" refusal={refusal}
+          onSave={(name) => saveExtraction(companion!, name, plan!)} onClose={() => setExtraction(undefined)}>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+            <dt className="text-muted-foreground">Inputs</dt><dd>{pins("INPUT")}</dd>
+            <dt className="text-muted-foreground">Outputs</dt><dd>{pins("OUTPUT")}</dd>
+          </dl>
+          <p>
+            Saves {componentCount(plan?.count ?? 0)} in the Library and puts one linked placement here instead. This
+            sheet keeps its own inputs and outputs.
+          </p>
+        </NameCircuitDialog>
+      )}
+    </>
+  );
+}
+
+/** Arranges, copies, frames, reuses, or removes several selected components together. */
 function SeveralSelected({ ids }: { ids: readonly string[] }) {
   const view = useEditorView();
   const { model, workspace: { camera } } = view;
@@ -48,6 +87,7 @@ function SeveralSelected({ ids }: { ids: readonly string[] }) {
   return (
     <div id="selection-actions" role="toolbar" aria-label="Selection actions" className={toolbar}>
       <strong id="selection-count" className="px-1 text-xs font-semibold">{count} selected</strong>
+      <CreateCircuit ids={ids} />
       {rule}
       <Button variant="ghost" size="icon-sm" className={iconButton} data-action="duplicate" aria-label="Duplicate"
         aria-keyshortcuts="Control+D Meta+D" title={`Duplicate (${MOD_KEY} D)`} onClick={() => startPaste(view, "selection")}>

@@ -40,6 +40,7 @@ These are decided. Don't reopen them as part of other work.
 - **Rotation is postponed.** Positions are strictly `{x, y}`, so rotation needs a format change and an ADR first.
 - **Wiring differs from the [approved mockup](research/hybrid-workspace.html) on purpose.** A click on a connected input picks up its wire end. A wire drawn from an input can end on another wire. A part attached from a wire released on empty canvas lines up with the row when it is close.
 - **Blue means selected or highlighted.** Inputs are drawn in ink, not in the mockup's blue. Wires with an unknown value are neutral dashes, and only the `X` itself takes the warm tone.
+- **Make independent copies one circuit.** The mockup copies every circuit on the followed path. The editor copies only the open one and changes the link in its parent. See [the subcircuit decision](adr/0006-link-subcircuits-to-their-saved-circuit.md).
 - **Accepted gaps.** Screen readers don't hear a focused pin's live value, and there is no keyboard way to attach a part from a wire released on empty canvas.
 
 ## Design and contributor priorities

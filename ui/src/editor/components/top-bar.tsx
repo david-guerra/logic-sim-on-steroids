@@ -4,6 +4,7 @@ import { SimulationControls } from "./canvas-tools";
 import { useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
 import { draftName } from "../workspace/use-workspace-navigation";
+import { CircuitBreadcrumbs, SubcircuitNavigation } from "./subcircuit-navigation";
 import { WorkspaceDialog } from "./workspace-dialog";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -17,7 +18,9 @@ const rule = <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-borde
 export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, onShortcuts }: {
   simulation: boolean; signalsOpen: boolean; onToggleSignals(): void; onOpenSaved(): void; onShortcuts(): void;
 }) {
-  const { model, workspace: { active, back, companion, parentName, saved, isActiveDirty } } = useEditorView();
+  const { model, workspace: { active, companion, placement, saved, isActiveDirty } } = useEditorView();
+  const path = useRef<HTMLDialogElement>(null);
+  const usage = useRef<HTMLDialogElement>(null);
   const canUndo = useEditor((state) => state.canUndo);
   const canRedo = useEditor((state) => state.canRedo);
   const components = useEditor((state) => state.draft.netlist.components);
@@ -25,20 +28,20 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, 
   const status = active.conflict ? "Save conflict" : dirty ? "Unsaved changes" : saved ? "Saved" : "Unsaved draft";
   const name = draftName(active);
   return (
-    <WorkspaceDialog>{(actions) => (
+    <WorkspaceDialog>{(actions) => (<>
       <header className="flex h-[54px] items-center gap-1 border-b bg-background px-3 max-sm:h-[52px] max-sm:gap-0 max-sm:px-1">
         <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-lg text-action max-sm:hidden">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M7 5h5a7 7 0 0 1 0 14H7zM2 9h5m-5 6h5m12-3h3" /></svg>
         </span>
-        {parentName && <>
-          <Button variant="ghost" id="subcircuit-back" className="h-8 min-w-0 shrink px-1.5 text-sm font-normal text-muted-foreground max-sm:size-11 max-sm:shrink-0"
-            aria-label={`Back to ${parentName}`} title={`Back to ${parentName}`} disabled={!companion} onClick={back}>
-            <span className="sm:hidden"><WorkspaceIcon name="back" /></span><span className="truncate max-sm:hidden">{parentName}</span>
-          </Button>
-          <span className="shrink-0 text-muted-foreground max-sm:hidden"><WorkspaceIcon name="next" size={14} /></span>
-        </>}
+        <CircuitBreadcrumbs path={path} />
+        {placement && <span className="max-w-32 truncate rounded bg-accent px-1.5 py-0.5 text-xs font-medium max-lg:hidden"
+          title={placement}>{placement}</span>}
         <h1 className="sr-only">{name}</h1>
         <CircuitMenu name={name} dirty={dirty}>
+          {placement && <Button variant="ghost" className={menuButton} aria-haspopup="dialog"
+            onClick={() => path.current?.showModal()}><WorkspaceIcon name="back" />Circuit path</Button>}
+          {Boolean(active.placements?.length) && <Button variant="ghost" className={menuButton} aria-haspopup="dialog"
+            onClick={() => usage.current?.showModal()}><WorkspaceIcon name="link" />Used by…</Button>}
           <Button variant="ghost" className={menuButton} disabled={actions.busy} onClick={actions.newCircuit}><WorkspaceIcon name="add" size={16} />New circuit</Button>
           <Button variant="ghost" className={menuButton} disabled={actions.busy} onClick={actions.save}><WorkspaceIcon name="save" size={16} />Save circuit{hint(`${MOD_KEY} S`)}</Button>
           <Button variant="ghost" className={menuButton} disabled={actions.busy} onClick={actions.copy}><WorkspaceIcon name="chip" size={16} />Save a copy</Button>
@@ -69,7 +72,8 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, 
         {simulation && <SimulationControls className="shrink-0 border-r pr-2" />}
         <Button variant="ghost" className={`${button} shrink-0 max-lg:w-8 max-sm:w-11 aria-pressed:bg-action-tint aria-pressed:text-action`} id="signals-toggle" aria-label="Signals" aria-pressed={signalsOpen} aria-controls="signals" title="Signals" onClick={onToggleSignals}><WorkspaceIcon name="signals" /><span className="max-lg:sr-only">Signals</span></Button>
       </header>
-    )}</WorkspaceDialog>
+      <SubcircuitNavigation path={path} usage={usage} />
+    </>)}</WorkspaceDialog>
   );
 }
 
@@ -109,7 +113,7 @@ function CircuitMenu({ name, dirty, children }: { name: string; dirty: boolean; 
       className="h-11 max-w-full min-w-0 justify-start gap-1.5 px-2 text-left text-sm font-semibold tracking-tight" onClick={(event) => { event.currentTarget.focus(); setOpen(!open); }}>
       <span className="truncate">{name}{dirty && <span aria-hidden="true"> •</span>}</span><WorkspaceIcon name="chevron" size={14} />
     </Button>
-    {open && <div id="circuit-menu" aria-label="Circuit actions" className="absolute top-full left-0 z-50 grid max-h-[calc(100dvh-64px)] w-60 max-w-[calc(100vw-16px)] overflow-auto rounded-lg border bg-popover p-1 shadow-float"
+    {open && <div id="circuit-menu" aria-label="Circuit actions" className="absolute top-full left-0 z-50 max-sm:fixed max-sm:top-[52px] max-sm:left-2 grid max-h-[calc(100dvh-64px)] w-60 max-w-[calc(100vw-16px)] overflow-auto rounded-lg border bg-popover p-1 shadow-float"
       onClick={(event) => {
         // Return focus before the action opens a dialog so native modal focus restoration finds the title.
         if ((event.target as Element).closest("button,a")) close();
