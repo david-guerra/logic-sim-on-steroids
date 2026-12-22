@@ -39,11 +39,11 @@ A committed version of a saved circuit.
 
 **Browser draft**
 
-The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision.
+The unsaved version of a circuit being edited in the browser. For an existing saved circuit, it starts from a saved revision. With unsaved changes, it survives a reload of its tab but not closing it.
 
 **Example circuit**
 
-A circuit provided with the editor to demonstrate how it works. Opening it starts a fresh browser draft that can be edited and saved as a new circuit.
+A circuit provided with the editor to demonstrate how it works. Opening it starts a fresh browser draft that can be edited and saved as a new circuit, unless the tab holds an untitled draft with unsaved changes. That draft opens instead.
 
 **Save conflict**
 

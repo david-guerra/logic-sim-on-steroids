@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { SimulationControls } from "./canvas-tools";
 import { useEditor, useEditorView } from "./editor-context";
 import { MOD_KEY } from "./keys";
+import { draftName } from "../workspace/use-workspace-navigation";
 import { WorkspaceDialog } from "./workspace-dialog";
 import { WorkspaceIcon } from "./workspace-icon";
 
@@ -22,7 +23,7 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, 
   const components = useEditor((state) => state.draft.netlist.components);
   const dirty = useSyncExternalStore(model.subscribe, isActiveDirty);
   const status = active.conflict ? "Save conflict" : dirty ? "Unsaved changes" : saved ? "Saved" : "Unsaved draft";
-  const name = saved?.name ?? active.conflict?.name ?? (active.name || (active.exampleNetlist ? "Half adder" : "Untitled circuit"));
+  const name = draftName(active);
   return (
     <WorkspaceDialog>{(actions) => (
       <header className="flex h-[54px] items-center gap-1 border-b bg-background px-3 max-sm:h-[52px] max-sm:gap-0 max-sm:px-1">
@@ -45,6 +46,7 @@ export function TopBar({ simulation, signalsOpen, onToggleSignals, onOpenSaved, 
           <Button variant="ghost" className={menuButton} onClick={onShortcuts}><WorkspaceIcon name="help" size={16} />Editing shortcuts{hint("?")}</Button>
           <div className="my-1 border-t" />
           <Button variant="ghost" id="workspace-toggle" className={menuButton} disabled={actions.busy} onClick={actions.show}><WorkspaceIcon name="library" size={16} />Circuit workspace</Button>
+          {dirty && <Button variant="ghost" className={menuButton} disabled={actions.busy} onClick={actions.discard}><WorkspaceIcon name="trash" size={16} />Discard draft</Button>}
           <a href="./index.html" className="flex min-h-9 items-center gap-2.5 rounded-md px-2.5 py-2 text-[13px] hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring max-sm:min-h-11"><WorkspaceIcon name="link" size={16} />Setup</a>
           {companion && components.some(({ type }) => type === "SUBCIRCUIT") && <Button variant="ghost" className={menuButton} id="refresh-subcircuits"
             disabled={actions.busy} title="Load the latest saved subcircuit definitions"

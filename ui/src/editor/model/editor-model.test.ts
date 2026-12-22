@@ -719,6 +719,40 @@ test.each(["layout", "logic", "invalid"])("returning through a placement applies
   expect(model.getState().draft.positions.get("placement")).toEqual({ x: 460, y: 120 });
 });
 
+test.each([true, false])("replacing an opened subcircuit with keepParents %s decides whether Back returns to the parent", async (keepParents) => {
+  await openLinkedParent();
+  await model.toggleInput("live");
+  await model.stepClock();
+  model.nudgeComponent("result", { x: 1, y: 0 });
+  const parent = model.getState();
+  const signals = () => ["live", "clock", "held", "result"].map((id) => model.signalOf(id));
+  const running = signals();
+  expect(running).toEqual([1, 1, 1, 1]);
+
+  const saved = { netlist: child, positions: new Map(child.components.map(({ id }) => [id, { x: 100, y: 120 }])) };
+  const context = { definitions: {}, rootId: "child" };
+  await model.openSubcircuit("placement", saved, context);
+  model.nudgeComponent("in", { x: 1, y: 0 });
+  await model.toggleInput("in");
+  await model.openDraft(saved, context, keepParents);
+  expect(model.getState()).toMatchObject({ rootId: "child", canUndo: false, canRedo: false });
+  expect(model.getState().draft).toBe(saved);
+  expect(model.signalOf("out"), "the saved revision starts a fresh run").not.toBe(1);
+
+  await model.returnToParent(async () => resolvedChild(), "parent");
+  if (!keepParents) {
+    expect(model.getState().draft).toBe(saved);
+    return;
+  }
+  expect(model.getState()).toMatchObject({ rootId: "parent", canUndo: true });
+  expect(model.getState().draft).toBe(parent.draft);
+  expect(signals(), "the parent's run goes on where it was").toEqual(running);
+  await model.stepClock();
+  expect(signals()).toEqual([1, 0, 1, 1]);
+  await model.returnToParent(async () => resolvedChild());
+  expect(model.getState().draft, "there is one parent to return to").toBe(parent.draft);
+});
+
 test("live inputs and layout changes preserve playback until a netlist edit is applied", async () => {
   await openLinkedParent();
   vi.useFakeTimers();

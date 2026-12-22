@@ -229,8 +229,11 @@ export interface EditorModel {
   signalOf(id: string): CircuitValue;
   /** Resolves once every command issued so far has finished and the engine has answered every question. */
   settled(): Promise<void>;
-  /** Opens a saved draft in a fresh simulation and starts a new edit history. */
-  openDraft(draft: Draft, context?: DefinitionContext): Promise<void>;
+  /**
+   * Opens a saved draft in a fresh simulation and starts a new edit history. With `keepParents`, it takes the place of
+   * the open circuit, and Back still returns to that circuit's parent.
+   */
+  openDraft(draft: Draft, context?: DefinitionContext, keepParents?: boolean): Promise<void>;
   /** Keeps the current circuit edits and history after leaving the canvas. */
   captureDraft(): Promise<DraftSession>;
   /** Reopens a retained draft with the latest saved definitions and a fresh paused simulation. */
@@ -1085,11 +1088,13 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     });
   }
 
-  async function openCircuit(draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession) {
+  async function openCircuit(
+    draft: Draft, context: DefinitionContext, placementId?: string, session?: DraftSession, keepParents = false,
+  ) {
     const load = () => simulateDraft(draft.netlist, context, session?.inputs ?? {}, { allowPaused: canDrawDraft(draft) });
     if (placementId === undefined) {
       const simulation = await load();
-      if (parents.length) {
+      if (parents.length && !keepParents) {
         await engine.clearSuspendedRuns();
         parents.length = 0;
       }
@@ -1123,8 +1128,8 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index], index);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
-    openDraft(draft, context = { definitions: {} }) {
-      return run(() => openCircuit(draft, context));
+    openDraft(draft, context = { definitions: {} }, keepParents) {
+      return run(() => openCircuit(draft, context, undefined, undefined, keepParents));
     },
     captureDraft() {
       pauseClock();

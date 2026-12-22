@@ -48,8 +48,8 @@ The coordinator re-checked each finding below against the code and GitHub. The u
 
 ## Later
 
-- **Straight after this:** keep unsaved work across a reload, and list unsaved drafts in the library. Today only drafts
-  from a save conflict survive a reload; for the rest the browser just warns before leaving. See also issue #32.
+- **Straight after this:** keep unsaved work across a reload, and list unsaved drafts in the library. Done in
+  [5.5.9](2026-12-22-keep-unsaved-work-5.5.9.md). Keeping work after the tab closes is issue #32.
 - **Before the next saved format change:** a protocol version between the editor and the companion.
 - **When convenient:** one test that the copied circuit rules agree (Rust, `circuit.schema.json`, `circuit-pins.ts`,
   `tools.ts`); a way to run part of the Firefox suite, then splitting that file; Dependabot, `cargo fmt` and `clippy` in CI;

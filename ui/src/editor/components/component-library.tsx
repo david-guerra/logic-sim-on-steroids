@@ -11,11 +11,15 @@ import { DEFAULT_BUS_WIDTH } from "../model/subcircuit-pins";
 import { inventory, partMatches, PartIcon, type Part, type PartKind } from "./component-choices";
 import { useEditor, useEditorView } from "./editor-context";
 import { useSavedChoices } from "./use-saved-choices";
+import { draftName, draftsWithoutRow, rowKey, type DraftKey } from "../workspace/use-workspace-navigation";
 import { WorkspaceIcon } from "./workspace-icon";
 
 export type LibraryTab = "components" | "saved";
 
 const choiceId = (kind: string) => `choice-${kind}`;
+
+/** A circuit's row in the Saved circuits tab. */
+const row = "flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium hover:bg-accent max-sm:min-h-11";
 
 const searchField = "h-8 bg-chrome pr-8 pl-8 max-sm:h-11 md:text-[13px]";
 
@@ -139,9 +143,9 @@ function ComponentsTab({ hidden, search, onPlace, onClose }: {
 }
 
 /**
- * Saved circuits in the paired workspace. Open edits one as its own draft, keeping this draft available. Place adds
- * it here as a linked subcircuit, which the companion allows only for circuits without a clock or flip-flop that do
- * not contain this circuit.
+ * Saved circuits in the paired workspace, below the unsaved drafts that have no row there. Open edits one as its own
+ * draft, keeping this draft available. Place adds it here as a linked subcircuit, which the companion allows only for
+ * circuits without a clock or flip-flop that do not contain this circuit.
  */
 function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
   hidden: boolean;
@@ -205,14 +209,40 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
       return "Can’t place: it contains a clock or flip-flop, directly or in a nested subcircuit. Open it to edit or step it.";
   }, [details, rootId]);
 
+  // Until the list arrives, nothing shows which drafts have a row of their own.
+  const known = !companion || listing.error ? [] : listing.circuits;
+  const drafts = known ? draftsWithoutRow(inactiveDrafts, known)
+    .filter(([, { draft }]) => !companion || draftName(draft).toLowerCase().includes(term)) : [];
+  const openDraft = (key: DraftKey) =>
+    workspace.openFromLibrary({ key, missing: Boolean(companion && listing.circuits) }, onStarted);
+  const unsavedDrafts = drafts.length > 0 && (
+    <section aria-labelledby="library-drafts-title" className="mb-1.5 shrink-0 border-b px-2.5 pb-1.5">
+      <h3 id="library-drafts-title" className="px-2 py-1 text-xs font-medium text-muted-foreground">Unsaved drafts</h3>
+      <ul className="max-h-24 overflow-y-auto">
+        {drafts.map(([key, { draft }]) => (
+          <li key={rowKey(key)}>
+            <button type="button" onClick={() => openDraft(key)} title={`Open ${draftName(draft)}`} className={row}>
+              <span className="text-muted-foreground"><WorkspaceIcon name="chip" size={16} /></span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{draftName(draft)}</span>
+              {draft.conflict && <span className="text-[11px] font-normal text-muted-foreground">Save conflict</span>}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+
   if (!companion) {
     return (
-      <div id="library-saved" role="tabpanel" aria-labelledby="library-tab-saved" hidden={hidden} className="grid gap-3 px-4 py-2">
-        <p className="text-xs text-muted-foreground">Connect a circuit workspace to open and place saved circuits.</p>
-        <Button variant="outline" size="sm" className="justify-self-start max-sm:h-11"
-          onClick={() => workspace.workspaceDialog.current()}>
-          Connect…
-        </Button>
+      <div id="library-saved" role="tabpanel" aria-labelledby="library-tab-saved" hidden={hidden} className="min-h-0 overflow-y-auto">
+        {unsavedDrafts}
+        <div className="grid gap-3 px-4 py-2">
+          <p className="text-xs text-muted-foreground">Connect a circuit workspace to open and place saved circuits.</p>
+          <Button variant="outline" size="sm" className="justify-self-start max-sm:h-11"
+            onClick={() => workspace.workspaceDialog.current()}>
+            Connect…
+          </Button>
+        </div>
       </div>
     );
   }
@@ -248,11 +278,12 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
           if (query) setQuery("");
           else onClose();
         }} />
+      {unsavedDrafts}
       <div role="list" aria-label="Saved circuits" className="min-h-16 flex-1 overflow-y-auto px-2.5 pb-2">
         {circuits.map(({ id, name }) => (
           <div key={id} role="listitem">
             <button type="button" data-saved-circuit={id} aria-pressed={id === selected?.id} onClick={() => setChosen(id)}
-              className="flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-xs font-medium hover:bg-accent aria-pressed:bg-accent max-sm:min-h-11">
+              className={cn(row, "aria-pressed:bg-accent")}>
               <span className="text-muted-foreground"><WorkspaceIcon name="chip" size={16} /></span>
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{name}</span>
               {unsaved(id) && <span className="text-[11px] font-normal text-muted-foreground">Unsaved</span>}
@@ -295,10 +326,7 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
           {(problem ?? eligible.error) && <p role="alert" className="report-error text-xs [overflow-wrap:anywhere]">{problem ?? eligible.error}</p>}
           <div className="sticky bottom-0 flex gap-2 bg-background py-1">
             <Button variant="outline" size="sm" className="flex-1 max-sm:h-11" data-action="open-saved" disabled={busy || current}
-              onClick={() => void act(async () => {
-                await workspace.openFromCircuits(companion, { key: selected.id });
-                onStarted();
-              })}>
+              onClick={() => workspace.openFromLibrary({ key: selected.id }, onStarted)}>
               Open
             </Button>
             <Button size="sm" className="flex-1 max-sm:h-11" data-action="place-saved" disabled={busy || Boolean(blocked)}

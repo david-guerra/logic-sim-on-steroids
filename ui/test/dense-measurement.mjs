@@ -238,3 +238,88 @@ export async function measureDensePlayback(t, { driver, click, type, value, reop
   }
   return results;
 }
+
+/**
+ * Times edits of one part of an open saved circuit: 40 keyboard nudges, then 6 pointer drags. It watches only what the
+ * author sees, the part's place and the animation frames, so any build can be compared.
+ */
+export async function measureEditing(t, { driver, find, click, type, reopen }, { id, name, part }) {
+  await reopen(id);
+  await click('[aria-label="Reset zoom to 100%"]');
+  const handle = `[data-component="${part}"] .component-handle`;
+  await driver.executeScript(`
+    const handle = document.querySelector(arguments[0]);
+    handle.scrollIntoView({ block: "center", inline: "center" });
+    handle.focus({ preventScroll: true });
+  `, handle);
+  await type(Key.ENTER);
+  const results = {};
+  const report = (interaction, samples, minimum) => {
+    assert.ok(samples.length >= minimum && samples.every((sample) => Number.isFinite(sample) && sample >= 0),
+      `${interaction} on ${name}: ${JSON.stringify(samples)}`);
+    samples.sort((a, b) => a - b);
+    results[interaction] = samples[Math.ceil(samples.length * 0.95) - 1];
+    t.diagnostic(`${name} ${interaction} p95 ${results[interaction].toFixed(1)} ms, longest ${samples.at(-1).toFixed(1)} ms (${samples.length} samples)`);
+  };
+
+  // From the key press through the first frame after one that finds the part in its new place, as for playback above.
+  // The frames of the next 300 ms show whether work put off until after the edit holds up the page.
+  const nudges = [];
+  const after = [];
+  for (let sample = 0; sample < 40; sample++) {
+    await driver.executeScript(`
+      const part = document.querySelector(arguments[0]).closest("[data-component]");
+      window.nudgeTiming = new Promise((resolve) => document.addEventListener("keydown", (press) => {
+        const before = part.getAttribute("transform");
+        const frames = [];
+        let moved = false, latency, last;
+        requestAnimationFrame(function frame(now) {
+          if (latency !== undefined) frames.push(now - last);
+          else if (moved) latency = performance.now() - press.timeStamp;
+          moved ||= part.getAttribute("transform") !== before;
+          last = now;
+          const elapsed = performance.now() - press.timeStamp;
+          if (elapsed > 2000 || elapsed > latency + 300) return resolve({ latency, longest: Math.max(...frames) });
+          requestAnimationFrame(frame);
+        });
+      }, { capture: true, once: true }));
+    `, handle);
+    await type(sample % 2 === 0 ? Key.ARROW_DOWN : Key.ARROW_UP);
+    const { latency, longest } = await driver.executeAsyncScript("window.nudgeTiming.then(arguments[0])");
+    nudges.push(latency);
+    after.push(longest);
+  }
+  report("nudge", nudges, 40);
+  report("longest frame after a nudge", after, 40);
+
+  // Every frame between the press and the release, then the longest frame while the drop settles.
+  const drags = [];
+  const drops = [];
+  for (let drag = 0; drag < 6; drag++) {
+    const { x, y, width, height } = await (await find(handle)).getRect();
+    const start = { x: Math.round(x + width / 2), y: Math.round(y + height / 2) };
+    const before = await (await find(`[data-component="${part}"]`)).getAttribute("transform");
+    await driver.executeScript(`
+      window.dragTiming = new Promise((resolve) => document.addEventListener("pointerdown", () => {
+        const frames = [], settling = [];
+        let last, released;
+        document.addEventListener("pointerup", (event) => { released = event.timeStamp; }, { capture: true, once: true });
+        requestAnimationFrame(function frame(now) {
+          if (last !== undefined) (released === undefined ? frames : settling).push(now - last);
+          last = now;
+          if (released !== undefined && now - released > 300) return resolve({ frames, drop: Math.max(...settling) });
+          requestAnimationFrame(frame);
+        });
+      }, { capture: true, once: true }));
+    `);
+    const away = drag % 2 === 0 ? 1 : -1;
+    await driver.actions().move(start).press().move({ x: start.x + 60 * away, y: start.y + 24 * away, duration: 700 }).release().perform();
+    const { frames, drop } = await driver.executeAsyncScript("window.dragTiming.then(arguments[0])");
+    assert.notEqual(await (await find(`[data-component="${part}"]`)).getAttribute("transform"), before, `drag ${drag + 1} moves ${part} on ${name}`);
+    drags.push(...frames);
+    drops.push(drop);
+  }
+  report("drag frame", drags, 60);
+  report("longest frame after a drop", drops, 6);
+  return results;
+}

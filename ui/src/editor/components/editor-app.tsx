@@ -4,8 +4,7 @@ import { Button } from "@/components/ui/button";
 import { hasClock, type EditorModel } from "../model/editor-model";
 import { selectedComponents } from "../model/selection";
 import type { Point } from "../model/layout";
-import type { RecoveredDraft } from "../workspace/draft-recovery";
-import { useWorkspaceNavigation } from "../workspace/use-workspace-navigation";
+import { useWorkspaceNavigation, type Startup } from "../workspace/use-workspace-navigation";
 import { CanvasHint } from "./canvas-hint";
 import { SimulationControls, ZoomControls } from "./canvas-tools";
 import { CircuitCanvas } from "./circuit-canvas";
@@ -14,6 +13,7 @@ import { ComponentLibrary, type LibraryTab } from "./component-library";
 import { ComponentPicker } from "./component-picker";
 import { ContextBar } from "./context-bar";
 import { Dock } from "./dock";
+import { DraftNotices } from "./draft-notices";
 import { EditorContext, placingKind, startPaste, startPlacement, type EditorView } from "./editor-context";
 import { EmptyBoard } from "./empty-board";
 import { InspectionTip } from "./inspection-tip";
@@ -145,17 +145,10 @@ const COVERED = { top: 52, bottom: 96 };
 const COVERED_COMPACT = { top: 60, bottom: 84 };
 const COVERED_STACKED = { top: 120, bottom: 84 };
 
-export function EditorApp({ model, workspaceId, restored, recoveries, initialExample = false, initialNavigationError }: {
-  model: EditorModel;
-  workspaceId?: string;
-  restored?: RecoveredDraft;
-  recoveries: RecoveredDraft[];
-  initialExample?: boolean;
-  initialNavigationError?: string;
-}) {
+export function EditorApp({ model, startup }: { model: EditorModel; startup: Startup }) {
   const viewport = useRef<HTMLDivElement>(null);
   const pointer = useRef<() => Point | undefined>(() => undefined);
-  const workspace = useWorkspaceNavigation(model, viewport, workspaceId, restored, recoveries, initialExample, initialNavigationError);
+  const workspace = useWorkspaceNavigation(model, viewport, startup);
   const view: EditorView = { model, viewport, pointer, workspace, showSignals };
   const compact = useCompactLayout();
   const wide = useWideLayout();
@@ -305,6 +298,7 @@ export function EditorApp({ model, workspaceId, restored, recoveries, initialExa
           <TopBar simulation={!compact} signalsOpen={signalsOpen} onToggleSignals={toggleSignals}
             onOpenSaved={() => showLibrary("saved", true)} onShortcuts={() => setShortcutsOpen(true)} />
           <SubcircuitNavigation />
+          <DraftNotices />
         </div>
         <div className="relative flex min-h-0">
           <ComponentLibrary open={libraryOpen} overlay={compact} tab={libraryTab} focusRequest={libraryFocus}
