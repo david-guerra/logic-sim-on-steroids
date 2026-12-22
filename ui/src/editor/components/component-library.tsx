@@ -213,8 +213,7 @@ function SavedTab({ hidden, overlay, search, onClose, onStarted }: {
   const known = !companion || listing.error ? [] : listing.circuits;
   const drafts = known ? draftsWithoutRow(inactiveDrafts, known)
     .filter(([, { draft }]) => !companion || draftName(draft).toLowerCase().includes(term)) : [];
-  const openDraft = (key: DraftKey) =>
-    workspace.openFromLibrary({ key, missing: Boolean(companion && listing.circuits) }, onStarted);
+  const openDraft = (key: DraftKey) => workspace.openFromLibrary({ key, unlisted: true }, onStarted);
   const unsavedDrafts = drafts.length > 0 && (
     <section aria-labelledby="library-drafts-title" className="mb-1.5 shrink-0 border-b px-2.5 pb-1.5">
       <h3 id="library-drafts-title" className="px-2 py-1 text-xs font-medium text-muted-foreground">Unsaved drafts</h3>

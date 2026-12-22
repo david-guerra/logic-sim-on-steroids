@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -3491,14 +3491,14 @@ async function openSharedEditor(t, sourceWorkspace, options) {
   const workspace = await mkdtemp(join(tmpdir(), "logic-sim-workspace-firefox-"));
   t.after(() => rm(workspace, { recursive: true, force: true }));
   if (sourceWorkspace) await cp(sourceWorkspace, workspace, { recursive: true });
-  const code = await startCompanion(t, workspace);
+  const { code, stop: stopCompanion } = await launchCompanion(t, workspace);
   // These workflows browse saved circuits beside the canvas, so they start with the library open.
   const editor = await openEditor(t, { library: true, ...options });
   const { driver, find, click, type, point } = editor;
   const readCircuit = async (name) => JSON.parse(await readFile(join(workspace, `${name}.json`), "utf8"));
-  const connect = async () => {
+  const connect = async (pairingCode = code) => {
     await showWorkspace(driver);
-    await (await find("#pairing-code")).sendKeys(code);
+    await (await find("#pairing-code")).sendKeys(pairingCode);
     await click("#workspace-connect");
     const saveButton = await driver.wait(until.elementLocated(By.id("workspace-save")), 5000, "workspace pairing should complete");
     await driver.wait(until.elementIsVisible(saveButton), 5000, "paired workspace should be visible");
@@ -3551,7 +3551,7 @@ async function openSharedEditor(t, sourceWorkspace, options) {
     env: { LOGIC_SIM_PAIRING_CODE: code },
   }));
   await connect();
-  return { ...editor, workspace, code, client, connect, save, reopen, readCircuit, placeSaved, wire, disconnect, setValue };
+  return { ...editor, workspace, code, stopCompanion, client, connect, save, reopen, readCircuit, placeSaved, wire, disconnect, setValue };
 }
 
 test("Firefox saves and tests a direct bus through MCP", { timeout: 45_000 }, async (t) => {
@@ -5578,29 +5578,32 @@ const DRAFT_NOT_EXAMPLE = [/half adder|example/, /draft|unsaved/];
 const NEEDS_WORKSPACE = [/workspace|\bpair|connect/, /draft|revision|discard|changes/];
 
 const discardIsOpen = (driver) => driver.executeScript("return document.querySelector('#discard-dialog[open]') !== null");
-/** Answers the question that discarding asks first. */
+/** Answers the question that discarding asks first, and returns what it said. */
 async function answerDiscard(driver, answer) {
   await driver.wait(() => discardIsOpen(driver), 3000, "discarding asks first");
   const dialog = await driver.findElement(By.id("discard-dialog"));
   const labels = await Promise.all((await dialog.findElements(By.css("button"))).map((button) => button.getText()));
   assert.deepEqual([...labels].sort(), ["Discard draft", "Keep draft"]);
+  const question = await dialog.getText();
   await dialog.findElement(By.xpath(`.//button[normalize-space(.)="${answer}"]`)).click();
   await driver.wait(async () => !await discardIsOpen(driver), 3000, `${answer} closes the question`);
+  return question;
 }
 /** Discards the open draft from the title menu and confirms it. */
 async function discardOpen(driver) {
   await circuitAction(driver, "Discard draft");
   await answerDiscard(driver, "Discard draft");
 }
-/** Discards a draft that is not open from its row in the Circuit workspace dialog. */
+/** Discards a draft that is not open from its row in the Circuit workspace dialog, and returns what the question said. */
 async function discardListed(driver, label, answer = "Discard draft") {
   await showWorkspace(driver);
   await driver.wait(until.elementIsEnabled(await driver.findElement(By.id("workspace-close"))), 5000);
   await (await driver.wait(until.elementLocated(By.xpath(
     `//dialog[@id="workspace-dialog"]//li[.//button[normalize-space(.)="${label}"]]//button[starts-with(normalize-space(.), "Discard")]`,
   )), 3000, `the row for "${label}" offers Discard`)).click();
-  await answerDiscard(driver, answer);
+  const question = await answerDiscard(driver, answer);
   await closeWorkspace(driver);
+  return question;
 }
 
 /** A saved circuit whose parts are named after it: an input drives the output, and a spare input waits beside it. */
@@ -6578,6 +6581,158 @@ test("Firefox can discard an open conflict draft whose circuit was deleted", { t
   await reloadEditor(driver);
   assert.deepEqual(await listedDrafts(driver), []);
   assert.equal((await findAll("[data-component]")).length, 0);
+});
+
+/** Opens a circuit from the library's Saved circuits tab, whether a saved circuit or an unsaved draft is listed. */
+async function openInSavedLibrary({ driver, click }, name) {
+  const row = await driver.wait(until.elementLocated(By.xpath(
+    `//div[@id="library-saved"]//button[contains(normalize-space(.), "${name}")]`)), 5000, `the library lists ${name}`);
+  const saved = await row.getAttribute("data-saved-circuit");
+  await row.click();
+  if (saved) {
+    await driver.wait(until.elementLocated(By.css(`[data-saved-circuit="${saved}"][aria-pressed="true"]`)), 3000);
+    await click('[data-action="open-saved"]');
+  }
+  await driver.wait(until.elementLocated(By.css(`[data-component="${name}In"]`)), 5000, `${name} opens`);
+}
+/** Presses Save in the header and waits until it has saved, or has opened the Circuit workspace dialog to ask or report. */
+async function pressSave({ driver, find, click }) {
+  await click('header button[aria-label="Save circuit"]');
+  const dialog = await find("#workspace-dialog");
+  await driver.wait(async () => await dialog.isDisplayed()
+    || await (await find('header [role="status"]')).getAttribute("textContent") === "Saved", 5000, "Save finishes or asks");
+  return await dialog.isDisplayed() ? dialog.getText() : "";
+}
+/** Saves the open draft, which must update the circuit it started from. */
+async function expectSaveUpdates(editor, circuit, name, moved) {
+  const { find, readCircuit, workspace } = editor;
+  const files = (await readdir(workspace)).sort();
+  assert.equal(await pressSave(editor), "", "Save updates the saved circuit without asking for a name");
+  await expectIdentity(find, name, "Saved");
+  const saved = await readCircuit(name);
+  assert.equal(saved.id, circuit.id);
+  assert.notEqual(saved.revision, circuit.revision);
+  assert.deepEqual(saved.positions, { ...circuit.positions, [`${name}In`]: pointIn(moved) });
+  assert.deepEqual((await readdir(workspace)).sort(), files, "no new circuit is created");
+}
+/** Saves the open draft of a deleted circuit, which must become a new circuit under the name it had. */
+async function expectSaveAsksForName(editor, deleted, name, moved) {
+  const { driver, find, click, readCircuit } = editor;
+  assert.match(await pressSave(editor), /Circuit name/, "Save asks for a name");
+  assert.equal(await (await find("#circuit-name")).getAttribute("value"), name);
+  await click("#workspace-save");
+  await driver.wait(until.elementIsNotVisible(await find("#workspace-dialog")), 5000, "the dialog closes once saved");
+  await expectIdentity(find, name, "Saved");
+  const anew = await readCircuit(name);
+  assert.notEqual(anew.id, deleted.id);
+  assert.deepEqual(anew.netlist, deleted.netlist);
+  assert.deepEqual(anew.positions, { ...deleted.positions, [`${name}In`]: pointIn(moved) });
+}
+
+/**
+ * An editor with an unsaved draft of "added", a circuit put in the folder after Circuit workspace last loaded its list,
+ * and with "first" open. The companion has stopped since, so that list can't be refreshed.
+ */
+async function openDraftMissingFromOldList(t) {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, workspace, stopCompanion } = editor;
+  const added = smallCircuit("added");
+  await writeFile(join(workspace, "added.json"), JSON.stringify(added));
+  await openSavedLibrary(driver);
+  await openInSavedLibrary(editor, "added");
+  await expectIdentity(find, "added", "Saved");
+  const moved = await nudge(editor, "addedIn");
+  await openInSavedLibrary(editor, "first");
+  await stopCompanion();
+  await showWorkspace(driver);
+  const error = await driver.wait(until.elementLocated(By.id("workspace-error")), 5000, "the list can't be refreshed");
+  assert.match(await error.getText(), /Could not reach the companion/);
+  await closeWorkspace(driver);
+  return { ...editor, added, moved };
+}
+/** Starts the companion on the same folder again and pairs with its new code. */
+async function pairAgain(t, { driver, click, connect, workspace }) {
+  const { code } = await launchCompanion(t, workspace);
+  await showWorkspace(driver);
+  await driver.wait(until.elementIsEnabled(await driver.findElement(By.id("workspace-close"))), 5000);
+  await click("#workspace-disconnect");
+  await closeWorkspace(driver);
+  await connect(code);
+}
+
+test("Firefox saves a draft opened while the companion was stopped into its circuit, though the old list lacks it", { timeout: 60_000 }, async (t) => {
+  const editor = await openDraftMissingFromOldList(t);
+  const { driver, find, added, moved } = editor;
+  await openListedDraft(driver, "Open added");
+  await expectIdentity(find, "added", "Unsaved changes");
+  assert.equal(await placeOf(find, "addedIn"), moved);
+  await pairAgain(t, editor);
+  await expectSaveUpdates(editor, added, "added", moved);
+});
+
+test("Firefox reports a save conflict for a draft opened while the companion was stopped and its circuit changed", { timeout: 60_000 }, async (t) => {
+  const editor = await openDraftMissingFromOldList(t);
+  const { driver, find, readCircuit, workspace, added, moved } = editor;
+  await openListedDraft(driver, "Open added");
+  const winner = { ...added, revision: randomUUID(), positions: { ...added.positions, addedOut: { x: 480, y: 240 } } };
+  await writeFile(join(workspace, "added.json"), JSON.stringify(winner));
+  await pairAgain(t, editor);
+  const files = (await readdir(workspace)).sort();
+  assert.match(await pressSave(editor), /Save conflict/, "Save reports that the circuit changed");
+  await closeWorkspace(driver);
+  await expectIdentity(find, "added", "Save conflict");
+  assert.equal(await placeOf(find, "addedIn"), moved, "the draft is kept");
+  assert.deepEqual(await readCircuit("added"), winner, "the change made meanwhile stays");
+  assert.deepEqual((await readdir(workspace)).sort(), files);
+});
+
+test("Firefox does not say a draft's circuit is gone when the list of saved circuits could not be refreshed", { timeout: 60_000 }, async (t) => {
+  const { driver, readCircuit, added } = await openDraftMissingFromOldList(t);
+  const question = await discardListed(driver, "Open added", "Keep draft");
+  assert.match(question, /Discard your changes to added\?/);
+  assert.match(question, /The saved circuit stays as it is\./);
+  assert.doesNotMatch(question, /no saved revision/);
+  assert.deepEqual(await listedDrafts(driver), ["Open added"]);
+  assert.deepEqual(await readCircuit("added"), added);
+});
+
+test("Firefox saves a draft opened from a library list older than its circuit into that circuit", { timeout: 60_000 }, async (t) => {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, reopen, workspace, first } = editor;
+  const added = smallCircuit("added");
+  await openSavedLibrary(driver);
+  await driver.wait(until.elementLocated(By.css(`[data-saved-circuit="${first.id}"]`)), 5000, "the library loads its list");
+  await writeFile(join(workspace, "added.json"), JSON.stringify(added));
+  await reopen(added.id);
+  const moved = await nudge(editor, "addedIn");
+  await reopen(first.id);
+  await openInSavedLibrary(editor, "added");
+  await expectIdentity(find, "added", "Unsaved changes");
+  assert.equal(await placeOf(find, "addedIn"), moved);
+  await expectSaveUpdates(editor, added, "added", moved);
+});
+
+test("Firefox saves drafts of deleted circuits as new ones from Circuit workspace and the library", { timeout: 60_000 }, async (t) => {
+  const editor = await openTwoCircuits(t);
+  const { driver, find, reopen, workspace, first, second } = editor;
+  await reopen(first.id);
+  const movedFirst = await nudge(editor, "firstIn");
+  await reopen(second.id);
+  const movedSecond = await nudge(editor, "secondIn");
+  await Promise.all(["first", "second"].map((name) => rm(join(workspace, `${name}.json`))));
+
+  const listed = await discardListed(driver, "Open first", "Keep draft");
+  assert.match(listed, /This draft has no saved revision to go back to\./);
+  assert.doesNotMatch(listed, /stays as it is/);
+  await openListedDraft(driver, "Open first");
+  await expectSaveAsksForName(editor, first, "first", movedFirst);
+
+  await openSavedLibrary(driver);
+  await openInSavedLibrary(editor, "second");
+  await expectIdentity(find, "second", "Unsaved changes");
+  await circuitAction(driver, "Discard draft");
+  assert.match(await answerDiscard(driver, "Keep draft"), /This draft has no saved revision to go back to, so a blank circuit opens\./);
+  await expectSaveAsksForName(editor, second, "second", movedSecond);
 });
 
 test("Firefox stores a draft the browser refused once there is room, even after another draft was opened", { timeout: 60_000 }, async (t) => {

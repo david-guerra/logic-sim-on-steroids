@@ -216,10 +216,14 @@ export function WorkspaceDialog({ children }: { children(actions: {
       const draft = key === workspace.activeKey ? active : inactiveDrafts.get(key)?.draft;
       let saved = draft !== undefined && hasSavedRevision(draft);
       if (saved && companion) {
-        // The open draft goes back to the saved circuit, so make sure it wasn't deleted since the last list.
-        const available = key === workspace.activeKey ? await companion.list() : circuits;
-        setCircuits(available);
-        saved = available.some(({ id }) => id === key);
+        // Only a list loaded now shows that the saved circuit was deleted. The open draft goes back to it, so it needs one.
+        const available = await companion.list().catch((error: unknown) => {
+          if (key === workspace.activeKey) throw error;
+        });
+        if (available) {
+          setCircuits(available);
+          saved = available.some(({ id }) => id === key);
+        }
       }
       setDiscarding({ key, saved });
       discardDialog.current?.showModal();
@@ -434,7 +438,7 @@ export function WorkspaceDialog({ children }: { children(actions: {
               {listedDrafts.map(([key, { draft }]) => (
                 <li key={rowKey(key)} className="flex items-center gap-2">
                   <Button variant="outline" className="h-auto w-full shrink justify-start whitespace-normal break-all text-left"
-                    disabled={busy} onClick={() => open({ key, missing: Boolean(companion) })}>
+                    disabled={busy} onClick={() => open({ key, unlisted: true })}>
                     {`${draft.conflict ? "Open recovery draft for" : "Open"} ${draftName(draft)}`}
                   </Button>
                   {discardButton(key, draftName(draft))}

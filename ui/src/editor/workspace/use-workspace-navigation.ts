@@ -67,7 +67,8 @@ interface PendingView {
 export interface DraftTarget {
   key: DraftKey;
   openLatest?: boolean;
-  missing?: boolean;
+  /** The list the author chose the draft from has no such circuit. That list may be old, so opening checks again. */
+  unlisted?: boolean;
 }
 
 function draftKey(draft: DraftMetadata): DraftKey {
@@ -303,7 +304,7 @@ export function useWorkspaceNavigation(
     updateDrafts({ active: next, inactive });
   }
 
-  async function openFromCircuits(client: CompanionClient | undefined, { key, openLatest = false, missing = false }: DraftTarget) {
+  async function openFromCircuits(client: CompanionClient | undefined, { key, openLatest = false, unlisted = false }: DraftTarget) {
     const previous = await captureActive();
     const retained = openLatest ? undefined : key === draftKey(active)
       ? (draftIsDirty(active, previous.session.draft) ? previous : undefined)
@@ -312,6 +313,9 @@ export function useWorkspaceNavigation(
       const { conflict, circuitId } = retained.draft;
       const resolve = client && (!conflict || conflict.workspaceId === client.workspaceId)
         ? client.resolveSubcircuits : async () => retained.definitions;
+      // Only a list loaded now shows that the saved circuit was deleted. Without one, the draft stays tied to it.
+      const circuits = unlisted && retained.draft.saved ? await client?.list().catch(() => undefined) : undefined;
+      const missing = circuits !== undefined && !circuits.some(({ id }) => id === circuitId);
       await changeDraft(() => model.reopenDraft(retained.session, resolve, circuitId));
       activateDraft(missing ? detachSavedCircuit(retained.draft) : retained.draft, previous);
     } else {
