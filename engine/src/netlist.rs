@@ -155,8 +155,8 @@ pub(crate) struct Wire {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Netlist {
-    components: Vec<Component>,
-    wires: Vec<Wire>,
+    pub(crate) components: Vec<Component>,
+    pub(crate) wires: Vec<Wire>,
 }
 
 pub(crate) struct ComponentNode {
@@ -213,61 +213,6 @@ impl ComponentNode {
             initial: initial.unwrap_or(default),
             sources: [None; 2],
         })
-    }
-}
-
-impl Netlist {
-    pub(crate) fn compile(self) -> Result<Compiled, String> {
-        validate_sheet_size(self.components.len(), self.wires.len())?;
-
-        let mut ids = HashMap::new();
-        let mut nodes = Vec::new();
-        for (index, Component { id, kind, initial }) in self.components.into_iter().enumerate() {
-            validate_id(&id)?;
-            if ids.insert(id.clone(), index).is_some() {
-                return Err(format!("duplicate component ID {id:?}"));
-            }
-            nodes.push(ComponentNode::new(id, kind, initial)?);
-        }
-
-        for (index, Wire { from, to }) in self.wires.into_iter().enumerate() {
-            let from_id = *ids.get(&from.component).ok_or_else(|| {
-                format!("wire {index} from: unknown component {:?}", from.component)
-            })?;
-            let to_id = *ids
-                .get(&to.component)
-                .ok_or_else(|| format!("wire {index} to: unknown component {:?}", to.component))?;
-            if nodes[from_id].kind.output_pin() != Some(&from.pin) {
-                return Err(format!(
-                    "wire {index}: invalid output pin {}.{}",
-                    from.component, from.pin
-                ));
-            }
-            let slot = nodes[to_id]
-                .kind
-                .input_pins()
-                .iter()
-                .position(|pin| *pin == to.pin)
-                .ok_or_else(|| {
-                    format!(
-                        "wire {index}: invalid input pin {}.{}",
-                        to.component, to.pin
-                    )
-                })?;
-            if nodes[to_id].sources[slot].replace(from_id).is_some() {
-                return Err(format!(
-                    "wire {index}: multiple drivers for {}.{}",
-                    to.component, to.pin
-                ));
-            }
-        }
-        Compiled::new(
-            nodes,
-            ids.into_iter()
-                .map(|(id, index)| (id, index..index + 1))
-                .collect(),
-            BTreeMap::new(),
-        )
     }
 }
 

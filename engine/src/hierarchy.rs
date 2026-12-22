@@ -1,6 +1,6 @@
 use crate::netlist::{
     validate_id, validate_sheet_size, CircuitValue, Compiled, Component, ComponentNode, Kind,
-    Signal, Wire,
+    Netlist, Signal, Wire,
 };
 use serde::{
     de::{Error, MapAccess, Visitor},
@@ -58,6 +58,20 @@ impl InspectableNetlist {
             Err(error) => problems.push(error), // Expansion stops at the size limit.
         }
         problems
+    }
+}
+
+/// A flat circuit is one sheet of primitives with nothing saved to place.
+impl From<Netlist> for ResolvedNetlist {
+    fn from(netlist: Netlist) -> Self {
+        Self {
+            root: Sheet {
+                components: netlist.components.into_iter().map(Part::Primitive).collect(),
+                wires: netlist.wires,
+            },
+            root_id: None,
+            definitions: HashMap::new(),
+        }
     }
 }
 

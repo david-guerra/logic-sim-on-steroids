@@ -1,5 +1,5 @@
 import { usesBusFormat, type AuthoringCircuit, type AuthoringComponent, type AuthoringWire, type BusComponent, type CircuitValue, type CircuitValues, type Component, type Kind } from "../../../../engine/types";
-import { UNKNOWN, type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
+import { type CircuitEngine, type Levels, type Resolution } from "../engine/circuit-engine";
 import { arrange, type Arrangement } from "./arrangement";
 import {
   addComponent, connect, defaultId, disconnect, findComponent, moveComponents, pinKey, reconnect, removeComponents,
@@ -158,10 +158,9 @@ export interface EditorState extends DefinitionContext {
 
 /** The value a wire carries from its source pin, and that pin's width. */
 export function wireValue({ draft, definitions, levels }: EditorState, { from }: AuthoringWire): { value: CircuitValue; width: number } {
-  const index = draft.netlist.components.findIndex(({ id }) => id === from.component);
-  const part = draft.netlist.components[index];
+  const part = findComponent(draft, from.component)!;
   const width = pinsFor(part, definitionOf(part, definitions)).find(({ id, direction }) => id === from.pin && direction === "output")?.width ?? 1;
-  return { value: outputValue(levels, part, index, from, width), width };
+  return { value: outputValue(levels, part, from, width), width };
 }
 
 /** Whether the draft has a CLOCK, so it can use clock steps and clock playback. */
@@ -457,7 +456,7 @@ function draftAndHistoryCircuitIds(draft: Draft, undoSteps: readonly Step[], red
 
 /** Creates the editor model for an empty canvas. `engine` validates every edit and runs the simulation. */
 export function createEditorModel(engine: CircuitEngine): EditorModel {
-  const initialLevels = { components: new Uint8Array(), pins: {} };
+  const initialLevels = { signals: {}, pins: {} };
   let state: EditorState = {
     draft: EMPTY, definitions: {}, levels: initialLevels, interaction: { kind: "idle" }, selection: undefined, notice: undefined,
     playing: false, canUndo: false, canRedo: false, announcement: undefined, focus: undefined, inspected: undefined,
@@ -567,7 +566,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       const index = state.draft.netlist.components.findIndex((part) => part.id === current);
       const part = state.draft.netlist.components[index];
       if (part?.type !== "INPUT") return;
-      const before = String(componentValue(state.levels, part, index));
+      const before = String(componentValue(state.levels, part));
       const bits = edit(before);
       if (bits === before) return;
       if (!validBusValue(bits, widthOf(part))) {
@@ -589,7 +588,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       if (before?.part.type !== "INPUT" || before.part.initial !== initial
         || ("width" in before.part ? before.part.width : 1) !== ("width" in part ? part.width : 1)) return [];
       const live = pausedInputs ? (Object.hasOwn(pausedInputs, before.part.id) ? pausedInputs[before.part.id] : undefined)
-        : componentValue(state.levels, before.part, before.index);
+        : componentValue(state.levels, before.part);
       return live === undefined ? [] : [[id, live]];
     }));
   }
@@ -614,7 +613,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
       if (preserveRun || keepDraft) pauseClock();
       if (!keepDraft) throw error;
       pausedInputs = inputs;
-      const levels = { components: new Uint8Array(netlist.components.length).fill(UNKNOWN), pins: {} };
+      const levels = { signals: {}, pins: {} };
       return { levels, simulationProblem: messageOf(error), simulationError: undefined, history: startHistory(levels) };
     }
   }
@@ -1125,7 +1124,7 @@ export function createEditorModel(engine: CircuitEngine): EditorModel {
     },
     signalOf(id) {
       const index = state.draft.netlist.components.findIndex((part) => part.id === id);
-      return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index], index);
+      return index < 0 ? "X" : componentValue(state.levels, state.draft.netlist.components[index]);
     },
     settled: () => run(() => undefined).then(() => lookups).then(() => undefined),
     openDraft(draft, context = { definitions: {} }, keepParents) {

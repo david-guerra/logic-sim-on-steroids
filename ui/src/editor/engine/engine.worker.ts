@@ -19,16 +19,10 @@ function answer({ method, params }: EngineRequest): Levels | RefreshResult | (st
 
 addEventListener("message", ({ data }: MessageEvent<EngineRequest>) => {
   let response: EngineResponse;
-  let transfer: Transferable[] = [];
   try {
-    const result = answer(data);
-    if (result && !Array.isArray(result)) {
-      const levels = "levels" in result ? result.levels : result;
-      transfer = [levels.components.buffer];
-    }
-    response = { id: data.id, result };
+    response = { id: data.id, result: answer(data) };
   } catch (error) {
     response = { id: data.id, error: reasonOf(error) };
   }
-  postMessage(response, { transfer });
+  postMessage(response);
 });

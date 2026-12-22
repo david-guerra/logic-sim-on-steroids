@@ -102,7 +102,7 @@ function OneSelected() {
 
   const resizable = part && ["INPUT", "OUTPUT", "SPLIT", "JOIN"].includes(part.type) ? part : undefined;
   const busInput = part?.type === "INPUT" && "width" in part ? part : undefined;
-  const busValue = busInput && levels.buses?.components[busInput.id];
+  const busValue = busInput && levels.signals[busInput.id] as string | undefined;
   const connected = resizable && draft!.netlist.wires.some(({ from, to }) => from.component === resizable.id || to.component === resizable.id);
   const initialPart = !busInput && (part?.type === "INPUT" || part?.type === "DFF") ? part : undefined;
 

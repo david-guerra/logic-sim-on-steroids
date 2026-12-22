@@ -1,15 +1,5 @@
 // Write a saved circuit to stdout so it can be placed in any circuit workspace.
-const size = process.argv[2] ?? "target";
-const variants = {
-  baseline: { tiles: 16, id: "918c35a1-6ba4-48b3-a5ea-9d550826a3aa" },
-  target: { tiles: 32, id: "9b104365-ff06-4162-b73e-8ec408d8b526" },
-};
-if (!Object.hasOwn(variants, size)) {
-  console.error("Usage: node examples/dense-sheet/generate.mjs [baseline|target] > circuit.json");
-  process.exit(1);
-}
-
-const { tiles, id } = variants[size];
+const tiles = 32;
 const components = [];
 const wires = [];
 const positions = {};
@@ -52,7 +42,7 @@ for (let tile = 1; tile <= tiles; tile++) {
 
 console.log(JSON.stringify({
   version: 3,
-  id,
+  id: "9b104365-ff06-4162-b73e-8ec408d8b526",
   revision: "d7e67da9-d799-4be6-acc8-b46f94ac6623",
   netlist: { components, wires },
   positions,

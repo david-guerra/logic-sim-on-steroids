@@ -45,10 +45,10 @@ function LiveSignals({ unavailable }: { unavailable: boolean }) {
   const netlist = useEditor((state) => state.draft.netlist);
   const levels = useEditor((state) => state.levels);
   const { inputs, outputs } = useMemo(() => {
-    const ports = netlist.components.map((part, index) => ({ part, index, width: "width" in part ? part.width : 1 }));
+    const ports = netlist.components.map((part) => ({ part, width: "width" in part ? part.width : 1 }));
     return { inputs: ports.filter(({ part }) => part.type === "INPUT"), outputs: ports.filter(({ part }) => part.type === "OUTPUT") };
   }, [netlist.components]);
-  const read = ({ part, index }: typeof inputs[number]) => unavailable ? "—" : String(componentValue(levels, part, index));
+  const read = ({ part }: typeof inputs[number]) => unavailable ? "—" : String(componentValue(levels, part));
 
   return (<>
     <PinnedSignals unavailable={unavailable} />

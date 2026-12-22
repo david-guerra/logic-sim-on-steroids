@@ -4286,9 +4286,9 @@ test("Firefox keeps each draft's view and the selection within reach across a wi
 const denseTrace = ["X110011", "X101010", "X101101", "X000100"];
 const denseLimit = /a circuit needs 1–256 components and at most 512 wires/;
 
-function generateDenseSheet(size) {
+function generateDenseSheet() {
   const generator = fileURLToPath(new URL("../../examples/dense-sheet/generate.mjs", import.meta.url));
-  return JSON.parse(execFileSync(process.execPath, [generator, size], { encoding: "utf8" }));
+  return JSON.parse(execFileSync(process.execPath, [generator], { encoding: "utf8" }));
 }
 
 async function writeDenseWorkspace(t, circuits) {
@@ -4301,7 +4301,7 @@ async function writeDenseWorkspace(t, circuits) {
 }
 
 test("Firefox saves and steps the dense sheet and MCP applies the same sheet bounds", { timeout: 45_000 }, async (t) => {
-  const target = generateDenseSheet("target");
+  const target = generateDenseSheet();
   const tooManyComponents = {
     ...target, id: randomUUID(), positions: { ...target.positions, Spare: { x: 32, y: 310 } },
     netlist: { ...target.netlist, components: [...target.netlist.components, { id: "Spare", type: "INPUT" }] },
@@ -4390,45 +4390,28 @@ test("Firefox saves and steps the dense sheet and MCP applies the same sheet bou
 
 const measurement = process.env.DENSE_SHEET_MEASURE;
 test("Firefox measures dense-sheet playback", { skip: !measurement, timeout: 120_000 }, async (t) => {
-  assert.ok(measurement === "baseline" || measurement === "target", "choose baseline or target");
-  const target = generateDenseSheet("target");
-  const sheet = measurement === "baseline" ? generateDenseSheet("baseline") : target;
-  // Keep the largest component count and leave room for one eligible wire on both sheets.
+  assert.equal(measurement, "target", "the only measurement holds the target limits");
+  const sheet = generateDenseSheet();
+  // Keep the largest component count and leave room for one eligible wire.
   const workload = { ...sheet, id: randomUUID(), netlist: { ...sheet.netlist, wires: sheet.netlist.wires.slice(0, -1) } };
-  const circuits = { Cap: sheet, Workload: workload, ...(measurement === "baseline" && { Dense: target }) };
-  const directory = await writeDenseWorkspace(t, circuits);
+  const directory = await writeDenseWorkspace(t, { Cap: sheet, Workload: workload });
   const editor = await openSharedEditor(t, directory, { browserZoom: true });
-  const { find, reopen, client } = editor;
-  if (measurement === "baseline") {
-    await reopen(target.id);
-    const message = await (await find("#status")).getText();
-    const oldLimit = /a circuit needs 1–128 components and at most 256 wires/;
-    assert.match(message, oldLimit);
-    const rejected = await client.callTool({ name: "test_circuit", arguments: {
-      id: target.id, input_sequence: [{}], expected_outputs: [{}],
-    } });
-    assert.equal(rejected.isError, true);
-    assert.match(rejected.content[0].text, oldLimit);
-    t.diagnostic(`Target rejected in Firefox and MCP: ${message}`);
-  }
   const timings = await measureDensePlayback(t, editor, sheet, workload);
-  if (measurement === "target") {
-    for (const [interaction, limit] of Object.entries({ wire: 100, pause: 100, pan: 33, zoom: 33 })) {
-      const p95 = timings[interaction];
-      assert.ok(p95 <= limit, `${interaction} p95 ${p95.toFixed(1)} ms exceeds ${limit} ms`);
-    }
+  for (const [interaction, limit] of Object.entries({ wire: 100, pause: 100, pan: 33, zoom: 33 })) {
+    const p95 = timings[interaction];
+    assert.ok(p95 <= limit, `${interaction} p95 ${p95.toFixed(1)} ms exceeds ${limit} ms`);
   }
 });
 
 test("Firefox measures editing a dense sheet and the 4-bit CPU", { skip: !measurement, timeout: 120_000 }, async (t) => {
-  const sheet = generateDenseSheet(measurement === "baseline" ? "baseline" : "target");
+  assert.equal(measurement, "target", "the only measurement holds the target limits");
+  const sheet = generateDenseSheet();
   const directory = await writeDenseWorkspace(t, { Dense: sheet });
   await cp(new URL("../../examples/4-bit-cpu/", import.meta.url), directory, { recursive: true });
   const editor = await openSharedEditor(t, directory, { library: false });
   const cpu = await editor.readCircuit("4-bit CPU");
   for (const circuit of [{ id: sheet.id, name: "Dense sheet", part: "Clock1" }, { id: cpu.id, name: "4-bit CPU", part: "Clock" }]) {
     const timings = await measureEditing(t, editor, circuit);
-    if (measurement !== "target") continue;
     // The same limits as for playback: 100 ms to answer a key, 33 ms between frames.
     for (const [interaction, limit] of Object.entries({ nudge: 100, "drag frame": 33 })) {
       const p95 = timings[interaction];

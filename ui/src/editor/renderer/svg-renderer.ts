@@ -350,9 +350,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
 
   /** Writes signal levels into attributes only, so a simulation step never rebuilds or reroutes the drawing. */
   function paint(levels: Levels) {
-    const indexes = new Map(parts.map(({ part }, index) => [part.id, index]));
-    parts.forEach(({ part, value, face, toggle }, index) => {
-      const signal = String(componentValue(levels, part, index));
+    const drawnById = new Map(parts.map((drawn) => [drawn.part.id, drawn]));
+    parts.forEach(({ part, value, face, toggle }) => {
+      const signal = String(componentValue(levels, part));
       if (value && value.dataset.level !== signal) {
         value.textContent = signal;
         value.dataset.level = signal;
@@ -362,10 +362,9 @@ export function createSvgRenderer(root: SVGSVGElement, viewport: HTMLElement): C
       toggle.setAttribute("aria-checked", signal === "X" ? "mixed" : String(signal === "1"));
     });
     for (const { wire, group, title, label } of routes.values()) {
-      const index = indexes.get(wire.from.component)!;
-      const drawn = parts[index];
+      const drawn = drawnById.get(wire.from.component)!;
       const width = drawn.pinLayout.find(({ id, direction }) => id === wire.from.pin && direction === "output")?.width ?? 1;
-      const signal = String(outputValue(levels, drawn.part, index, wire.from, width));
+      const signal = String(outputValue(levels, drawn.part, wire.from, width));
       if (group.dataset.width !== String(width)) {
         group.dataset.width = String(width);
         group.toggleAttribute("data-bus", width > 1);

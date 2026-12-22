@@ -1,6 +1,6 @@
+import type { Signal } from "../../../../engine/types";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { signalFromLevel } from "../engine/circuit-engine";
 import { pinKey } from "../model/circuit-edits";
 import { canRunClock, hasClock } from "../model/editor-model";
 import type { Reading } from "../model/signal-history";
@@ -131,9 +131,9 @@ export function HistoryTab({ selected }: { selected?: SignalRef }) {
   const slots = Math.min(readings.length, widest > 1 ? Math.max(3, Math.floor(PLOT / (6 * widest + 14))) : 12);
   const start = Math.max(0, Math.min(index - Math.floor(slots / 2), readings.length - slots));
   const shown = readings.slice(start, start + slots);
-  const clock = draft.netlist.components.findIndex(({ type }) => type === "CLOCK");
-  const edgeOf = ({ kind, levels }: Reading) => kind !== "clock" || clock < 0 ? ""
-    : { 1: " ↑", 0: " ↓", X: "" }[signalFromLevel(levels.components[clock])];
+  const clock = draft.netlist.components.find(({ type }) => type === "CLOCK")?.id;
+  const edgeOf = ({ kind, levels }: Reading) => kind !== "clock" || clock === undefined ? ""
+    : { 1: " ↑", 0: " ↓", X: "" }[levels.signals[clock] as Signal];
   const read = (signal: SignalRef, at: Reading) => String(signalValue(draft, definitions, at.levels, signal) ?? "X");
 
   function review(next: number) {
